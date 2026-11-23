@@ -585,11 +585,45 @@ export async function sweep({ act = false }: { act?: boolean } = {}): Promise<He
     lastBroadcast = sig;
     broadcast({ type: 'health', health: rows, waiting, waitingCount: waiting.length });
   }
+  cachedSnap = { at: Date.now(), snap };
   return snap;
 }
 
-export const healthSnapshot = (): Promise<HealthSnapshot> => sweep({ act: false });
-export const waitingQueue = async (): Promise<WaitingRow[]> => (await sweep({ act: false })).waiting;
+// A sweep walks every live session synchronously, so it blocks the host's event loop for a
+// second or more on a busy machine. The read endpoints (/__api/pending, /__api/health) are
+// polled by every open cockpit tab, so they serve the last sweep while it is fresh and let
+// concurrent callers share one in-flight sweep, instead of re-walking all sessions per request.
+// The tick refreshes the cache every tickSec; a changed snapshot is also pushed over the 'health'
+// broadcast, so readers never wait on a poll to learn about a change.
+let cachedSnap: { at: number; snap: HealthSnapshot } | null = null;
+let inflightSweep: Promise<HealthSnapshot> | null = null;
+
+const READ_TTL_MS = 10_000;
+
+function readTtlMs(): number {
+  // While the tick is running it refreshes the cache itself, so a reader may lean on it for a full tick.
+  return timer ? Math.max(READ_TTL_MS, (cfg.supervisor?.tickSec ?? 30) * 1000 + 5_000) : READ_TTL_MS;
+}
+
+function sharedSweep(): Promise<HealthSnapshot> {
+  if (!inflightSweep) {
+    inflightSweep = sweep({ act: false }).finally(() => {
+      inflightSweep = null;
+    });
+  }
+  return inflightSweep;
+}
+
+export const healthSnapshot = async (): Promise<HealthSnapshot> => {
+  if (cachedSnap && Date.now() - cachedSnap.at < readTtlMs()) return cachedSnap.snap;
+  return sharedSweep();
+};
+export const waitingQueue = async (): Promise<WaitingRow[]> => (await healthSnapshot()).waiting;
+
+/** Test hook: drop the cached read snapshot. */
+export const resetSnapshotCache = (): void => {
+  cachedSnap = null;
+};
 export const incidents = (hours = 24): Incident[] => readIncidents({ since: Date.now() - hours * 3600_000 });
 
 let timer: NodeJS.Timeout | null = null;
