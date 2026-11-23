@@ -228,7 +228,46 @@ export async function finishAuth(code: string, returnedState?: string): Promise<
   await connect();
 }
 
+
+// The Linear tab's filter pickers ask for labels/statuses on every open, and each answer costs one MCP
+// round-trip per team (seconds). Both change rarely, so serve a recent answer, share one in-flight
+// fetch between concurrent callers, and refresh a stale answer in the background. A failed or empty
+// fetch is never cached.
+const META_TTL_MS = 5 * 60_000;
+function memoAsync<T>(fetcher: () => Promise<T>, isGood: (v: T) => boolean) {
+  let cached: { at: number; value: T } | null = null;
+  let inflight: Promise<T> | null = null;
+  const refresh = (): Promise<T> => {
+    if (!inflight) {
+      inflight = fetcher()
+        .then((value) => {
+          if (isGood(value)) cached = { at: Date.now(), value };
+          return value;
+        })
+        .finally(() => {
+          inflight = null;
+        });
+    }
+    return inflight;
+  };
+  const get = async (): Promise<T> => {
+    if (cached) {
+      if (Date.now() - cached.at >= META_TTL_MS) refresh().catch(() => {});
+      return cached.value;
+    }
+    return refresh();
+  };
+  return { get, clear: () => (cached = null) };
+}
+
+const labelsMemo = memoAsync(fetchLabels, (v) => v.length > 0);
+const statusesMemo = memoAsync(fetchStatuses, (v) => v.length > 0);
+export const listLabels = (): Promise<string[]> => labelsMemo.get();
+export const listStatuses = (): Promise<{ name: string; type: string }[]> => statusesMemo.get();
+
 export function disconnect(): void {
+  labelsMemo.clear();
+  statusesMemo.clear();
   try {
     fs.rmSync(STORE, { force: true });
   } catch {}
@@ -367,7 +406,7 @@ async function teamKeys(call: Call): Promise<string[]> {
 
 // All label names — workspace-level PLUS each team's labels (Linear labels can be
 // team-scoped, so the bare call misses most of them).
-export async function listLabels(): Promise<string[]> {
+async function fetchLabels(): Promise<string[]> {
   const call = await caller();
   const names = new Set<string>();
   const add = (payload: any) => {
@@ -393,7 +432,7 @@ export async function listLabels(): Promise<string[]> {
 // value the filter sends.
 const STATE_TYPE_ORDER = ['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled'];
 
-export async function listStatuses(): Promise<{ name: string; type: string }[]> {
+async function fetchStatuses(): Promise<{ name: string; type: string }[]> {
   const call = await caller();
   const byName = new Map<string, string>(); // name -> type
   for (const team of await teamKeys(call)) {

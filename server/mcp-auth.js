@@ -98,6 +98,12 @@ export async function listServers(force = false, cwd = '') {
   const key = cwd || '';
   const c = listCaches.get(key);
   if (!force && c && c.data.length && Date.now() - c.at < 45_000) return c.data;
+  // `claude mcp list` health-checks every server (many seconds). A tab that already has an answer
+  // gets it at once; a stale one is refreshed in the background instead of making the tab wait.
+  if (!force && c && c.data.length && Date.now() - c.at < 15 * 60_000) {
+    if (!listInflight.has(key)) listServers(true, cwd).catch(() => {});
+    return c.data;
+  }
   if (listInflight.has(key)) return listInflight.get(key);
   const p = (async () => {
     try {

@@ -839,6 +839,19 @@ export interface MemoryFileSummary {
   updatedAt: string | null;
 }
 
+// listMemory runs on every Memory-tab open and read each of thousands of journal/episode files
+// synchronously just to count tokens (seconds on the host's event loop). A file's count only changes
+// when the file does, so key it by mtime+size and skip the read for unchanged files.
+const tokenCache = new Map<string, { mtimeMs: number; size: number; tokens: number }>();
+function tokensFor(full: string, st: fs.Stats | null): number {
+  if (!st) return estimateTokens(readFileSafe(full));
+  const hit = tokenCache.get(full);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.tokens;
+  const tokens = estimateTokens(readFileSafe(full));
+  tokenCache.set(full, { mtimeMs: st.mtimeMs, size: st.size, tokens });
+  return tokens;
+}
+
 export function listMemory(agent?: string | null): MemoryFileSummary[] {
   ensureDirs();
   const out: MemoryFileSummary[] = [];
@@ -876,12 +889,11 @@ export function listMemory(agent?: string | null): MemoryFileSummary[] {
     } catch { /* not created yet */ }
     for (const f of files) {
       const full = path.join(dir, f);
-      const content = readFileSafe(full);
       const st = stat(full);
       out.push({
         path: path.relative(MEMORY_DIR, full),
         scope,
-        tokens: estimateTokens(content),
+        tokens: tokensFor(full, st),
         updatedAt: st ? st.mtime.toISOString() : null,
       });
     }

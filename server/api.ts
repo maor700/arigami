@@ -195,6 +195,9 @@ const pendingPermissions = new Map<string, PendingPermission>();
 const pendingScreenRequests = new Map<string, PendingScreenRequest>();
 
 /** Is a human (possibly) looking at this session's desktop right now? The idle browser closer asks. */
+let composioConnCache: { at: number; items: unknown[] } | null = null;
+let composioConnInflight: Promise<any> | null = null;
+
 export function hasOpenScreenRequest(sessionId: string): boolean {
   for (const e of pendingScreenRequests.values()) if (e.sessionId === sessionId) return true;
   return false;
@@ -5162,7 +5165,14 @@ export async function handle(
     }
     if (p === '/__api/composio/connections' && m === 'GET') {
       try {
-        const data = await composioFetch('/api/v3.1/connected_accounts?limit=200');
+        // The Connections tab re-asks on every focus; Composio answers in seconds. Serve a recent answer
+        // (cleared by connect/disconnect below) and share one in-flight call between concurrent tabs.
+        if (composioConnCache && Date.now() - composioConnCache.at < 20_000) return json(res, { connections: composioConnCache.items });
+        composioConnInflight ??= composioFetch('/api/v3.1/connected_accounts?limit=200').finally(() => {
+          composioConnInflight = null;
+        });
+        const data = await composioConnInflight;
+        composioConnCache = { at: Date.now(), items: data.items || [] };
         return json(res, { connections: data.items || [] });
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -5170,6 +5180,7 @@ export async function handle(
       }
     }
     if (p === '/__api/composio/connect' && m === 'POST') {
+      composioConnCache = null;
       try {
         const body = await readBody(req);
         const { toolkitSlug } = body as any;
@@ -5201,6 +5212,7 @@ export async function handle(
       if (!connId) return badRequest(res, 'connection id required');
       try {
         await composioFetch(`/api/v3.1/connected_accounts/${connId}`, { method: 'DELETE' });
+        composioConnCache = null;
         return json(res, { ok: true });
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
