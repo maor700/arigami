@@ -1379,7 +1379,6 @@ async function compactAndRespawn(id, { from, to, plan, patch, lastMsg }) {
       const token = accountEnv(s).CLAUDE_CODE_OAUTH_TOKEN;
       digest = await runClaudeOneShot(digestPrompt(shape.digestSource, { from, to }), {
         model: to, // the rung that still has quota — never the exhausted one
-        cwd: untildify(s.metadata?.worktree || s.cwd) || HOME,
         timeoutMs: COMPACT_TIMEOUT_MS,
         tag: 'ladder-compact',
         ...(token ? { token } : {}),
@@ -2572,6 +2571,7 @@ function runHeadless(s, prompt, onExit, { effort } = {}) {
     account: s.claude?.accountId || null,
     cwd: untildify(s.metadata?.worktree || s.cwd) || HOME,
     tag: 'headless',
+    tools: 'all', // the session's own rights, on the session's own token (env)
     timeoutMs: 5 * 60 * 1000,
     effort,
     env,

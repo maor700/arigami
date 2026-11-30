@@ -11,7 +11,8 @@ before is now reachable *by you only*.
 |---|---|---|
 | A browser | cookie `arigami_sid` (HttpOnly, SameSite=Lax, `Secure` when `ARIGAMI_PUBLIC_URL` is https, 30 days) | pairing code or OIDC login |
 | A `claude` or `codex` session the host spawned (MCP tools, `curl` from a skill, the review prompt) | `Authorization: Bearer $ARIGAMI_TOKEN` | injected by the host per session; dies with the session |
-| A one-shot / headless `claude -p` or `codex exec` (skills analyze, memory episode hook) | `Bearer $ARIGAMI_TOKEN` (host-scoped) | injected by `server/lib/oneshot.ts` |
+| A host one-shot (skills analyze, memory, ladder digest, voice, health) | none — it never calls the host | `server/lib/oneshot.ts` |
+| A session's own one-shot (explain, review, summary, inbox drafts) | `Bearer $ARIGAMI_TOKEN` (the session's) | `runHeadless` in `server/claude.js` |
 | A CLI or script you write | `Bearer arigami_pat_…` | Settings → Users & access → API tokens (admin) |
 
 Session bearer tokens live only in memory; API tokens are stored as a sha256
@@ -100,8 +101,7 @@ everything. After upgrading to C1:
    explicitly (auth stays on).
 3. **Sessions already running** were spawned without `ARIGAMI_TOKEN`; their MCP
    calls get 401 until they are restarted (rail → Restart). New sessions are
-   fine. The host token for one-shots is per process, so a host restart is all
-   it takes.
+   fine.
 4. **Escape hatch while migrating**: `ARIGAMI_AUTH=off` (or `"auth":{"mode":"off"}`)
    keeps the pre-C1 behaviour *only* on a loopback bind. With `tailscale serve`
    in front that still means "anyone on your tailnet who can reach the serve

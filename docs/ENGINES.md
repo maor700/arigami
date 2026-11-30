@@ -222,6 +222,12 @@ nothing.
 ## Host utilities (one-shots)
 
 `runOneShot(prompt, {engine})` in `server/lib/oneshot.ts`: claude = `claude -p`, codex = `codex exec --ephemeral -o` in a scratch `$ARIGAMI_DIR/oneshot-codex/` home, gemini = `agy -p --output-format json` (ACP when the run needs MCP servers).
+
+**Rights.** No one-shot gets the host token. Explain, review, summary and inbox drafts are a session's own runs (`tools: 'all'`): the session's token, MCP and tools. The rest get no token and no Arigami MCP:
+
+- **Text jobs** (memory episode and learning, LADDER1 digest, voice, health ping, token verify), in an empty cwd. claude: no tools. codex: shell, web, apps and the other tool features off, `-s read-only`, an untrusted cwd; `apply_patch` stays listed and its writes are refused. **gemini is open:** agy has no proven way to run without its tools, so it keeps them, its commands and the host's files included.
+- **skills analyze** (`tools: 'read'`). claude: `Read,Grep,Glob` in the host checkout and the user skills (a user's own `Read` allow rule widens it). **codex is open:** it reads only through its shell, which is sandboxed where codex's sandbox starts (`codex-sandbox.json`) and unsandboxed elsewhere. **gemini is open**, as above.
+
 Explain/review/summary run on the session's engine; memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()`: the default engine (`defaultEngine()`, claude unless set) when it is signed in, else the first engine that is — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
 
 ## Accounts are per provider
