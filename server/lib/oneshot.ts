@@ -15,6 +15,10 @@
 // per-session assignment (there is no session).
 //
 // runOneShot() picks the engine: claude = `claude -p`, codex = `codex exec --ephemeral`, gemini = `agy -p` (ACP when it needs MCP servers).
+//
+// THE RULE: the prompt often carries text someone else wrote (a transcript, a memory), so by default a one-shot is text
+// in, text out — no token, no tools, no MCP servers, an empty cwd. A job asks for more with `tools`; none gets the host
+// token. What codex and gemini cannot enforce: docs/ENGINES.md "Host utilities".
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,10 +27,24 @@ import { supervise, killTree } from './children.js';
 import { tokenForSession, getActiveId, hasCredentials, codexAuthPathFor, claudeBaseEnv, claudeAuthEnv } from '../accounts.js';
 import { claudeBin } from './claude-bin.js';
 import { cfg, defaultEngine } from './config.js';
-import { auth } from '../auth.js';
+import { readCodexSandbox } from './codex-sandbox.js';
 import { requireAgy, agyLoggedIn, geminiReady, AGY_SIGNED_OUT, acpMcpServers, parseAgyPrint, agyPrintModel, utilityModel, geminiHomeOverride } from './gemini-cli.js';
 
-const baseEnv = (): NodeJS.ProcessEnv => claudeBaseEnv();
+// The host's env without account credentials; a token only from the caller, and only for a job with all tools.
+function runEnv(opts: OneShotOptions): NodeJS.ProcessEnv {
+  const { ARIGAMI_TOKEN: _h, ...base } = claudeBaseEnv();
+  const { ARIGAMI_TOKEN, ...extra } = opts.env || {};
+  return { ...base, ...extra, ...(opts.tools === 'all' && ARIGAMI_TOKEN ? { ARIGAMI_TOKEN } : {}) };
+}
+
+// A text job runs in an empty directory (a fixed one: claude files its transcripts by cwd), emptied if anything got in.
+function runCwd(opts: OneShotOptions): string {
+  if (opts.tools) return opts.cwd || process.cwd();
+  const dir = path.join(cfg.configDir || os.homedir(), 'oneshot-empty');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  return dir;
+}
 
 // Resolved AT CALL TIME (never cached across runs): the active account may be
 // switched, or its token refreshed by the oauth refresher, between two one-shots
@@ -68,9 +86,13 @@ export interface OneShotOptions {
   json?: object; // JSON Schema for the final message (codex --output-schema; claude relies on the prompt)
   account?: string | null; // account id to run as (pinned session account); default the active one
   env?: Record<string, string>; // extra env, e.g. a session's ARIGAMI_SESSION_ID/TOKEN
+  // 'read' = file-reading tools over cwd + addDirs; 'all' = a session's own run (explain / review / summary / inbox):
+  // its env token, its MCP servers, every tool. Omitted = none of it.
+  tools?: 'read' | 'all';
+  addDirs?: string[]; // 'read' on claude: directories besides cwd
   mcpServers?: Record<string, any>; // {command,args,env?} servers — replaces the user's global MCP set
   pluginDirs?: string[]; // claude only
-  cwd?: string; // default: process.cwd()
+  cwd?: string; // with `tools`; default: process.cwd()
   timeoutMs?: number; // default: 3 minutes
   tag?: string; // supervise() tag for the children.json record — default 'oneshot'
   // Explicit credential for THIS run instead of the active account (used to
@@ -83,7 +105,7 @@ export interface OneShotOptions {
 
 const STDERR_CAP = 20_000; // generous — this is for full diagnostic logging, not a UI-facing string
 
-// Runs `claude -p <prompt>` headless (bypassPermissions, --output-format json)
+// Runs `claude -p <prompt>` headless (--output-format json)
 // with the host's active-account auth, and resolves the unwrapped result text
 // (the --output-format json envelope's `.result`, or raw stdout if the output
 // wasn't that envelope). Rejects on a non-zero exit — the full stderr is always
@@ -115,22 +137,15 @@ export async function runOneShot(prompt: string, opts: OneShotOptions = {}): Pro
 
 function runOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   const bin = claudeBin();
-  const args = ['-p', prompt, '--permission-mode', 'bypassPermissions', '--output-format', 'json'];
+  const args = ['-p', prompt, '--permission-mode', opts.tools === 'all' ? 'bypassPermissions' : 'dontAsk', '--output-format', 'json'];
   args.push('--model', opts.model || 'sonnet');
+  if (opts.tools !== 'all') args.push('--strict-mcp-config', '--tools', opts.tools ? 'Read,Grep,Glob' : '', ...(opts.addDirs || []).flatMap((d) => ['--add-dir', d]));
   if (opts.mcpServers) args.push('--mcp-config', JSON.stringify({ mcpServers: opts.mcpServers }), '--strict-mcp-config');
   for (const d of opts.pluginDirs || []) args.push('--plugin-dir', d);
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
-      cwd: opts.cwd || process.cwd(),
-      env: {
-        ...baseEnv(),
-        ...accountEnv(opts),
-        // C1: a one-shot has no session, so it gets the host-scoped internal
-        // token — its MCP/curl calls back into the host still authenticate.
-        ARIGAMI_URL: cfg.hostBase,
-        ARIGAMI_TOKEN: auth.hostToken,
-        ...opts.env,
-      },
+      cwd: runCwd(opts),
+      env: { ...runEnv(opts), ...accountEnv(opts) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     supervise(child, opts.tag || 'oneshot');
@@ -177,8 +192,16 @@ const CODEX_MODEL_RE = /^(?:gpt|codex|o[0-9])[a-zA-Z0-9._-]*$/;
 const tstr = (v: unknown): string => JSON.stringify(String(v ?? ''));
 const tkey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tstr(k));
 
-function codexConfig(cwd: string, servers: Record<string, any> = {}): string {
-  const out = [`[projects.${tstr(cwd)}]`, 'trust_level = "trusted"', ''];
+// Codex has no "no tools" switch: for a text job its tool features go off one by one (here and not as --disable, where
+// an unknown feature is an error), and an untrusted cwd keeps a planted .codex/config.toml from starting MCP servers.
+// `apply_patch` cannot be turned off; the read-only mode refuses its writes (no OS sandbox needed for that).
+const CODEX_TOOLS = ['shell_tool', 'unified_exec', 'view_image', 'apps', 'plugins', 'hooks', 'goals', 'multi_agent', 'image_generation', 'browser_use', 'computer_use'];
+
+function codexConfig(cwd: string, servers: Record<string, any> = {}, text = false): string {
+  const out = [
+    ...(text ? ['web_search = "disabled"', '[features]', ...CODEX_TOOLS.map((f) => `${f} = false`)] : []),
+    `[projects.${tstr(cwd)}]`, `trust_level = "${text ? 'untrusted' : 'trusted'}"`, '',
+  ];
   for (const [name, sv] of Object.entries(servers)) {
     if (!sv || typeof sv.command !== 'string') continue;
     out.push(`[mcp_servers.${tkey(name)}]`, `command = ${tstr(sv.command)}`, `args = [${(sv.args || []).map(tstr).join(', ')}]`, '');
@@ -201,13 +224,16 @@ function scratchCodexHome(tag: string): string {
 async function runCodexOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   const authSrc = codexAuthPathFor(opts.account ?? null);
   if (!authSrc) throw new Error('codex: no Codex account is connected');
-  const cwd = opts.cwd || process.cwd();
+  const cwd = runCwd(opts);
   const home = scratchCodexHome(opts.tag || 'oneshot');
   try {
     fs.symlinkSync(authSrc, path.join(home, 'auth.json'));
-    fs.writeFileSync(path.join(home, 'config.toml'), codexConfig(cwd, opts.mcpServers));
+    fs.writeFileSync(path.join(home, 'config.toml'), codexConfig(cwd, opts.mcpServers, !opts.tools));
     const outFile = path.join(home, 'last-message.txt');
-    const args = ['exec', '--ephemeral', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-o', outFile];
+    // OPEN: codex reads files only through its shell, so a 'read' job keeps it — sandboxed only where codex's sandbox starts.
+    const readOnly = !opts.tools || (opts.tools === 'read' && readCodexSandbox()?.available);
+    const sandbox = readOnly ? ['-s', 'read-only'] : ['--dangerously-bypass-approvals-and-sandbox'];
+    const args = ['exec', '--ephemeral', '--skip-git-repo-check', ...sandbox, '-o', outFile];
     if (opts.model && CODEX_MODEL_RE.test(opts.model)) args.push('-m', opts.model);
     args.push('-c', `model_reasoning_effort=${JSON.stringify(opts.effort || 'low')}`);
     if (opts.json) {
@@ -216,11 +242,10 @@ async function runCodexOnce(prompt: string, opts: OneShotOptions): Promise<strin
       args.push('--output-schema', schema);
     }
     args.push('-');
-    const { CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, ...rest } = process.env;
     await new Promise<void>((resolve, reject) => {
       const child = spawn(process.env.ARIGAMI_CODEX_BIN || 'codex', args, {
         cwd,
-        env: { ...rest, CODEX_HOME: home, ARIGAMI_URL: cfg.hostBase, ARIGAMI_TOKEN: auth.hostToken, ...opts.env },
+        env: { ...runEnv(opts), CODEX_HOME: home },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       supervise(child, opts.tag || 'oneshot');
@@ -256,9 +281,8 @@ const AGY_ARG_MAX = 100_000;
 async function runGeminiOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   const bin = requireAgy();
   if (!agyLoggedIn()) throw new Error(`gemini: ${AGY_SIGNED_OUT}`);
-  const cwd = opts.cwd || process.cwd();
-  const { CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, OPENAI_API_KEY, CODEX_HOME, ...rest } = process.env;
-  const env = { ...rest, ARIGAMI_URL: cfg.hostBase, ARIGAMI_TOKEN: auth.hostToken, ...opts.env };
+  const cwd = runCwd(opts);
+  const { OPENAI_API_KEY, CODEX_HOME, ...env } = runEnv(opts); // OPEN: agy has no proven way to run without its tools
   // No gemini model named (or another engine's alias): a utility runs on the cheap family, not the account's default.
   const model = agyPrintModel(opts.model, opts.effort) || utilityModel((await import('../gemini-acp.js')).geminiModels());
   // Print mode takes neither MCP servers nor another gemini home — such a run goes over ACP, like a session does.

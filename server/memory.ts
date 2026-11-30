@@ -823,7 +823,7 @@ export async function runEpisodeHook(sessionId: string, trigger: string, transcr
     `credentials, or tokens. Omit anything session-specific/ephemeral.\n\n` +
     `--- transcript ---\n${transcript}\n--- end transcript ---`;
 
-  const text = await runOneShot(prompt, { engine: hostEngine(), cwd: ARIGAMI_DIR, timeoutMs: EPISODE_TIMEOUT_MS, tag: 'memory-episode-hook' });
+  const text = await runOneShot(prompt, { engine: hostEngine(), timeoutMs: EPISODE_TIMEOUT_MS, tag: 'memory-episode-hook' });
   const parsed = extractJson(text);
   if (parsed.episode && typeof parsed.episode === 'string') appendEpisode(sessionId, { body: parsed.episode, trigger });
   if (Array.isArray(parsed.facts) && parsed.facts.length)

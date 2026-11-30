@@ -19,7 +19,7 @@ trusts, and what it deliberately does not.
 |---|---|
 | Network → host | Bind `127.0.0.1` by default. Non-loopback bind requires auth on (boot refuses otherwise). TLS is the fronting proxy's job (`tailscale serve`, Caddy). |
 | Browser → host | `arigami_sid` cookie (HttpOnly, SameSite=Lax, Secure on https). Minted only by pairing (one-time code on the host's filesystem) or OIDC with an allow-list. Unauthenticated: `/__api`/`/__mcp` → 401 JSON; navigations → 302 `/__host/`; upgrades → 401 + close. |
-| Spawned `claude` → host | Per-session bearer token in the child's env; valid while the session exists; not persisted. One-shots get a per-process host token. |
+| Spawned `claude` → host | Per-session bearer token in the child's env; valid while the session exists; not persisted. Host one-shots get no token; a session's own (explain, review, summary, inbox drafts) get the session's. |
 | CLI → host | `arigami_pat_…` tokens; sha256 at rest; admin creates/revokes. |
 | Upstream (proxied dev server) → browser | `Set-Cookie` from upstream is rewritten and may never set `arigami_sid` / `arigami_oidc`. |
 
