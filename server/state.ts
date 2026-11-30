@@ -437,6 +437,8 @@ function load(): void {
       delete (s as any).changesExplaining;
       delete (s as any).autoReviewing;
       delete (s as any).summarizing; // transient run flag never survives a restart
+      // Older builds flagged a host page external over a link in its query.
+      for (const t of s.tabs || []) if (t.type === 'url' && isHostPath(t.url || '')) delete t.external;
       db.sessions.set(s.id, s);
     }
     // Rehydrate live listeners; drop ones already finished (self-clean). Force a
@@ -1483,14 +1485,31 @@ export function findArtifact(aid: string): { session: Session; artifact: Artifac
 
 // ---- Tabs ----
 
+// A path on the host's own origin (/__ext/…, /__ticket/…). What its query
+// carries — a link handed to an extension page — says nothing about where it lives.
+function isHostPath(url: string): boolean {
+  return /^\/(?!\/)/.test(url);
+}
+
+// Sites that refuse to be framed, by HOST: the same name in another site's path
+// or query does not make that site unembeddable.
+function isUnembeddable(url: string): boolean {
+  try {
+    const { hostname } = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+    return /(^|\.)(chromatic|github)\.com$/.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeTabUrl(url: string | null | undefined): TabNormResult {
   const u = String(url || '');
+  if (isHostPath(u)) return { url: u };
   let m = /linear\.app\/[^/]+\/issue\/([A-Za-z]+-\d+)/.exec(u);
   if (m) return { url: `/__ticket/${m[1].toUpperCase()}` };
   m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(u);
   if (m) return { url: `/__pr/${m[1]}/${m[2]}/${m[3]}`, badge: `#${m[3]}` };
-  if (/(^|\.)chromatic\.com|github\.com/.test(u))
-    return { url: u, external: true };
+  if (isUnembeddable(u)) return { url: u, external: true };
   return { url: u };
 }
 
