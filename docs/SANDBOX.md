@@ -71,6 +71,8 @@ same thing: whether the sandbox is ready, the error if it is not, and its names.
 (no Docker, no image), restricted sessions **refuse to start** with the reason in their chat. They never fall back to
 running on the host.
 
+An env setting changes its own key only; the rest of the file's `sandbox` block stays.
+
 | config `sandbox.*` | env | default |
 |---|---|---|
 | `mode` | `ARIGAMI_SANDBOX` | `off` (`docker` = on) |
@@ -101,7 +103,7 @@ this instance's, is refused and left alone.
 
 Every sandbox may reach the model APIs: `api.anthropic.com`, `api.openai.com`, `chatgpt.com` and `auth.openai.com`.
 On top of that, the profile's `egress` adds named groups (`npm`, `pypi`, `github`, `crates`, `go`) or hosts
-(`example.com`, `*.example.com`), on any port. Everything else is refused: `403` on `CONNECT`/HTTP, and no DNS at all for a
+(`example.com`, `*.example.com`), on any port. A name with several addresses is tried at each of them. Everything else is refused: `403` on `CONNECT`/HTTP, and no DNS at all for a
 direct connection. So is any name that resolves to a private, loopback, link-local (metadata server) or CGNAT address,
 whatever the allowlist says.
 
@@ -179,8 +181,10 @@ a child, gets a repo the host makes from data before its first turn (`server/lib
 Its commits come back at the end of each turn, and before a merge, as `refs/remotes/restricted/<session>/<branch>` in the repo
 it was made from, never as a local branch. The host takes a bundle as data: a size cap, the pack's checksum, ref names
 checked, unexpected refs refused, and every object verified (`git index-pack --strict`, in a throwaway repo) before anything of it
-lands: git checks none of that when it fetches from a bundle. A delete brings them back once more, then removes the repo, or keeps it and says
-why. The linked worktree the host had made for a ticket goes too, unless it was changed or someone else is in it.
+lands: git checks none of that when it fetches from a bundle. A branch the
+host does not take (characters in its name, more than 64 branches: its own first, then the newest) is left out and named in the chat; the
+others come back. A delete brings them back once more, then removes the repo, or keeps it and says why, as it does while a branch that
+was left out has commits nothing else has. The linked worktree the host had made for a ticket goes too, unless it was changed or someone else is in it.
 
 **A folder of its own.** A plain folder that nobody else works in and that holds no repos is the session's as it is, and
 stays so when it clones a repo there. On a shared one (the workspace, the repos dir, the home, a folder that holds repos, its
@@ -236,7 +240,8 @@ nothing of the other engine. This is the one secret left inside a sandbox. Remov
     **empty**.
   - The copy is mounted **read-only** where the session's `auth.json` link points.
   - The long-lived refresh token stays with the host, which keeps the login fresh. A respawn stages a new copy.
-  - The launcher deletes the copy when its container ends, and a host start sweeps leftovers.
+  - The launcher deletes the copy when its container ends, and a host start sweeps leftovers. Where runs of one session share the
+    file (a restart's next run, a one-shot), the last of them to end removes it.
   - Because every source is under `$ARIGAMI_DIR`, a docker gate needs no prefix in the owner's home.
 - **Neither engine gets the other's credential.** Every engine credential the other engine uses
   (`OPENAI_API_KEY` vs `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`) is removed from its env, and only a codex
@@ -281,6 +286,7 @@ A profile's `limits` apply to restricted sessions (`server/profile-limits.ts`):
     interrupted, and killed if they keep going. Queued turns are dropped. Every further turn gets a `429` refusal.
   - The owner is alerted once through `notify` (Web Push and the configured channels), and the trip is a line in
     `$ARIGAMI_DIR/profile-limits.jsonl`.
+- What a child spent stays counted when the child is deleted, and what an engine process had not billed when it ended stays counted.
 - The meters are in memory: a host restart starts them at zero. `GET /__api/sessions/<id>/policy` shows a restricted
   session's `limits` usage and its `sandbox`.
 
@@ -380,7 +386,8 @@ How the container is held:
 
 Everything a session starts ends with it. `tini` is the container's PID 1 and reaps orphans. When the engine exits,
 the agent ends every process that carries the session's `ARIGAMI_SESSION_ID` (from `/proc/<pid>/environ`), including
-the ones that left its process group, such as a backgrounded dev server or a browser. A container per session gets the
+the ones that left its process group, such as a backgrounded dev server or a browser; while a restart's next engine is already up, only
+what the ended launch started. A container per session gets the
 same effect from docker removing the container. Told to stop, the agent first ends every session it started: up to about 8.5 s,
 so keep the pod's `terminationGracePeriodSeconds` (30 by default) above that.
 

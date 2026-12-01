@@ -7,6 +7,7 @@
 // its own; the engine's env (its one credential included) exists only in the spec file, which is gone before the
 // engine starts, and on the loopback connection.
 import fs from 'node:fs';
+import { claimHold, releaseHeld } from './held-file.js';
 import net from 'node:net';
 import { FRAME, encodeFrame, FrameReader } from '../../docker/sandbox/sidecar-frames.js';
 
@@ -18,11 +19,18 @@ export interface SidecarSpec {
   env: Record<string, string>;
   cwd: string;
   ephemeral?: string[];
+  held?: Record<string, string>;
   error?: string;
 }
 
 let ephemeral: string[] = [];
-const dropEphemeral = () => { for (const f of ephemeral) try { fs.rmSync(f, { force: true }); } catch {} };
+let held: Record<string, string> = {};
+let dropped = false;
+const dropEphemeral = () => {
+  if (dropped) return;
+  dropped = true;
+  for (const f of ephemeral) if (held[f]) releaseHeld(f, held[f]); else try { fs.rmSync(f, { force: true }); } catch {}
+};
 const fail = (msg: string): never => {
   dropEphemeral();
   process.stderr.write(`sandbox: ${msg}\n`);
@@ -40,6 +48,8 @@ if (import.meta.main) {
   }
   try { fs.rmSync(specFile, { force: true }); } catch {}
   ephemeral = spec!.ephemeral || [];
+  held = spec!.held || {};
+  for (const h of Object.values(held)) claimHold(h);
   if (spec!.error) fail(spec!.error);
   const S = spec!;
   const m = /^(.+):(\d+)$/.exec(S.agent);

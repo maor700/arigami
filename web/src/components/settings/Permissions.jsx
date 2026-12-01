@@ -43,29 +43,28 @@ export default function Permissions({ section = '' }) {
   const all = useMemo(() => ({ ...store?.builtin, ...store?.profiles }), [store]);
   const builtin = (id) => !!store?.builtin?.[id] && !store?.profiles?.[id];
 
-  const put = async (profiles, attach = store.attach || {}) => {
-    const r = await api.put('/session-profiles', { profiles, attach });
+  // only what changed (null removes): the page's copy of the rest may be old
+  const put = async (change, attach = {}) => {
+    const r = await api.put('/session-profiles', { change, attach });
     setStore(r);
     toast(r.changed ? t('perm.savedChanged', { n: r.changed }) : t('perm.saved'));
   };
   const bind = async (key, id) => {
-    const { [key]: _, ...rest } = store.attach || {};
-    try { await put(store.profiles, id ? { ...rest, [key]: id } : rest); } catch (e) { toastError(errOf(e)); }
+    try { await put({}, { [key]: id || null }); } catch (e) { toastError(errOf(e)); }
   };
   const startFrom = (template) => setEdit({ id: '', isNew: true, template, draft: { ...BLANK, ...data.catalog.templates[template] } });
   const save = async (id, d) => {
     if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id)) return toastError(t('perm.badId'));
     if (edit.isNew && all[id]) return toastError(t('perm.exists', { id }));
     const spec = specOf(d, data.actions);
-    try { await put({ ...store.profiles, [id]: { ...spec, name: spec.name || id } }); setEdit(null); load(); } catch (e) { toastError(errOf(e)); }
+    try { await put({ [id]: { ...spec, name: spec.name || id } }); setEdit(null); load(); } catch (e) { toastError(errOf(e)); }
     return undefined;
   };
   const remove = async (id) => {
     const n = store.usage?.[id] || 0;
     if (Object.values(store.attach || {}).includes(id)) return toastError(t('perm.attached'));
     if (!(await confirmDialog({ title: t('perm.deleteTitle', { name: all[id].name || id }), body: n ? t('perm.deleteUsed', { n }) : '', confirmLabel: t('perm.delete'), cancelLabel: t('perm.cancel'), danger: true }))) return undefined;
-    const { [id]: _, ...rest } = store.profiles;
-    try { await put(rest); setEdit(null); } catch (e) { toastError(errOf(e)); }
+    try { await put({ [id]: null }); setEdit(null); } catch (e) { toastError(errOf(e)); }
     return undefined;
   };
   const allowLabel = (e) => t(store.profiles[trial?.id] && !allowing(store.profiles[trial.id], e) ? 'perm.blocked.open' : 'perm.blocked.allow');
@@ -80,7 +79,7 @@ export default function Permissions({ section = '' }) {
   const allow = async (e, opening) => {
     const id = e.profileId;
     const next = store.profiles[id] && allowing(store.profiles[id], e);
-    if (next) { try { await put({ ...store.profiles, [id]: next }); toast(t('perm.allowedNow', { tool: e.tool })); } catch (x) { toastError(errOf(x)); } } else if (store.profiles[id]) { opening?.(); setEdit({ id, draft: { ...store.profiles[id], id }, isNew: false }); }
+    if (next) { try { await put({ [id]: next }); toast(t('perm.allowedNow', { tool: e.tool })); } catch (x) { toastError(errOf(x)); } } else if (store.profiles[id]) { opening?.(); setEdit({ id, draft: { ...store.profiles[id], id }, isNew: false }); }
   };
 
   // a blocked call in the list of all sessions: allowed in the profile it came from, for every session on it
@@ -90,7 +89,7 @@ export default function Permissions({ section = '' }) {
     if (!next) { setEdit({ id: e.by, draft: { ...p, id: e.by }, isNew: false }); return; }
     if (JSON.stringify(next) === JSON.stringify(p)) { toast(t('perm.blocked.already', { name: p.name || e.by })); return; }
     if (!(await confirmDialog({ title: t('perm.ses.updateTitle', { name: p.name || e.by }), body: t('perm.affects', { n: store.usage?.[e.by] || 0 }), confirmLabel: t('perm.ses.update'), cancelLabel: t('perm.cancel') }))) return;
-    try { await put({ ...store.profiles, [e.by]: next }); toast(t('perm.allowedNow', { tool: e.tool })); } catch (x) { toastError(errOf(x)); }
+    try { await put({ [e.by]: next }); toast(t('perm.allowedNow', { tool: e.tool })); } catch (x) { toastError(errOf(x)); }
   };
 
   if (error) return <ErrorLine>{error}</ErrorLine>;

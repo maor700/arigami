@@ -123,6 +123,38 @@ describe('concurrency queue and spend trip', () => {
     lim.noteResult('k2', 10);
     expect(lim.admit('r').ok).toBe(false);
   });
+  test('a restarted engine counts its running total from 0: its first turn is added whole, also when it costs more than all before', () => {
+    add('r', null, { spendUsd: 100 });
+    lim.noteResult('r', 1, 11);
+    lim.noteResult('r', 2, 11);
+    lim.noteResult('r', 5, 22); // a new process: +5, not +3
+    lim.noteResult('r', 5.5, 22);
+    expect(lim.usageOf('r')!.treeUsd).toBeCloseTo(7.5, 6);
+    lim.noteResult('r', 6, undefined); // its process is gone from the host's list already: still that one
+    expect(lim.usageOf('r')!.treeUsd).toBeCloseTo(8, 6);
+    lim.noteResult('r', 6, 33); // the same figure from another process is another $6
+    expect(lim.usageOf('r')!.treeUsd).toBeCloseTo(14, 6);
+  });
+  test('a turn its engine did not finish stays counted: tokens and estimate survive the restart, and the same message id is not replaced across processes', () => {
+    add('r', null, { spendUsd: 100 });
+    lim.noteUsage('r', { output_tokens: 100_000 }, 'm1', 11); // haiku: $0.50, the engine dies before its result
+    lim.noteUsage('r', { output_tokens: 100_000 }, 'm1', 22);
+    expect([lim.usageOf('r')!.treeTokens, lim.usageOf('r')!.treeUsd]).toEqual([200_000, 1]);
+    lim.noteResult('r', 0.7, 22); // replaces the estimate of its own process only
+    expect(lim.usageOf('r')!.treeUsd).toBeCloseTo(1.2, 6);
+    lim.noteUsage('r', { output_tokens: 100_000 }, 'm2', 22);
+    lim.noteResult('r', 0.1, 33); // dies again; the next process reports only its result
+    expect(lim.usageOf('r')!.treeUsd).toBeCloseTo(1.8, 6);
+  });
+  test('what a child spent stays counted in its tree after the child is deleted', () => {
+    add('r', null, { spendUsd: 1 });
+    add('k', 'r', { spendUsd: 1 });
+    lim.noteResult('k', 0.9, 11);
+    sessions.delete('k');
+    expect(lim.usageOf('r')!.treeUsd).toBeCloseTo(0.9, 6);
+    lim.noteResult('r', 0.2, 12);
+    expect(lim.usageOf('r')!.tripped).toBeTruthy();
+  });
   test('codex: tokens only, against the token cap', () => {
     add('c', null, { tokens: 1000, spendUsd: 0.0001 }, 'idle', 'codex');
     lim.noteUsage('c', { input_tokens: 600 });

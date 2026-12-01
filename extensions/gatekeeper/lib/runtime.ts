@@ -108,14 +108,15 @@ async function bindSelf(call: E.Call, st: CallState, p: Record<string, any>) {
   return { channel, thread_ts: b.thread_ts };
 }
 
+const approve = (o: Op, call: E.Call, client: Client) => (o.st.approving ??= askApproval(o, call, client));
+
 /** The approval engine for the tool's own action and the core-resolved target. */
-async function approve(o: Op, call: E.Call, client: Client) {
+async function askApproval(o: Op, call: E.Call, client: Client): Promise<Record<string, unknown>> {
   const { sv, st } = o;
   const refuse = refuseIn(st);
   const acts = actionsOf(sv, o.tool?.name || '');
   const act = acts.length === 1 ? acts[0] : null;
   if (!act || !sv.actions[act].approval) return refuse(`${o.tool?.name} performs no action that needs an approval`);
-  if (st.approval) return st.approval.record;
   const ar = sv.autoRule?.[act];
   // The auto-rule's facts: read by the core itself, through the service's declared endpoints; the decision is decide.ts's.
   const autoRule = ar
@@ -123,19 +124,33 @@ async function approve(o: Op, call: E.Call, client: Client) {
         if (!st.scope[ar.config]?.enabled) return { ok: false as const, reason: ar.offReason };
         const cand = Object.values(st.verified).map((m) => m[st.target]).find(Boolean);
         if (!cand) return { ok: false as const, reason: 'the target was not read in this call' };
-        const get = async (d: { path: string; at?: string }) => {
+        // every page: what is left out may be the red one. Not whole = no list (and no auto-rule).
+        const get = async (d: { path: string; at?: string }): Promise<any[] | null> => {
           const p = fill(st, d.path);
           if (!p) throw new Error('the auto-rule cannot name its facts');
-          const r = await client.request('GET', p);
-          return d.at ? at(r, d.at) : r;
+          const per = Number(/[?&]per_page=(\d+)/.exec(p)?.[1]) || 30;
+          const out: any[] = [];
+          for (let page = 1; page <= 30; page++) {
+            const r = await client.request('GET', page === 1 ? p : `${p}${p.includes('?') ? '&' : '?'}page=${page}`);
+            const part = d.at ? at(r, d.at) : r;
+            if (!Array.isArray(part)) return null;
+            out.push(...part);
+            if (part.length < per) return isObj(r) && Number(r.total_count) > out.length ? null : out;
+          }
+          return null;
         };
         const [checkRuns, statuses, reviews] = await Promise.all([get(ar.checkRuns), get(ar.statuses), get(ar.reviews)]);
-        return { rule: st.scope[ar.config], pr: cand, checkRuns: checkRuns || [], statuses: statuses || [], reviews: reviews || [] };
+        if (!checkRuns || !statuses || !reviews) return { ok: false as const, reason: 'the checks and reviews on the head commit could not be read whole' };
+        return { rule: st.scope[ar.config], pr: cand, checkRuns, statuses, reviews };
       }
     : undefined;
   const tsArg = o.tool?.approvalTs;
   const ts = tsArg && st.args[tsArg] ? String(st.args[tsArg]) : null;
   const ap = await E.approve(call, `${sv.name}.${act}`, st.target, ts, refuse, autoRule, st.args);
+  if (st.over) {
+    E.release(ap);
+    return refuse('the call is over');
+  }
   o.note?.(ap);
   st.approval = { action: act, target: st.target, record: ap };
   return ap;
@@ -303,20 +318,28 @@ export function wrap(sv: Service, t: ToolDef): Tool {
         // ---- during: the service's code, every effect through the core
         const st = newState(sv, scope, args, () => E.bindingFor(call.caller), target);
         let out: unknown;
+        let spent = false;
         try {
-          out = await t.run(clone(args), makeCtx({ sv, cfg: call.cfg, call, st, note, tool: t }));
-        } catch (e) {
           try {
-            settle(st, e);
-          } catch (x) {
-            if (x instanceof Refusal) deny(x.message);
-            throw x;
+            out = await t.run(clone(args), makeCtx({ sv, cfg: call.cfg, call, st, note, tool: t }));
+          } catch (e) {
+            try {
+              settle(st, e);
+            } catch (x) {
+              if (x instanceof Refusal) deny(x.message);
+              throw x;
+            }
           }
+          // ---- after: a refusal anywhere refuses the call; an approver's word is used once, when the call is allowed
+          if (st.violation) deny(st.violation);
+          spent = true;
+          return out;
+        } finally {
+          st.over = true;
+          if (st.approval && (spent || st.acted)) E.consume(st.approval.record, `${sv.name}.${st.approval.action}`, st.approval.target, call.caller.session!);
+          else if (st.approval) E.release(st.approval.record);
+          st.approval = null; // a request the service's code did not wait for has none
         }
-        // ---- after: a refusal anywhere refuses the call; an approver's word is used once, when the call is allowed
-        if (st.violation) deny(st.violation);
-        if (st.approval) E.consume(st.approval.record, `${sv.name}.${st.approval.action}`, st.approval.target, call.caller.session!);
-        return out;
       });
     },
   };

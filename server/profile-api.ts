@@ -173,6 +173,7 @@ const LIVE_NOTE = 'what was taken away is off now; what was added (a connection,
 /** `person`: an admin person. `session`: the session a call speaks for, if any. */
 export async function handle(sub: string, m: string, who: { person: boolean; session: string | null }, body: () => Promise<any>, q: URLSearchParams): Promise<Answer> {
   try {
+    if (!sub && m === 'GET') profiles.readable(); // or its reason
     if (!sub && m === 'GET') return ok({ ...overview(), waiting: who.person ? await waiting() : [] });
     if (sub === 'drafts' && m === 'POST') {
       const s = who.session ? (state.getSession(who.session) as unknown as S) : null;
@@ -186,7 +187,11 @@ export async function handle(sub: string, m: string, who: { person: boolean; ses
     if (!who.person) return err(403, 'admin only');
     if (!sub && m === 'PUT') {
       const b = await body();
-      profiles.writeStore({ profiles: b?.profiles || {}, attach: b?.attach || {} });
+      // a page may be old: what it does not mention stays. `profiles` = the whole library; `change` = some of it (null deletes);
+      // `attach` = some bindings (null or 'full' removes).
+      const have = profiles.readable();
+      const next = { ...(b?.profiles || have.profiles), ...(b?.change || {}) };
+      profiles.writeStore({ profiles: Object.fromEntries(Object.entries(next).filter(([, v]) => v !== null)) as profiles.ProfileStore['profiles'], attach: { ...have.attach, ...(b?.attach || {}) } });
       const changed = reapplyAll();
       return ok({ ...overview(), waiting: await waiting(), changed });
     }

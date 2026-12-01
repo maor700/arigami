@@ -1121,7 +1121,7 @@ export function updateUsage(id, u, catalog = null) {
 // activity.jsonl (tokens + cost delta), then the budget check — exceeded → one
 // final warning into the session (once per local day) and a 'budget' line.
 export function noteTurnUsage(id, u, messageId = null) {
-  limits.noteUsage(id, u, messageId); // restricted sessions' spend caps (profile-limits.ts) — a no-op for every other session
+  limits.noteUsage(id, u, messageId, record(id)?.spawnedAt); // restricted sessions' spend caps (profile-limits.ts) — a no-op for every other session
   const p = record(id);
   if (!p?.agent || !u) return;
   p.turn.input += u.input_tokens || 0;
@@ -1131,7 +1131,7 @@ export function noteTurnUsage(id, u, messageId = null) {
 }
 
 export function recordTurn(id, j) {
-  limits.noteResult(id, j?.total_cost_usd); // restricted sessions' spend caps — a no-op for every other session
+  limits.noteResult(id, j?.total_cost_usd, record(id)?.spawnedAt); // restricted sessions' spend caps — a no-op for every other session
   const p = record(id);
   if (!p?.agent) return;
   const b = p.turn;

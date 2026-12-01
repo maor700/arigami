@@ -133,7 +133,9 @@ A session with no profile is **Full** and behaves exactly as described above. A 
 **profile** (`server/session-profile.ts`), chosen per session (`POST /__api/sessions {profile}`), per project folder, per
 agent or per cron trigger (`$ARIGAMI_DIR/session-profiles.json`, admin-only `PUT /__api/session-profiles`). The effective
 profile is stored on the session record by the host and no PATCH can change it: it follows the owner's edits of the profile, and
-only an admin person can change it for one session or pick another (below). A Full session stays Full. It carries:
+only an admin person can change it for one session or pick another (below). A Full session stays Full. A save changes what it names and
+keeps the rest (bindings included). While that file cannot be read, what may be bound in it is refused with the reason, and nothing
+is written over it. It carries:
 
 | field | effect |
 |---|---|
@@ -141,7 +143,7 @@ only an admin person can change it for one session or pick another (below). A Fu
 | `desktop` | `none`; `own` — its own display and Chrome, never the shared desktop (no fallback); `shared` — the owner's desktop too, but only for 30 minutes after a person presses *Allow* on a card |
 | `talkTo` | `parent` / `children`: the only sessions `send_message`, `task_session` and `report_to_master` reach; `from` is always the caller |
 | `maySpawn` | may create sessions — always its own children, which inherit its profile |
-| `triggers` | may create cron triggers (only its own, delivering to itself or its family; their runs inherit its profile) and listeners |
+| `triggers` | may create cron triggers (only its own, delivering to itself or its family; their runs inherit its profile, bound before the trigger is armed; without that binding it does not run) and listeners |
 | `hostRoutes` | host route groups beyond its own session: `memory`, `skills`, `setup`, `agents`, `host-resources` |
 | `internet` | any public host on ports 80 and 443; absent = off |
 | `egress` | with the sandbox on: what its egress proxy lets through besides the model API and its own host — groups (`npm`, `pypi`, `github`, `crates`, `go`) or hosts (`example.com`, `*.example.com`); absent = nothing more |
@@ -187,8 +189,9 @@ the MCP gateway attaches to each call. This is optional: the usual way to let a 
 blocked at once. The bundled `gatekeeper` extension (off by default, `extensions/gatekeeper/`) is for acting as a bot identity: it holds the bot identities (a GitHub App narrowed to one repo, a Slack bot without
 `chat:write.public`/`im:write`, Linear, Sentry without alert-rule write) in its own 0600 store, never in a session's
 env or files, and performs only the granted actions in its configured scope. Merge, revert and alert-rule changes run
-only on an operator's word in the session's own thread, verified by the message author's Slack user id in its code, or
-— for a merge — under the auto-rule (CI green + an approving review on the head commit). Every decision is audit-logged
+only on an operator's word in the session's own thread — the verb said plainly, not taken back later, good for one action —
+verified by the message author's Slack user id in its code, or
+— for a merge — under the auto-rule (every check and status green + an approving review on the head commit). Every decision is audit-logged
 (`$ARIGAMI_DIR/gatekeeper/audit.log`). Its store is never mounted into a sandbox.
 
 **Wake-ups.** `triggers` is `false`, `"own-origin"` or `true` (narrowing takes the lower; `"own-thread"` is the
@@ -208,7 +211,7 @@ hook for both engines. Codex ships no such tool. Not covered here: a CLI run fro
 listed (nor named in `tools`) is off, so a connection added later starts off. One that is on is open, unless narrowed: the
 read and write groups, per-tool allow / block, the owner's read/write override (else the server's `readOnlyHint`, else
 write), rules on arguments (`eq`, `in`, `not`, `glob`, `regex`), one script per tool, and "don't ask again" — without it a
-tool that sends to a person is blocked, never left on a card. `server/connection-policy.ts`, enforced in the MCP gateway
+tool that sends to a person is blocked, never left on a card (it counts in a named profile only: an inline or empty one carries none). `server/connection-policy.ts`, enforced in the MCP gateway
 where a call is forwarded: it answers allow or block at once, for every engine and for a caller that skips the hook. Every
 layer must allow, so children only narrow; edits are live, except that a session its owner changed keeps its own; blocked
 calls are recorded without their arguments, and stay listed when the session is gone. What an edit adds reaches a running

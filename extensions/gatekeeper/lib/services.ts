@@ -165,11 +165,20 @@ export function clientFor(spec: Service, scope: Record<string, any>, st: CallSta
       headers.authorization = await authHeader(o.credential);
       const init = { method, headers, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body) };
       let resp: any;
-      if (o.raw) {
-        const res = await doFetch(url, { ...init, redirect: 'follow', signal: AbortSignal.timeout(o.timeoutMs || 60_000) });
-        if (!res.ok) throw new ServiceError(svc, res.status, await res.text());
-        resp = await res.text();
-      } else resp = await call(svc, url, { ...init, timeoutMs: o.timeoutMs });
+      const approved = g.matched.some((m) => m.ep.approval && st.approval?.action === m.ep.approval.action);
+      const acted = st.acted;
+      if (approved) st.acted = true;
+      try {
+        if (o.raw) {
+          const res = await doFetch(url, { ...init, redirect: 'follow', signal: AbortSignal.timeout(o.timeoutMs || 60_000) });
+          if (!res.ok) throw new ServiceError(svc, res.status, await res.text());
+          resp = await res.text();
+        } else resp = await call(svc, url, { ...init, timeoutMs: o.timeoutMs });
+      } catch (e) {
+        // a 4xx is the service's own no; a lost answer or a 5xx may have done it
+        if (approved && e instanceof ServiceError && e.status >= 400 && e.status < 500) st.acted = acted;
+        throw e;
+      }
       const r = checkResponse(st, g.matched, resp);
       if (r) return refuse(r);
       return resp;

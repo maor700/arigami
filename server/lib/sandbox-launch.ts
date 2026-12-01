@@ -11,10 +11,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import * as infra from './sandbox-infra.js';
+import { claimHold, releaseHeld } from './held-file.js';
 import type { LaunchSpec } from './sandbox.js';
 
 let ephemeral: string[] = [];
-const dropEphemeral = () => { for (const f of ephemeral) try { fs.rmSync(f, { force: true }); } catch {} };
+let held: Record<string, string> = {};
+let dropped = false;
+const dropEphemeral = () => {
+  if (dropped) return;
+  dropped = true;
+  for (const f of ephemeral) if (held[f]) releaseHeld(f, held[f]); else try { fs.rmSync(f, { force: true }); } catch {}
+};
 const fail = (msg: string): never => {
   dropEphemeral();
   process.stderr.write(`sandbox: ${msg}\n`);
@@ -31,6 +38,8 @@ try {
 }
 try { fs.rmSync(specFile, { force: true }); } catch {}
 ephemeral = spec!.ephemeral || [];
+held = spec!.held || {};
+for (const h of Object.values(held)) claimHold(h);
 if (spec!.error) fail(spec!.error);
 const S = spec!;
 const D = S.infra.docker;
@@ -79,7 +88,7 @@ const cleanup = () => {
   const id = readCid();
   for (const f of [envFile, cidFile]) try { fs.rmSync(f, { force: true }); } catch {}
   if (id) infra.docker(D, ['rm', '-f', id], 20_000);
-  dropEphemeral(); // the staged credential of THIS run (unique name: a restart's new copy is untouched)
+  dropEphemeral(); // the staged credential of THIS run (a unique name, or held: a restart's new one is untouched)
 };
 
 // A previous run of the same session that did not go away.

@@ -38,6 +38,8 @@ export interface ForkRecord {
   branch: string | null;
   /** The linked worktree the host had made for this session (a ticket's), which the fork took the place of. */
   madeFor?: string;
+  /** Branches the last bring-back left out, and why. */
+  notBrought?: Record<string, string>;
   createdAt: string;
 }
 
@@ -74,6 +76,9 @@ function hostGit(cwd: string, args: string[], opts: { untrustedData?: boolean } 
   // reading data a restricted session produced: none of the owner's global/system config applies to it
   return command('git', ['-C', cwd, ...args], opts.untrustedData ? CLEAN_GIT : {});
 }
+/** A fetch starts git's own housekeeping in the repo it lands in (from git 2.5x on a repack in the background, each time). Not for
+ *  a session's commits, at every turn's end: the owner's repo is repacked when the owner's own git says so. */
+const NO_HOUSEKEEPING = ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
 const CLEAN_GIT = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
 
 /** A host command that does not block the host (a clone of a large repo takes minutes); its answer capped. */
@@ -338,6 +343,24 @@ export function readiness(id: string): { ready: true } | { pending: string } | {
 /** needsOwnRepo, or a plain folder it must not work in (ownFolderReason): the launch backstop in lib/sandbox.ts. */
 export const needsOwnPlace = (s: SessionLike): boolean => needsOwnRepo(s) || !!ownFolderReason(s);
 
+/** What `base` is in the repo a fork is made from: a commit, and the full ref it was named by (none: it was a commit's own name). */
+interface Base { sha: string; ref: string }
+/** A name git could read as a range, an option, a path or a search is not a base. */
+const isBase = (b: string): boolean => /^[^\s\x00-\x1f\x7f~^:?*[\\-][^\s\x00-\x1f\x7f~^:?*[\\]{0,199}$/.test(b) && !b.includes('..') && !b.includes('@{');
+const FULL_REF = /^refs\/(heads|tags|remotes)\/[^\s\x00-\x1f\x7f~^:?*[\\]{1,240}$/;
+/** A branch there, then what git itself takes the name for (a tag, a remote's branch, a commit), then origin's branch of that name — as
+ *  a linked worktree's base is found. `run`: git in that repo, where the rest of making the fork runs too; its answer is data. */
+async function baseIn(run: (argv: string[]) => Promise<{ code: number; out: string } | null>, base: string): Promise<Base | null> {
+  if (!isBase(base)) return null;
+  for (const name of [`refs/heads/${base}`, base, `refs/remotes/origin/${base}`]) {
+    const c = await run(['rev-parse', '--verify', '--quiet', `${name}^{commit}`]), sha = c?.code === 0 ? c.out.trim() : '';
+    if (!SHA_RE.test(sha)) continue;
+    const f = (await run(['rev-parse', '--symbolic-full-name', '--verify', '--quiet', name]))?.out.trim() || '';
+    return { sha, ref: FULL_REF.test(f) && !f.includes('..') ? f : '' };
+  }
+  return null;
+}
+
 /** Make the fork, check it out in its sandbox, and move the session into it. */
 export function makeOwnRepo(s: SessionLike): Promise<ForkRecord> { return joined(s.id, () => doMakeOwnRepo(s)); }
 async function doMakeOwnRepo(s: SessionLike): Promise<ForkRecord> {
@@ -360,12 +383,15 @@ async function doMakeOwnRepo(s: SessionLike): Promise<ForkRecord> {
   if (!within(src.commonDir, src.top) && s.metadata?.cleanup?.length && real(deps.untildify(String(s.metadata.worktree || ''))) === src.top && !taint.isTreeTainted(src.top)) record.madeFor = src.top;
   let headBranch: string | null = null;
   let headSha: string | null = null;
+  const inSource = async (argv: string[]) => (sourceTainted ? deps!.routeRun(src.top, ['git', ...argv], { timeoutMs: 120_000 }) : hostGit(src.top, argv));
+  const base = pending?.base ? await baseIn(inSource, pending.base) : null;
+  if (pending?.base && !base) throw new Error(`base ${String(pending.base).slice(0, 100)} is not a branch, tag or commit of ${src.top}`);
 
   if (sourceTainted) {
     // 1. the bundle is made INSIDE the source's sandbox (its config runs there, harmlessly)
     const name = `arigami-fork-${crypto.randomBytes(6).toString('hex')}.bundle`;
     const inSrc = path.join(src.gitDir, name);
-    const b = await deps.routeRun(src.top, ['git', 'bundle', 'create', '--quiet', inSrc, '--branches', '--tags', 'HEAD'], { timeoutMs: 600_000 });
+    const b = await deps.routeRun(src.top, ['git', 'bundle', 'create', '--quiet', inSrc, '--branches', '--tags', 'HEAD', ...(base && !/^refs\/(heads|tags)\//.test(base.ref) ? [base.ref || base.sha] : [])], { timeoutMs: 600_000 });
     if (!b || b.code !== 0) throw new Error(`the source repo could not be bundled in its sandbox: ${(b?.err || 'not routed').trim().slice(0, 200)}`);
     // 2. read as data (no-follow, non-blocking, regular, capped) into a host-only file, then drop it from the source
     const hostTmp = path.join(ensureDirChain(path.join(ARIGAMI_DIR, 'sandbox'), ['build']), name);
@@ -394,25 +420,31 @@ async function doMakeOwnRepo(s: SessionLike): Promise<ForkRecord> {
       : ['clone', '--quiet', '--no-local', '--no-checkout', '--reference', src.commonDir, `file://${src.top}`, dir];
     const c = await command('git', args);
     if (c.code !== 0) throw new Error(`clone failed: ${c.err.trim().slice(0, 200)}`);
+    // a clone takes branches and tags: the base may be a remote's branch
+    if (base?.ref && (await hostGit(dir, ['cat-file', '-e', `${base.sha}^{commit}`], { untrustedData: true })).code !== 0) await hostGit(dir, [...NO_HOUSEKEEPING, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', `file://${src.top}`, `+${base.ref}:refs/arigami/base`]);
     if (!deps.sidecar) {
       record.kind = 'reference';
       record.objectsRo = path.join(src.commonDir, 'objects');
       // the owner's gc must not prune what the fork's history needs
       const tips = (await hostGit(dir, ['for-each-ref', '--format=%(objectname)'])).out.split('\n').filter((x) => /^[0-9a-f]{40}$/.test(x));
       record.keepRefs = [];
-      for (const sha of new Set([...tips, ...(headSha ? [headSha] : [])])) {
+      for (const sha of new Set([...tips, ...(headSha ? [headSha] : []), ...(base ? [base.sha] : [])])) {
         const ref = `refs/arigami/keep/${s.id}/${sha}`;
         if ((await hostGit(src.top, ['update-ref', ref, sha])).code === 0) record.keepRefs.push(ref);
       }
     } else record.kind = 'copy';
   }
 
+  // a branch by the fork's own ref for it (which the new one then tracks); anything else by its commit
+  const own = base ? (base.ref.startsWith('refs/heads/') ? base.ref.slice('refs/heads/'.length) : '') : headBranch;
+  const tracked = own && BRANCH_RE.test(own) ? `refs/remotes/origin/${own}` : '';
+  const at = tracked && (!base || (await hostGit(dir, ['rev-parse', '--verify', '--quiet', `${tracked}^{commit}`], { untrustedData: true })).out.trim() === base.sha) ? tracked : base?.sha || headSha;
+
   // from here on the fork is the session's: restricted-written, and every git in it runs in a sandbox
   taint.record([dir], s.id, `own repo (${record.kind}) of ${src.top}`, record.objectsRo ? { objectsRo: record.objectsRo } : undefined);
   const branch = pending?.branch && BRANCH_RE.test(pending.branch) ? pending.branch : headBranch;
-  const base = pending?.base && BRANCH_RE.test(pending.base) ? pending.base : headBranch;
   const co = branch
-    ? ['git', 'checkout', '-q', '-B', branch, ...(base ? [`refs/remotes/origin/${base}`] : headSha ? [headSha] : [])]
+    ? ['git', 'checkout', '-q', '-B', branch, ...(at ? [at] : [])]
     : headSha ? ['git', 'checkout', '-q', '--detach', headSha] : null;
   if (co) {
     const r = await deps.routeRun(dir, co, { timeoutMs: 600_000, ...(record.objectsRo ? { extraRo: [record.objectsRo] } : {}) });
@@ -479,7 +511,8 @@ export async function packIntact(file: string): Promise<true | string> {
   } finally { fs.closeSync(fd); }
 }
 
-export type BringResult = { ok: true; refs: Record<string, string>; skipped: string[] } | { ok: false; reason: string };
+/** `skipped`: what was left out, said to the owner; `left`: the tips of those branches. */
+export type BringResult = { ok: true; refs: Record<string, string>; skipped: string[]; left: string[] } | { ok: false; reason: string };
 const bringing = new Map<string, Promise<BringResult>>();
 
 /**
@@ -510,21 +543,27 @@ async function doBringBack(s: SessionLike): Promise<BringResult> {
   if (astray) return { ok: false, reason: `its origin ${fork.origin} is not used: ${astray}` };
   const objectsRo = objectsOf(s), ro = objectsRo ? { extraRo: [objectsRo] } : {};
   // 1. its branch tips — read in its sandbox, validated here
-  const t = await deps.routeRun(fork.path, ['git', 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'], { timeoutMs: 120_000, ...ro });
+  const t = await deps.routeRun(fork.path, ['git', 'for-each-ref', '--sort=-committerdate', '--format=%(refname) %(objectname)', 'refs/heads'], { timeoutMs: 120_000, ...ro });
   if (!t || t.code !== 0) return { ok: false, reason: `could not read its branches: ${(t?.err || 'not routed').trim().slice(0, 200)}` };
   const tips: Record<string, string> = {};
-  const skipped: string[] = [];
-  for (const line of t.out.split('\n').filter(Boolean)) {
-    const m = /^refs\/heads\/(\S+) (\S+)$/.exec(line);
-    if (!m || !BRANCH_RE.test(m[1]) || m[1].includes('..') || m[1].endsWith('.lock') || !SHA_RE.test(m[2])) { skipped.push(line.slice(0, 120)); continue; }
-    if (Object.keys(tips).length >= MAX_BRANCHES) { skipped.push(`${m[1]} (over ${MAX_BRANCHES} branches)`); continue; }
-    tips[m[1]] = m[2];
+  // left out, each with its reason: what the host does not take does not keep the rest from coming back
+  const not: Record<string, string> = {};
+  const left = new Set<string>();
+  const leave = (branch: string, sha: string, why: string) => { not[branch.slice(0, 200)] = why; if (SHA_RE.test(sha)) left.add(sha); };
+  const lines = t.out.split('\n').filter(Boolean).map((l) => /^refs\/heads\/(\S+) (\S+)$/.exec(l) || ['', l.slice(0, 120), '']);
+  // over the limit: its own branch, then the newest
+  const own = new Set([s.metadata?.branch, fork.branch].filter(Boolean).map(String));
+  for (const [, name, sha] of [...lines.filter((l) => own.has(l[1])), ...lines.filter((l) => !own.has(l[1]))]) {
+    if (!BRANCH_RE.test(name) || name.includes('..') || name.endsWith('.lock') || !SHA_RE.test(sha)) leave(name, sha, 'its name has characters the host does not take: rename it (letters, digits, . _ / -)');
+    else if (Object.keys(tips).length >= MAX_BRANCHES) leave(name, sha, `more than ${MAX_BRANCHES} branches`);
+    else tips[name] = sha;
   }
-  if (!Object.keys(tips).length) return { ok: true, refs: {}, skipped };
+  const said = () => Object.entries(not).map(([b, why]) => `${b} (${why})`);
+  if (!Object.keys(tips).length) { recordLeft(s, not); return { ok: true, refs: {}, skipped: said(), left: [...left] }; }
   // 2. a bundle of what the origin lacks, made in its sandbox, taken as data
   const name = `arigami-bring-${crypto.randomBytes(6).toString('hex')}.bundle`;
   const inFork = path.join(fork.path, '.git', name);
-  const b = await deps.routeRun(fork.path, ['git', 'bundle', 'create', '--quiet', inFork, '--branches', '--not', '--remotes=origin'], { timeoutMs: 600_000, ...ro });
+  const b = await deps.routeRun(fork.path, ['git', 'bundle', 'create', '--quiet', inFork, ...Object.keys(tips).map((b) => `refs/heads/${b}`), '--not', '--remotes=origin'], { timeoutMs: 600_000, ...ro });
   let hostBundle: string | null = null;
   let heads = new Map<string, string>();
   try {
@@ -565,17 +604,30 @@ async function doBringBack(s: SessionLike): Promise<BringResult> {
     for (const [branch, sha] of Object.entries(tips)) {
       const target = restrictedRef(s.id, branch);
       const r = heads.has(branch) && bundleForOrigin
-        ? await run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', bundleForOrigin, `+refs/heads/${branch}:${target}`])
+        ? await run([...NO_HOUSEKEEPING, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', bundleForOrigin, `+refs/heads/${branch}:${target}`])
         : (await run(['cat-file', '-e', `${sha}^{commit}`]))?.code === 0 ? await run(['update-ref', target, sha]) : { code: 1, out: '', err: `${sha} is not in the origin` };
       if (r && r.code === 0) refs[branch] = sha;
-      else return { ok: false, reason: `${branch} did not come back: ${(r?.err || '').trim().slice(0, 200)}` };
+      else leave(branch, sha, `did not come back: ${(r?.err || '').trim().slice(0, 200)}`);
     }
+    if (!Object.keys(refs).length) return { ok: false, reason: said().join('; ').slice(0, 400) };
   } finally {
     if (bundleForOrigin && bundleForOrigin !== hostBundle) try { fs.rmSync(bundleForOrigin, { force: true }); } catch {} // session-io: in a written origin's git dir; the host's own random name
     if (hostBundle) fs.rmSync(hostBundle, { force: true }); // host-only: sandbox/build
   }
-  deps.patchSession(s.id, { metadata: { fork: { ...fork, brought: refs, broughtAt: new Date().toISOString() } } });
-  return { ok: true, refs, skipped };
+  deps.patchSession(s.id, { metadata: { fork: { ...fork, brought: refs, broughtAt: new Date().toISOString(), notBrought: not } } });
+  sayLeft(s, not, fork.notBrought);
+  return { ok: true, refs, skipped: said(), left: [...left] };
+}
+
+function recordLeft(s: SessionLike, not: Record<string, string>): void {
+  const fork = s.metadata?.fork as ForkRecord;
+  deps!.patchSession(s.id, { metadata: { fork: { ...fork, notBrought: not } } });
+  sayLeft(s, not, fork.notBrought);
+}
+/** In the chat, once for each branch that is left out. */
+function sayLeft(s: SessionLike, not: Record<string, string>, before: Record<string, string> = {}): void {
+  const fresh = Object.entries(not).filter(([b]) => !(b in before));
+  if (fresh.length) deps!.say?.(s.id, `[host] not brought back to the owner's repo: ${fresh.slice(0, 20).map(([b, why]) => `${b} (${why})`).join('; ')}${fresh.length > 20 ? `; and ${fresh.length - 20} more` : ''}. The session's other branches were.`);
 }
 
 /** Turn end: bring its commits back so the owner sees them (fire and forget; the result is logged). */
@@ -603,6 +655,11 @@ export async function removeOwnRepo(s: SessionLike, last: () => Promise<string |
   if (!at) return { removed: false, reason: `kept ${fork.path}: ${notMade()}` };
   const r = await bringBack(s);
   if (!r.ok) return { removed: false, reason: `kept: ${r.reason}` };
+  if (r.left.length) { // commits only a left-out branch has would go with the repo
+    const ro = objectsOf(s);
+    const u = await deps!.routeRun(fork.path, ['git', 'rev-list', '--max-count=1', ...r.left, '--not', '--remotes=origin', ...Object.values(r.refs)], { timeoutMs: 120_000, ...(ro ? { extraRo: [ro] } : {}) });
+    if (!u || u.code !== 0 || u.out.trim()) return { removed: false, reason: `kept: branches with commits nothing else has were not brought back — ${r.skipped.join('; ').slice(0, 400)} (Import a clean copy takes them)` };
+  }
   const not = await last();
   if (not) return { removed: false, reason: not };
   const origin = locateRepo(fork.origin);

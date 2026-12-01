@@ -150,6 +150,8 @@ export function checkConnection(p: SessionProfile, server: string, tool: ToolDef
     const why = c === 'open' ? null : !c ? `connection ${server} is off` : shut || (args === undefined ? null : broken(c, tool.name, args));
     if (why) return { allow: false, reason: `${why} (profile ${l.name})`, cause: !c ? 'off' : shut ? (shut.endsWith('tools are off') ? 'group' : 'tool') : 'rule', profileId: l.ref };
   }
+  // a say-so of the owner's, in a named profile: one narrowed inline, or with no layer at all, carries none
+  if (asks && !trying && !p.layers.some((l) => l.ref)) return { allow: false, reason: `${tool.name} sends to a person and no named profile of this session says "don't ask again" for ${server}`, cause: 'ask' };
   return { allow: true };
 }
 

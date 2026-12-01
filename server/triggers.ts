@@ -19,6 +19,7 @@ import path from 'node:path';
 import { broadcast } from './bus.js';
 import { cfg, nano } from './state.js';
 import * as state from './state.js';
+import { attachedProfile } from './session-profile.js';
 import * as cronSchedule from './cron-schedule.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { TRIGGERS_SCHEMA } from './lib/state-schemas.js';
@@ -91,6 +92,7 @@ export interface CronTrigger {
   engine?: string; // 'claude' | 'codex' | '' (= the agent's engine, else cfg.defaultEngine) — isolated runs only
   createdAt: string;
   createdBySessionId?: string | null; // provenance; also what the create-guard checks upstream
+  restricted?: true; // created by a restricted session: its runs need the binding taken then (session-profiles.json trigger:<id>)
   lastRun: number | null; // ms epoch of the last fire attempt
   lastError?: string | null;
   runs: CronRun[]; // bounded run history (see MAX_CRON_RUNS)
@@ -794,6 +796,9 @@ async function fireCron(
     const api = await import('./api.js');
 
     if (t.sessionMode === 'isolated') {
+      // never Full in its place: the binding is the owner's to give back
+      if ((t.restricted || (t.createdBySessionId && (state.getSession(t.createdBySessionId) as any)?.profile)) && !attachedProfile(`trigger:${t.id}`))
+        throw new Error('a restricted session created this trigger and its permissions are no longer bound to it — bind a profile to it (Settings › Permissions), or delete it');
       // No explicit memory-bootstrap call here: claude.js's writeUserMessage
       // already prepends the USER.md/MEMORY.md snapshot to a fresh (non-resumed)
       // session's first message unconditionally (M1.3) — startEmptySession below
@@ -956,6 +961,7 @@ export async function createCronTrigger(input: {
     folderName: input.folderName,
     createdAt,
     createdBySessionId: input.createdBySessionId || null,
+    ...(input.createdBySessionId && (state.getSession(input.createdBySessionId) as any)?.profile ? { restricted: true as const } : {}),
     lastRun: null,
     lastError: null,
     runs: [],

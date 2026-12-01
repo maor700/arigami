@@ -76,9 +76,13 @@ test('N3: nested repos nobody wrote, two levels, with a written folder elsewhere
 
 test('a nested repo whose directory is missing, a dangling link or a link to itself, and an unrelated recorded folder: the repo is asked as before', () => {
   for (const how of ['missing', 'dangling', 'loop', 'file']) {
+    // git itself answers differently by version: with a link there `status` fails ("expected submodule path … not to be a symbolic
+    // link", 2.39.5 and 2.54 on, not 2.43.0). What holds on each: the same call, and the answer plain git gives there
     const o = run(`const how = ${JSON.stringify(how)}, other = path.join(D, 'area', 'o'); fs.mkdirSync(other); taint.record([other], 'sess_r', 't'); fs.rmSync(kid, { recursive: true });
       if (how === 'dangling') fs.symlinkSync('nowhere', kid); if (how === 'loop') fs.symlinkSync('kid', kid); if (how === 'file') fs.writeFileSync(kid, 'x');
-      const { hostArgs } = await import('./server/lib/written-tree.ts'); emit({ args: await hostArgs(sup, ['status', '--porcelain']), c: (await changes()).includes('f'), dirty: (await merge.baseStatus(sup, 'main', 'main')).dirtyFiles.includes('f') });`);
-    expect([how, o]).toEqual([how, { args: ['status', '--porcelain'], c: true, dirty: true }]);
+      const { hostArgs } = await import('./server/lib/written-tree.ts'), p = require('node:child_process').spawnSync('git', ['-C', sup, 'status', '--porcelain'], { encoding: 'utf8' }), says = p.status === 0 && /^ M f$/m.test(p.stdout);
+      emit({ says, refused: p.status !== 0 && /not to be a symbolic link/.test(p.stderr), args: await hostArgs(sup, ['status', '--porcelain']), c: (await changes()).includes('f'), dirty: (await merge.baseStatus(sup, 'main', 'main')).dirtyFiles.includes('f') });`);
+    expect([how, o.args, o.c, o.dirty]).toEqual([how, ['status', '--porcelain'], o.says, o.says]);
+    expect([how, o.says || (['dangling', 'loop'].includes(how) && o.refused)]).toEqual([how, true]); // nothing but that refusal keeps plain git from listing it
   }
 });

@@ -7,12 +7,14 @@
 // The host's launcher (server/lib/sandbox-sidecar-launch.ts) connects over the pod's loopback, sends ONE header line
 // (JSON: argv, env, cwd) and then frames; the engine's stdin/stdout/stderr, its signals and its exit code travel over
 // that one connection, so the engine driver on the host sees exactly the stream of a local child. The engine gets
-// the env the host sent and nothing of this process's own (which holds nothing anyway: the container has no secrets).
+// the env the host sent, a mark of this launch, and nothing of this process's own (which holds nothing anyway: the container has no
+// secrets).
 //
 // Who may connect: the pod's loopback only. The container's processes themselves cannot (their network is limited to
 // the host's API port and the egress proxy by the pod's own packet filter), so a sandboxed session cannot start
 // processes through here — and from the host container only the host and its Full sessions can, which already run
 // with more than this container has.
+import crypto from 'node:crypto';
 import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -23,13 +25,18 @@ const [bindHost, bindPort] = (process.env.SANDBOX_AGENT_LISTEN || '127.0.0.1:329
 const roots = String(process.env.SANDBOX_WORK_ROOTS || '').split(',').map((r) => r.trim()).filter((r) => r.startsWith('/'));
 const log = (m: string) => process.stderr.write(`[sandbox-agent] ${m}\n`);
 
+/** The agent's own mark on what one launch started (a restart's engine has the same session id, and is up before this one is gone). */
+const LAUNCH = 'ARIGAMI_SANDBOX_LAUNCH';
+/** Launches that are up or still ending: their mark, and whose. */
+const launches = new Map<string, string>();
+
 /**
  * Every process of one session, wherever it went: the engine runs in its own process group, but a tool can start
  * something in a group of its own (`setsid`, a dev server, a browser). They all inherit the session's env, so the
  * session id in /proc/<pid>/environ finds them (same uid: readable). Never this agent itself. A one-shot next to the
- * session's engine carries a `run` mark too: each ends its own processes only.
+ * session's engine carries a `run` mark too: each ends its own processes only. `only`: those this launch started (its own mark).
  */
-export function sessionPids(sessionId: string, procDir = '/proc', self = process.pid, run = ''): number[] {
+export function sessionPids(sessionId: string, procDir = '/proc', self = process.pid, run = '', only = ''): number[] {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(sessionId)) return [];
   const want = Buffer.from(`ARIGAMI_SESSION_ID=${sessionId}\0`);
   const out: number[] = [];
@@ -41,15 +48,19 @@ export function sessionPids(sessionId: string, procDir = '/proc', self = process
     try {
       const env = fs.readFileSync(path.join(procDir, e, 'environ'));
       const has = (w: Buffer | string) => env.indexOf(w) === 0 || env.indexOf(`\0${w}`) >= 0;
-      if (has(want) && (run ? has(`ARIGAMI_SANDBOX_RUN=${run}\0`) : !has('ARIGAMI_SANDBOX_RUN='))) out.push(pid);
+      if (has(want) && (run ? has(`ARIGAMI_SANDBOX_RUN=${run}\0`) : !has('ARIGAMI_SANDBOX_RUN=')) && (!only || has(`${LAUNCH}=${only}\0`))) out.push(pid);
     } catch { /* gone, or not ours */ }
   }
   return out;
 }
 
-/** End every process of the session: SIGTERM, then SIGKILL what is left after `graceMs`. */
-export async function endSession(sessionId: string, graceMs = 3000, run = ''): Promise<number> {
-  const pids = () => sessionPids(sessionId, '/proc', process.pid, run);
+/**
+ * End every process of the session: SIGTERM, then SIGKILL what is left after `graceMs`. While another launch of the same session is up
+ * only what `launch` started, at each look; the last one to end takes the rest (a process that dropped its launch's mark).
+ */
+export async function endSession(sessionId: string, graceMs = 3000, run = '', launch = ''): Promise<number> {
+  const key = `${sessionId}\0${run}`;
+  const pids = () => sessionPids(sessionId, '/proc', process.pid, run, launch && [...launches].some(([l, k]) => l !== launch && k === key) ? launch : '');
   const first = pids();
   for (const pid of first) try { process.kill(pid, 'SIGTERM'); } catch {}
   if (!first.length) return 0;
@@ -94,12 +105,13 @@ function serve(sock: net.Socket): void {
   let child: ChildProcess | null = null;
   let sessionId = '';
   let run = '';
+  const launch = crypto.randomBytes(8).toString('hex');
   let ended = false;
   // When the engine is gone, so is everything the session started (a container per session gets this from docker).
   const endAll = () => {
     if (ended || !sessionId) return;
     ended = true;
-    leftovers = endSession(sessionId, 3000, run).then((n) => { if (n) log(`session ${sessionId}: ended ${n} leftover process(es)`); });
+    leftovers = endSession(sessionId, 3000, run, launch).then((n) => { if (n) log(`session ${sessionId}: ended ${n} leftover process(es)`); }).finally(() => launches.delete(launch));
   };
   let leftovers: Promise<void> = Promise.resolve();
   let exited: Promise<void> = Promise.resolve();
@@ -128,6 +140,8 @@ function serve(sock: net.Socket): void {
       for (const [k, v] of Object.entries(h.env)) if (typeof v === 'string') env[k] = v;
       sessionId = env.ARIGAMI_SESSION_ID || '';
       run = env.ARIGAMI_SANDBOX_RUN || '';
+      env[LAUNCH] = launch;
+      if (sessionId) launches.set(launch, `${sessionId}\0${run}`);
       // its own process group, so a signal reaches the engine's tool processes too
       child = spawn(h.argv[0], h.argv.slice(1), { cwd: h.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       child.stdout!.on('data', (b: Buffer) => send(FRAME.STDOUT, b));

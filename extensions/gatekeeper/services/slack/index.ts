@@ -21,14 +21,17 @@ async function slack(ctx: Ctx, method: string, params: Record<string, unknown>, 
 }
 
 /** Every message of one thread, root first (paged). */
-async function slackThread(ctx: Ctx, channel: string, ts: string, max = 1000): Promise<any[]> {
+async function slackThread(ctx: Ctx, channel: string, ts: string, max = 1000, whole = false): Promise<any[]> {
   const out: any[] = [];
   let cursor: string | undefined;
   do {
     const r = await slack(ctx, 'conversations.replies', { channel, ts, limit: 200, ...(cursor ? { cursor } : {}) });
     out.push(...(r.messages || []));
     cursor = r.response_metadata?.next_cursor || undefined;
+    if (!r.messages?.length) break; // an empty page that names a next one
   } while (cursor && out.length < max);
+  // an approval is read from the whole thread: the part left out may hold the word that takes it back
+  if (cursor && whole) ctx.deny(`the thread is too long to read whole (over ${max} messages), so no approval can be read from it`);
   return out;
 }
 
@@ -122,7 +125,7 @@ const service: Service = {
   approvalSource: {
     keys: { channel: 'channel', operators: 'operators', threadOpeners: 'threadOpeners', bindOnFirstUse: 'bindOnFirstUse' },
     readRoot: async (ctx: Ctx, channel: string, ts: string) => ((await slack(ctx, 'conversations.replies', { channel, ts, limit: 1 })).messages || [])[0] || null,
-    readThread: (ctx: Ctx, channel: string, ts: string, max?: number) => slackThread(ctx, channel, ts, max),
+    readThread: (ctx: Ctx, channel: string, ts: string, max?: number) => slackThread(ctx, channel, ts, max ?? 10_000, true),
     // the session's origin as the host records it (opaque to the host): this thread, by its channel and ts
     toOrigin: (b) => ({ kind: 'slack', target: `${b.channel}/${b.thread_ts}`, channel: b.channel, thread_ts: b.thread_ts }),
     fromOrigin(o) {

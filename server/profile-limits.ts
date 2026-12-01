@@ -56,7 +56,9 @@ export const priceFor = (model: string | null | undefined) => {
   return EST_PRICES[['haiku', 'sonnet', 'opus'].find((f) => m.includes(f)) || 'unknown'];
 };
 
-interface Meter { usd: number; est: number; tokens: number; lastTotal: number; msg: { id: string; tokens: number; est: number } | null }
+/** `proc`: the engine process `est`, `lastTotal` and `msg` are about. `up`: the session and its restricted ancestors, kept
+ *  here so that what it spent stays counted when it is deleted. */
+interface Meter { proc?: number; up: string[]; usd: number; est: number; tokens: number; lastTotal: number; msg: { id: string; tokens: number; est: number } | null }
 const meters = new Map<string, Meter>();
 const tripped = new Map<string, { at: number; why: string }>();
 interface Queued { id: string; text: string; attachments: unknown[]; opts: Record<string, unknown>; at: number; /** its pending prompt */ prompt?: string | null }
@@ -64,9 +66,14 @@ const queue: Queued[] = [];
 const announced = new Set<string>();
 let drainTimer: ReturnType<typeof setInterval> | null = null;
 
-const meter = (id: string): Meter => {
+/** `proc` given and not the one before: a new process, whose running total starts at 0. What the old one had not billed yet stays. */
+const meter = (id: string, proc?: number): Meter => {
   let m = meters.get(id);
-  if (!m) meters.set(id, (m = { usd: 0, est: 0, tokens: 0, lastTotal: 0, msg: null }));
+  if (!m) meters.set(id, (m = { up: [id], usd: 0, est: 0, tokens: 0, lastTotal: 0, msg: null }));
+  if (proc !== undefined && proc !== m.proc) {
+    m.usd += m.est;
+    Object.assign(m, { proc, est: 0, lastTotal: 0, msg: null });
+  }
   return m;
 };
 
@@ -95,15 +102,16 @@ export function estimateUsd(u: { input_tokens?: number; output_tokens?: number; 
     (u.cache_creation_input_tokens || 0) * p.cacheCreation + (u.cache_read_input_tokens || 0) * p.cacheRead) / 1e6;
 }
 
+function spentUnder(top: string): { usd: number; tokens: number } {
+  let usd = 0, tokens = 0;
+  for (const m of meters.values()) if (m.up.includes(top)) { usd += m.usd + m.est; tokens += m.tokens; }
+  return { usd, tokens };
+}
+
 function spendOf(root: string): { usd: number; tokens: number; sessions: number } {
   const d = deps!;
   const tree = treeOf(root, d.listSessions(), d.getSession);
-  let usd = 0, tokens = 0;
-  for (const s of tree) {
-    const m = meters.get(s.id);
-    if (m) { usd += m.usd + m.est; tokens += m.tokens; }
-  }
-  return { usd, tokens, sessions: tree.length };
+  return { ...spentUnder(root), sessions: tree.length };
 }
 
 function capsOf(root: string): ProfileLimits | undefined {
@@ -144,8 +152,7 @@ function check(id: string): void {
     const caps = a.profile?.limits;
     if (!caps?.spendUsd && !caps?.tokens) continue;
     const tree = subtreeOf(a.id);
-    let usd = 0, tokens = 0;
-    for (const x of tree) { const m = meters.get(x.id); if (m) { usd += m.usd + m.est; tokens += m.tokens; } }
+    const { usd, tokens } = spentUnder(a.id);
     const over = caps.spendUsd && usd >= caps.spendUsd ? `spend ~$${usd.toFixed(2)} ≥ cap $${caps.spendUsd}` : caps.tokens && tokens >= caps.tokens ? `${tokens} tokens ≥ cap ${caps.tokens}` : null;
     if (over) return trip(a.id, over, tree.length);
   }
@@ -188,11 +195,12 @@ function trip(root: string, why: string, sessions: number): void {
  * One assistant message's usage (streamed while the turn runs). Claude repeats a message's usage on every content
  * block of it (same message id): a repeat REPLACES that message's previous figures instead of adding to them.
  */
-export function noteUsage(id: string, u: Record<string, number> | null | undefined, messageId?: string | null): void {
+export function noteUsage(id: string, u: Record<string, number> | null | undefined, messageId?: string | null, proc?: number): void {
   if (!deps || !u) return;
   const s = deps.getSession(id);
   if (!s?.profile) return;
-  const m = meter(id);
+  const m = meter(id, proc);
+  m.up = [...new Set([...m.up, ...chainOf(s, deps.getSession).map((a) => a.id)])];
   const tokens = (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
   // an engine that reports no cost (codex) is capped by tokens only — its usage is not priced against spendUsd
   const est = s.engine !== 'codex' ? estimateUsd(u, s.claude?.model || s.claude?.modelChoice) : 0;
@@ -207,11 +215,12 @@ export function noteUsage(id: string, u: Record<string, number> | null | undefin
 }
 
 /** A turn's end. `totalCostUsd` = the engine process's running total (claude), null when it reports none (codex). */
-export function noteResult(id: string, totalCostUsd: number | null | undefined): void {
+export function noteResult(id: string, totalCostUsd: number | null | undefined, proc?: number): void {
   if (!deps) return;
   const s = deps.getSession(id);
   if (!s?.profile) return;
-  const m = meter(id);
+  const m = meter(id, proc);
+  m.up = [...new Set([...m.up, ...chainOf(s, deps.getSession).map((a) => a.id)])];
   if (typeof totalCostUsd === 'number' && Number.isFinite(totalCostUsd)) {
     const delta = totalCostUsd >= m.lastTotal ? totalCostUsd - m.lastTotal : totalCostUsd; // lower = a new process
     m.lastTotal = totalCostUsd;

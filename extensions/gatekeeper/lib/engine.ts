@@ -151,6 +151,10 @@ export function bindSelf(caller: D.Caller, b: D.Binding): void {
 
 const notBefore = (caller: D.Caller, b: D.Binding | null) => (b && D.SELF_CHOSEN.has(b.by) && caller.createdAt ? Date.parse(caller.createdAt) || null : null);
 
+/** Words a running call was granted, until it has used them or failed: two calls side by side cannot both spend one. */
+const held = new Set<string>();
+const keyOf = (approval: Record<string, unknown>): string => `${approval.channel}:${approval.ts}`;
+
 // ---- approvals -------------------------------------------------------------------------------------------------------
 
 export interface AutoRuleFacts {
@@ -186,14 +190,17 @@ export async function approve(
       binding: b,
       messages: msgs,
       operators: operatorIds(src),
-      consumed: Object.keys(S.readState().consumed),
+      consumed: [...Object.keys(S.readState().consumed), ...held],
       nowMs: Date.now(),
       maxAgeMin: cfg.approvals.maxAgeMin,
       verbs: cfg.approvals.verbs,
       approvalTs: approvalTs || null,
       notBeforeMs: notBefore(caller, b),
     });
-    if (v.ok) return { kind: 'operator', approver: v.approver, approverName: src.config.operators.find((o) => o.id === v.approver)?.name || null, channel: v.channel, ts: v.ts };
+    if (v.ok) {
+      held.add(keyOf({ ...v })); // in the same step as the look at what is used
+      return { kind: 'operator', approver: v.approver, approverName: src.config.operators.find((o) => o.id === v.approver)?.name || null, channel: v.channel, ts: v.ts };
+    }
     reasons.push(v.reason);
   } else if (b) reasons.push('no approval source is configured, so no operator approval can be read');
   else reasons.push('no incident thread bound, so no operator approval can be read');
@@ -206,10 +213,16 @@ export async function approve(
   return deny(`${action} needs an operator's approval — ${reasons.join('; ')}`);
 }
 
+/** The call the word was granted to did nothing with it. */
+export function release(approval: Record<string, unknown>): void {
+  if (approval.kind === 'operator') held.delete(keyOf(approval));
+}
+
 /** An operator's word is used once: recorded after the action it approved has run. */
 export function consume(approval: Record<string, unknown>, action: string, target: string, session: string) {
   if (approval.kind !== 'operator') return;
   S.updateState((s) => {
-    s.consumed[`${approval.channel}:${approval.ts}`] = { action, target, session, at: new Date().toISOString() };
+    s.consumed[keyOf(approval)] = { action, target, session, at: new Date().toISOString() };
   });
+  held.delete(keyOf(approval));
 }

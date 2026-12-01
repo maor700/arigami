@@ -58,3 +58,20 @@ test('a policy that cannot be read is refused, not dropped', () => {
   for (const c of [{ tracker: { rules: [{ tool: 't', path: 'a', op: 'like', value: 1 }] } }, { tracker: { wirte: false } }, { tracker: { write: 'no' } }, { arigami: {} }, []])
     expect(() => checkConnections(c)).toThrow('connections');
 });
+
+test('a tool that sends to a person needs a named profile with "don\'t ask again"; an inline or empty one has no say', () => {
+  set({ ask: { tools: null, connections: { tracker: {} } }, no: { tools: null, connections: { tracker: { noAsk: true } } } });
+  const SEND = { name: 'send_note' };
+  const sends = (p: sp.SessionProfile | null) => { const v = checkConnection(p!, 'tracker', SEND, {}, true); return [v.allow, v.cause]; };
+  const inline = (spec: sp.ProfileSpec, base: sp.SessionProfile | null = null) => sp.narrow(base, sp.asProfile(spec));
+  const named = (id: string) => sp.namedProfile(id);
+  for (const p of [inline({}), inline({ name: 'x' }), inline({ tools: ['git', 'mcp__tracker__*'] }), inline({ domains: ['a.com'] }), inline({}, inline({ tools: ['mcp__tracker__*'] }))]) expect(sends(p)).toEqual([false, 'ask']);
+  expect(sends(named('no'))).toEqual([true, undefined]);
+  expect(sends(named('ask'))).toEqual([false, 'ask']);
+  // under a named one that allows it, an inline narrowing keeps that; a named one that does not still blocks
+  expect(sends(inline({}, named('no')))).toEqual([true, undefined]);
+  expect(sends(inline({ tools: ['mcp__tracker__*'] }, named('no')))).toEqual([true, undefined]);
+  expect(sends(sp.narrow(named('no'), named('ask')))).toEqual([false, 'ask']);
+  // what does not send is as before
+  expect(checkConnection(inline({})!, 'tracker', WRITE, {}).allow).toBe(true);
+});

@@ -47,7 +47,7 @@ export default function SessionPermissions({ session, onClose }) {
     if (!n) return toast(t('perm.ses.look'));
     if (!(await confirmDialog({ title: t('perm.ses.updateTitle', { name: from.name }), body: t('perm.affects', { n: from.sessions }), confirmLabel: t('perm.ses.update'), cancelLabel: t('perm.cancel') }))) return undefined;
     try {
-      await api.put('/session-profiles', { profiles: { ...data.store.profiles, [from.id]: n }, attach: data.store.attach || {} });
+      await api.put('/session-profiles', { change: { [from.id]: n } });
       if (v.changed) return allowHere(e, d, set);
       set(allowing(d, e));
       took(await api.get(`/session-profiles/session?session=${encodeURIComponent(session.id)}`), allowed(e), true);

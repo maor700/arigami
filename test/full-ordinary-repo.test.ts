@@ -27,7 +27,8 @@ const PRE = `
   };
   const ask = async (x) => { const t = async (f) => { try { return JSON.parse(JSON.stringify((await f()) ?? null)); } catch (e) { return 'THROWN ' + e.message; } };
     const s = state.createSession({ title: 't', cwd: x.at, metadata: { branch: 'side', base: 'main' } }), out = {};
-    if (fs.existsSync(path.join(x.r, 'f'))) fs.writeFileSync(path.join(x.r, 'f'), 'edited'); for (const m of ['uncommitted', 'work', 'pr']) out[m] = await t(() => git.changesFor(s, m)); out.diff = await t(() => git.changeDiff(s, 'f', 'uncommitted'));
+    if (fs.existsSync(path.join(x.r, 'f'))) fs.writeFileSync(path.join(x.r, 'f'), 'edited');
+    const p = require('node:child_process').spawnSync('git', ['-C', x.at, 'status', '--porcelain'], { encoding: 'utf8' }); out.plain = p.status === 0 ? /^ M f$/m.test(p.stdout) : /not to be a symbolic link/.test(p.stderr) ? 'refused' : 'failed'; for (const m of ['uncommitted', 'work', 'pr']) out[m] = await t(() => git.changesFor(s, m)); out.diff = await t(() => git.changeDiff(s, 'f', 'uncommitted'));
     out.status = await t(() => merge.baseStatus(x.r, 'main', 'side')); out.info = await t(() => git.worktreeInfo(s)); out.ms = await t(() => api.mergeStatus(s)); out.preview = await t(async () => (await reap.preview(s)).worktree); out.refused = await t(() => sbx.launchRefusal(s, { id: 'claude', sandbox: true })); out.cli = sbx.hostCliCwd(x.at); out.args = await t(() => wtree.hostArgs(x.at, ['status']));
     if (fs.existsSync(path.join(x.r, '.git', 'index'))) { try { g(x.r, 'checkout', '-q', '--', 'f'); } catch {} out.merge = await t(async () => { const m = await merge.mergeBranch({ repoRoot: x.r, branch: 'side', base: 'main', strategy: 'squash', message: 'm' }); return [m.ok, m.reason || '', m.files || [], (m.error || '').slice(0, 60)]; }); }
     // what differs between two builds of the same repo: names, ids, times, hashes
@@ -40,13 +41,14 @@ test('every answer is the same with and without a recorded folder elsewhere', ()
     for (const k of Object.keys(KINDS)) { const x = build('a' + n++ + 'x'); KINDS[k](x); before[k] = await ask(x); }
     const other = path.join(D, 'elsewhere-written'); fs.mkdirSync(other); taint.record([other], 'sess_r', 't'); n = 0;
     for (const k of Object.keys(KINDS)) { const x = build('b' + n++ + 'x'); KINDS[k](x); after[k] = await ask(x); }
-    emit({ kinds: Object.keys(KINDS).length, differ: Object.keys(KINDS).filter((k) => before[k] !== after[k]).map((k) => [k, before[k].slice(0, 900), after[k].slice(0, 900)]), thrown: Object.keys(KINDS).filter((k) => after[k].includes('THROWN')), seen: ['missing', 'uninitialised', 'sparse', 'loop', 'link'].map((k) => JSON.parse(after[k]).uncommitted.files.some((f) => f.path === 'f')), args: JSON.parse(after.missing).args, merged: JSON.parse(after.uninitialised).merge });
+    emit({ kinds: Object.keys(KINDS).length, differ: Object.keys(KINDS).filter((k) => before[k] !== after[k]).map((k) => [k, before[k].slice(0, 900), after[k].slice(0, 900)]), thrown: Object.keys(KINDS).filter((k) => after[k].includes('THROWN')), seen: ['missing', 'uninitialised', 'sparse', 'loop', 'link'].map((k) => { const a = JSON.parse(after[k]); return [k, a.plain, a.uncommitted.files.some((f) => f.path === 'f')]; }), args: JSON.parse(after.missing).args, merged: JSON.parse(after.uninitialised).merge });
     for (const p of ['a8x', 'b8x']) try { fs.chmodSync(path.join(D, 'area', p, 'kid'), 0o755); } catch {}
   `, { ARIGAMI_DIR: tmpDir('ford-'), HOME: tmpDir('ford-h-'), ARIGAMI_PORT: '3532' }, { timeout: 110_000 });
   if (!r.ok) throw new Error(r.error);
   const o = r.out[0];
   expect(o.differ).toEqual([]);
   expect([o.thrown, o.kinds]).toEqual([[], 18]);
-  expect(o.seen).toEqual([true, true, true, true, true]);
+  // a link where a nested repo belongs: some git versions refuse `status` there, and then the list cannot have it; else it must
+  for (const [k, plain, seen] of o.seen) expect([k, seen, plain === true || (['loop', 'link'].includes(k) && plain === 'refused')]).toEqual([k, plain === true, true]);
   expect([o.args, o.merged]).toEqual([['status'], [true, '', [], '']]);
 }, 120_000);

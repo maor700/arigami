@@ -128,25 +128,67 @@ function parseHead(buf: Buffer): Head | null {
   return { method: method.toUpperCase(), target, version: version || 'HTTP/1.1', headers, rest: buf.subarray(end + 4) };
 }
 
-async function resolveSafe(host: string, allowPrivate: string[]): Promise<{ addr?: string; why?: string }> {
-  if (net.isIP(host)) return isPrivateAddress(host) && !allowPrivate.includes(host) ? { why: `private address ${host}` } : { addr: host };
+type Lookup = (host: string, o: { all: true }) => Promise<{ address: string }[]>;
+/** Every address of the name, or why it is refused: one private answer refuses it, whatever the others are. */
+export async function resolveSafe(host: string, allowPrivate: string[], lookup: Lookup = dns.lookup): Promise<{ addrs?: string[]; why?: string }> {
+  if (net.isIP(host)) return isPrivateAddress(host) && !allowPrivate.includes(host) ? { why: `private address ${host}` } : { addrs: [host] };
   try {
-    const all = await dns.lookup(host, { all: true });
+    const all = await lookup(host, { all: true });
     if (!all.length) return { why: `${host} does not resolve` };
     if (!allowPrivate.includes(host.toLowerCase())) {
       const bad = all.find((a) => isPrivateAddress(a.address));
       if (bad) return { why: `${host} resolves to a private address (${bad.address})` };
     }
-    return { addr: all[0].address };
+    return { addrs: [...new Set(all.map((a) => a.address))] };
   } catch (e) {
     return { why: `${host} does not resolve (${(e as Error).message})` };
   }
 }
 
-function handleProxy(sock: net.Socket): void {
+/**
+ * A connection to the first of these that answers, in the resolver's order: a name may have an address nothing is reached at (an
+ * IPv6 one first). Every one of them was checked (resolveSafe); the name is not resolved again. `wait`: for each but the last.
+ */
+export function connectAny(addrs: string[], port: number, done: (up: net.Socket | null, why: string) => void, wait = 4000, last = 15_000): { stop(): void } {
+  let up: net.Socket | null = null, stopped = false;
+  const next = (i: number): void => {
+    const after = (why: string): void => {
+      if (stopped) return;
+      if (i + 1 < addrs.length) next(i + 1);
+      else done(null, why);
+    };
+    let s: net.Socket;
+    try { up = s = net.connect(port, addrs[i]); } catch (e) { return queueMicrotask(() => after((e as Error).message)); }
+    let over = false;
+    const failed = (why: string): void => {
+      if (over) return;
+      over = true;
+      clearTimeout(t);
+      s.destroy();
+      after(why);
+    };
+    const t = setTimeout(() => failed('connect timeout'), i + 1 < addrs.length ? wait : last);
+    s.on('error', (e) => failed(e.message)); // stays: an error after the connect ends in the caller's own handler
+    s.once('connect', () => { if (over) return; over = true; clearTimeout(t); if (stopped) s.destroy(); else done(s, ''); });
+  };
+  next(0);
+  return { stop: () => { stopped = true; up?.destroy(); } };
+}
+
+/** One client. Nothing it sends ends this process, which every session's network goes through: what cannot be handled is denied. */
+export function handleProxy(sock: net.Socket, lookup: Lookup = dns.lookup): void {
   let buf = Buffer.alloc(0);
+  let up: net.Socket | null = null, tries: { stop(): void } | null = null, still: ReturnType<typeof setInterval> | undefined;
+  const release = () => { clearInterval(still); tries?.stop(); up?.destroy(); };
+  const end = () => { release(); sock.destroy(); };
+  const broken = (e: unknown) => {
+    log({ decision: 'FAILED', reason: `the request could not be handled: ${String((e as Error)?.message || e).slice(0, 200)}` });
+    release();
+    deny(sock, '500 Internal Server Error', 'the request could not be handled');
+  };
   sock.setTimeout(30_000, () => sock.destroy());
-  const onData = async (d: Buffer) => {
+  const onData = (d: Buffer) => { onHead(d).catch(broken); };
+  const onHead = async (d: Buffer) => {
     buf = Buffer.concat([buf, d]);
     if (buf.length > 64 * 1024) return deny(sock, '431 Request Header Fields Too Large', 'header too large');
     const h = parseHead(buf);
@@ -164,8 +206,9 @@ function handleProxy(sock: net.Socket): void {
       let u: URL;
       try { u = new URL(h.target); } catch { return deny(sock, '400 Bad Request', 'not a proxy request (absolute URL expected)'); }
       if (u.protocol !== 'http:') return deny(sock, '400 Bad Request', `scheme ${u.protocol} (use CONNECT)`);
-      host = u.hostname.replace(/^\[|\]$/g, ''); port = Number(u.port) || 80; origin = (u.pathname || '/') + u.search;
+      host = u.hostname.replace(/^\[|\]$/g, ''); port = u.port === '' ? 80 : Number(u.port); origin = (u.pathname || '/') + u.search;
     }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return deny(sock, '400 Bad Request', 'bad port');
     const target = `${host}:${port}`;
     let sid: string | null = null;
     try { sid = sessionOf(get('proxy-authorization'), keyOf()); } catch {}
@@ -176,7 +219,7 @@ function handleProxy(sock: net.Socket): void {
     }
     const allowed = (): boolean => {
       const pol = readJson<Policy>(path.join(DIR, 'policies', `${sid}.json`));
-      return policyAllows(host, port, pol);
+      try { return policyAllows(host, port, pol); } catch { return false; }
     };
     // does its list name it, or is it the profile's "Internet"? (for the log)
     const byName = (): boolean => { const pol = readJson<Policy>(path.join(DIR, 'policies', `${sid}.json`)); return policyAllows(host, port, pol && { ...pol, internet: false }); };
@@ -184,25 +227,30 @@ function handleProxy(sock: net.Socket): void {
       log({ ...base, decision: 'DENIED', reason: 'not in the allowlist' });
       return deny(sock, '403 Forbidden', `${target} is not in this session's allowlist`);
     }
-    const r = await resolveSafe(host, config().allowPrivate || []);
-    if (!r.addr) {
+    const r = await resolveSafe(host, config().allowPrivate || [], lookup);
+    if (!r.addrs) {
       log({ ...base, decision: 'DENIED', reason: r.why });
       return deny(sock, '403 Forbidden', r.why || 'unresolvable');
     }
-    const up = net.connect(port, r.addr);
-    const end = () => { sock.destroy(); up.destroy(); };
-    up.setTimeout(15_000, () => { if (up.connecting) { log({ ...base, decision: 'FAILED', reason: 'connect timeout' }); deny(sock, '504 Gateway Timeout', 'connect timeout'); up.destroy(); } });
-    up.on('error', (e) => { if (!sock.destroyed) deny(sock, '502 Bad Gateway', e.message); end(); });
-    sock.on('error', end);
+    if (sock.destroyed) return; // it left while the name was looked up
     // what the owner takes away ends the connections that are open too
-    const still = setInterval(() => {
+    still = setInterval(() => {
       if (allowed()) return;
       log({ ...base, decision: 'DENIED', reason: 'taken off the allowlist: the open connection was ended' });
       end();
     }, 1000);
-    up.once('close', () => clearInterval(still));
-    up.once('connect', () => {
-      up.setTimeout(0);
+    sock.on('error', () => end());
+    sock.once('close', () => { if (!up) end(); }); // gone while it was connecting
+    const connected = (got: net.Socket | null, why: string): void => {
+      if (!got) {
+        clearInterval(still);
+        if (why !== 'connect timeout') return deny(sock, '502 Bad Gateway', why);
+        log({ ...base, decision: 'FAILED', reason: why });
+        return deny(sock, '504 Gateway Timeout', why);
+      }
+      up = got;
+      up.on('error', end);
+      up.once('close', () => clearInterval(still));
       log({ ...base, decision: 'ALLOWED', ...(byName() ? {} : { by: 'internet' }) });
       if (h.method === 'CONNECT') {
         sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -215,7 +263,8 @@ function handleProxy(sock: net.Socket): void {
       sock.pipe(up);
       up.pipe(sock);
       sock.resume();
-    });
+    };
+    tries = connectAny(r.addrs, port, (got, why) => { try { connected(got, why); } catch (e) { got?.destroy(); broken(e); } });
   };
   sock.on('data', onData);
   sock.on('error', () => sock.destroy());
@@ -225,7 +274,8 @@ function handleRelay(sock: net.Socket): void {
   const t = String(config().hostTarget || '');
   const m = /^(.+):(\d+)$/.exec(t);
   if (!m) return void sock.destroy();
-  const up = net.connect(Number(m[2]), m[1].replace(/^\[|\]$/g, ''));
+  let up: net.Socket;
+  try { up = net.connect(Number(m[2]), m[1].replace(/^\[|\]$/g, '')); } catch { return void sock.destroy(); }
   const end = () => { sock.destroy(); up.destroy(); };
   sock.on('error', end);
   up.on('error', end);
@@ -237,7 +287,7 @@ if (import.meta.main) {
   const c = config();
   // bind: 0.0.0.0 on its own docker network; 127.0.0.1 as a sidecar in the host's pod (config.bind).
   const bind = c.bind || '0.0.0.0';
-  net.createServer(handleProxy).listen(c.proxyPort || 3128, bind, () => process.stderr.write(`[egress] proxy on ${bind}:${c.proxyPort || 3128}\n`));
+  net.createServer((s) => handleProxy(s)).listen(c.proxyPort || 3128, bind, () => process.stderr.write(`[egress] proxy on ${bind}:${c.proxyPort || 3128}\n`));
   // relayPort 0: no host relay (a sidecar shares the pod's loopback with the host)
   if (c.relayPort !== 0) net.createServer(handleRelay).listen(c.relayPort || 8080, bind, () => process.stderr.write(`[egress] host relay on ${bind}:${c.relayPort || 8080}\n`));
   log({ decision: 'START', note: 'egress proxy up' });

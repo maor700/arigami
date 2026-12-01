@@ -313,6 +313,8 @@ export interface ProfileStore {
   attach: Record<string, string | SessionProfile>;
   /** Session id → the copy a changed session owns. Not in the library; no session can pick one. */
   sessions?: Record<string, SessionCopy>;
+  /** Why the file could not be read: what is bound is unknown then — nothing that may be starts, nothing is written over it. */
+  broken?: string;
 }
 
 const STORE_FILE = () => path.join(ARIGAMI_DIR, 'session-profiles.json');
@@ -320,24 +322,38 @@ let cache: { mtime: number; store: ProfileStore } | null = null;
 
 export function readStore(): ProfileStore {
   const f = STORE_FILE();
-  let mtime = -1;
+  let mtime = -1; // no file = no profiles beyond the built-in
   try {
     mtime = fs.statSync(f).mtimeMs;
-  } catch {
-    /* no file = no profiles beyond the built-in */
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return broken(e as Error);
   }
   if (cache && cache.mtime === mtime) return cache.store;
   let store: ProfileStore = { profiles: {}, attach: {} };
   if (mtime >= 0) {
     try {
-      const raw = JSON.parse(fs.readFileSync(f, 'utf8')) || {};
-      store = { profiles: raw.profiles && typeof raw.profiles === 'object' ? raw.profiles : {}, attach: raw.attach && typeof raw.attach === 'object' ? raw.attach : {}, sessions: raw.sessions && typeof raw.sessions === 'object' ? raw.sessions : {} };
+      const isMap = (x: unknown) => !!x && typeof x === 'object' && !Array.isArray(x);
+      const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (![raw, raw?.profiles ?? {}, raw?.attach ?? {}, raw?.sessions ?? {}].every(isMap)) throw new Error('not a profile store');
+      store = { profiles: raw.profiles || {}, attach: raw.attach || {}, sessions: raw.sessions || {} };
     } catch (e) {
-      console.error('[profiles] unreadable session-profiles.json:', (e as Error).message);
+      return broken(e as Error); // not kept: read again until it is fixed
     }
   }
   cache = { mtime, store };
   return store;
+}
+
+let said = '';
+function broken(e: Error): ProfileStore {
+  if (said !== e.message) console.error('[profiles] unreadable session-profiles.json:', (said = e.message));
+  return { profiles: {}, attach: {}, broken: e.message };
+}
+/** Throws while the file cannot be read. */
+export function readable(): ProfileStore {
+  const s = readStore();
+  if (s.broken) throw Object.assign(new Error(`the permission profiles cannot be read (session-profiles.json: ${s.broken}) — fix the file, or restore it from a backup`), { status: 409 });
+  return s;
 }
 
 /** A profile as it is stored: cleaned, its connections checked (400 when one cannot be read). */
@@ -348,7 +364,8 @@ export function cleanSpec(spec: ProfileSpec, id: string): ProfileSpec {
 
 /** `sessions` left out = kept as they are (the library's editor never sends them). */
 export function writeStore(next: ProfileStore): ProfileStore {
-  const clean: ProfileStore = { profiles: {}, attach: {}, sessions: next.sessions || readStore().sessions || {} };
+  const have = readable();
+  const clean: ProfileStore = { profiles: {}, attach: {}, sessions: next.sessions || have.sessions || {} };
   for (const [id, spec] of Object.entries(next.profiles || {})) {
     if (!ID_RE.test(id) || !spec || typeof spec !== 'object') throw Object.assign(new Error(`invalid profile id: ${id}`), { status: 400 });
     clean.profiles[id] = cleanSpec(spec, id);
@@ -360,6 +377,7 @@ export function writeStore(next: ProfileStore): ProfileStore {
       if (!clean.profiles[v] && !BUILTIN_PROFILES[v]) throw Object.assign(new Error(`unknown profile: ${v}`), { status: 400 });
       clean.attach[key] = v;
     } else if (v && typeof v === 'object' && Array.isArray((v as SessionProfile).layers)) clean.attach[key] = v as SessionProfile;
+    else if (v !== null) throw Object.assign(new Error(`invalid binding: ${key}`), { status: 400 });
   }
   const f = STORE_FILE();
   fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -388,7 +406,7 @@ export function namedProfile(id: string | null | undefined): SessionProfile | nu
 
 export const attachedProfile = (key: string): SessionProfile | null => attached(key);
 const attached = (key: string): SessionProfile | null => {
-  const v = readStore().attach[key];
+  const v = readable().attach[key];
   if (!v) return null;
   if (typeof v === 'string' && !knownProfile(v)) throw Object.assign(new Error(`${key} is bound to a profile that is gone: ${v}`), { status: 409 });
   return typeof v === 'string' ? namedProfile(v) : (v as SessionProfile);
@@ -431,7 +449,7 @@ export function memoryPlace(s: { id: string; profile?: SessionProfile | null } |
 
 /** Every layer that names its skills must name this one. */
 export const skillAllowed = (p: SessionProfile, name: string): boolean =>
-  refsOf(p).every((id) => { const s = specOf(id)?.skills; return !s || s.includes(name.slice(name.lastIndexOf(':') + 1)); });
+  refsOf(p).every((id) => { const s = specOf(id); return !!s && (!s.skills || s.skills.includes(name.slice(name.lastIndexOf(':') + 1))); }); // a profile that is gone allows none
 
 /** The layers a session has of its own, beside the ones its parent has. */
 export function ownLayers(p: SessionProfile, parent: SessionProfile | null): ProfileLayer[] {

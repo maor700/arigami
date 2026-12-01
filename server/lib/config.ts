@@ -676,7 +676,7 @@ function envOverrides(): Partial<Config> {
     // "from=to,from=to"
     sbx.pathMap = E.ARIGAMI_SANDBOX_PATH_MAP.split(',').map((p) => p.split('=')).filter((p) => p.length === 2 && p[0] && p[1]).map(([from, to]) => ({ from, to }));
   }
-  if (Object.keys(sbx).length) o.sandbox = { ...DEFAULTS.sandbox, ...sbx };
+  if (Object.keys(sbx).length) o.sandbox = sbx as SandboxConfig;
   // on its own it changes nothing else of the block (no `mode` default over the file's)
   const share = E.ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER;
   if (share !== undefined) o.sandbox = { ...(o.sandbox || {}), restrictedSessionsShareFilesAndUser: share === '1' } as SandboxConfig;

@@ -29,11 +29,13 @@ async function session(profile: unknown, by = admin, engine = 'claude', model?: 
   const f = path.join(ws, `${r.json.id}.json`);
   return { id: r.json.id as string, ...(await until(() => fs.existsSync(f) && (JSON.parse(fs.readFileSync(f, 'utf8')) as { token: string; argv: string[] }))) };
 }
+const clients: { close(): Promise<void> }[] = [];
 async function mcp(token: string, name = 'tracker') {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
   const c = new Client({ name: 't', version: '0' });
   await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/__mcp/s/${name}`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  clients.push(c);
   return {
     names: async () => (await c.listTools()).tools.map((t) => t.name).sort(),
     call: async (tool: string, args: Record<string, unknown> = {}) => { const r = (await c.callTool({ name: tool, arguments: args })) as any; return { blocked: !!r.isError && /\[arigami policy\]/.test(r.content[0].text), text: String(r.content[0].text) }; },
@@ -119,7 +121,8 @@ await s.connect(new StdioServerTransport());`);
   const tok = await fetch(base + '/__api/auth/tokens', { method: 'POST', headers: { 'content-type': 'application/json', cookie: pair.cookie }, body: '{"label":"t"}' });
   admin = ((await tok.json()) as any).token;
 }, 60_000);
-afterAll(async () => { for (const k of kids) k.kill('SIGTERM'); await stub?.close(); await endOwn(dir); }, 30_000);
+// an open client asks again for its stream when the host is gone, for seconds, with the fetch of whatever file runs by then
+afterAll(async () => { for (const c of clients) await c.close().catch(() => {}); for (const k of kids) k.kill('SIGTERM'); await stub?.close(); await endOwn(dir); }, 30_000);
 
 test('a direct gateway call with a session token is judged: on/off, groups, per tool, rules; blocked calls never reach the server', async () => {
   expect((await put({})).status).toBe(200);
@@ -735,3 +738,90 @@ test('memory: a restricted session reads the shared one (unless closed), writes 
   expect(fs.readFileSync(path.join(mem, 'profiles', 'mem', 'MEMORY.md'), 'utf8')).toContain('PLACECOPY');
   expect(fs.readdirSync(path.join(mem, 'profiles')).filter((x) => x.startsWith('@'))).toEqual([]);
 }, 90_000);
+
+test('a trial the owner brings back after it ended stays', async () => {
+  await put({});
+  const s = (await call(admin, 'POST', '/__api/sessions', { title: 't', profile: 'p', cwd: ws, trial: true })).json;
+  await until(async () => (await rec(s.id)).archived === true);
+  expect((await call(admin, 'PATCH', `/__api/sessions/${s.id}`, { archived: false })).status).toBe(200);
+  await Bun.sleep(11_000); // two rounds of the sweep
+  expect((await rec(s.id)).archived).toBe(false);
+}, 40_000);
+
+test('a child with an inline or empty profile does not send to a person: not for a Full session, not for a restricted one', async () => {
+  await store({ p: { tools: ['git'], maySpawn: true, connections: { tracker: {} } } });
+  const full = await session(undefined), under = await session('p');
+  const sent = () => stub.calls.filter((x) => x.tool === 'send_note').length;
+  const before = sent();
+  for (const by of [full.token, under.token]) for (const profile of [{}, { tools: ['git', 'mcp__tracker__*'] }]) {
+    const kid = await session(profile, by);
+    const c = await mcp(kid.token);
+    expect((await c.call('get_issue', { id: 'A-1' })).blocked).toBe(false);
+    expect(await c.names()).not.toContain('send_note');
+    expect((await c.call('send_note', { to: 'a', text: 'b' })).text).toContain("don't ask again");
+  }
+  expect(sent()).toBe(before);
+}, 40_000);
+
+test('an unreadable profile store: a session in a bound folder, of a bound agent or trigger is refused with the reason, never Full', async () => {
+  const f = (await call(admin, 'POST', '/__api/folders', { name: 'bound' })).json;
+  await call(admin, 'POST', '/__api/agents', { name: 'Bound', slug: 'bound' });
+  const t = (await call(admin, 'POST', '/__api/triggers', { type: 'cron', name: 'c', prompt: 'hi', schedule: { kind: 'interval', value: '24h' }, profile: 'restricted' })).json;
+  const { profiles: have } = (await call(admin, 'GET', SP)).json;
+  expect((await call(admin, 'PUT', SP, { profiles: have, attach: { [`folder:${f.id}`]: 'restricted', 'agent:bound': 'restricted', [`trigger:${t.id}`]: 'restricted' } })).status).toBe(200);
+  const file = path.join(dir, 'session-profiles.json'), good = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, good.slice(0, -20));
+  const ids = async () => (await call(admin, 'GET', '/__api/sessions?full=1')).json.length;
+  const n = await ids();
+  for (const b of [{ folderId: f.id }, { folderName: 'bound' }, { agent: 'bound' }]) expect([b, await call(admin, 'POST', '/__api/sessions', { title: 'x', cwd: fullWs, ...b })]).toMatchObject([b, { status: 400, json: { error: expect.stringContaining('session-profiles.json') } }]);
+  expect((await call(admin, 'POST', `/__api/triggers/${t.id}/run`)).json.error).toContain('session-profiles.json');
+  expect(await ids()).toBe(n);
+  for (const [m, b] of [['GET', undefined], ['PUT', { profiles: {}, attach: {} }]] as const) expect((await call(admin, m, SP, b)).status).toBe(409);
+  expect(fs.readFileSync(file, 'utf8')).toBe(good.slice(0, -20));
+  fs.writeFileSync(file, good);
+  expect((await call(admin, 'POST', '/__api/sessions', { title: 'x', cwd: ws, folderId: f.id })).json.profile).toMatchObject({ name: 'Restricted' });
+  await call(admin, 'DELETE', `/__api/triggers/${t.id}`);
+  await call(admin, 'PUT', SP, { profiles: have, attach: { [`folder:${f.id}`]: null, 'agent:bound': null } });
+}, 40_000);
+
+test('a library save keeps every binding it does not mention; explicit removals work; a restricted session\'s trigger never runs without its own', async () => {
+  const sched = { tools: ['git'], triggers: true, connections: {} };
+  await store({ sched, p: W });
+  const f = (await call(admin, 'POST', '/__api/folders', { name: 'kept' })).json, key = `folder:${f.id}`;
+  const attach = async () => (await call(admin, 'GET', SP)).json.attach;
+  expect((await call(admin, 'PUT', SP, { attach: { [key]: 'p' } })).status).toBe(200);
+  const page = (await call(admin, 'GET', SP)).json; // a page that stays open
+  const s = await session('sched');
+  const t = (await call(s.token, 'POST', '/__api/triggers', { type: 'cron', name: 'mine', prompt: 'hi', schedule: { kind: 'interval', value: '24h' } })).json;
+  expect((await call(admin, 'PUT', SP, { profiles: { ...page.profiles, more: { tools: ['git'] } }, attach: page.attach })).status).toBe(200);
+  expect(await attach()).toMatchObject({ [key]: 'p', [`trigger:${t.id}`]: { parent: s.id } });
+  expect((await call(admin, 'PUT', SP, { profiles: page.profiles, attach: {} })).status).toBe(200);
+  expect(Object.keys(await attach())).toEqual(expect.arrayContaining([key, `trigger:${t.id}`]));
+  // one profile at a time: what another page added meanwhile stays; a bound one does not go
+  expect((await call(admin, 'PUT', SP, { change: { one: { tools: ['git'] } } })).status).toBe(200);
+  expect((await call(admin, 'PUT', SP, { change: { two: { tools: ['git'] } } })).status).toBe(200);
+  expect((await call(admin, 'PUT', SP, { change: { one: null } })).status).toBe(200);
+  expect(Object.keys((await call(admin, 'GET', SP)).json.profiles)).toEqual(expect.arrayContaining(['p', 'sched', 'two']));
+  expect((await call(admin, 'GET', SP)).json.profiles.one).toBe(undefined);
+  expect((await call(admin, 'PUT', SP, { change: { p: null } })).status).toBe(400);
+  for (const bad of [{}, 7, [], true]) expect((await call(admin, 'PUT', SP, { attach: { [key]: bad } })).status).toBe(400);
+  expect((await attach())[key]).toBe('p');
+  // its run is under its binding; the binding gone (by hand, or lost), it refuses
+  const n = async () => (await call(admin, 'GET', '/__api/sessions?full=1')).json.length;
+  const run = (await call(admin, 'POST', `/__api/triggers/${t.id}/run`)).json;
+  expect((await rec(run.sessionId)).profile).toMatchObject({ parent: s.id });
+  for (const gone of [null, 'full']) {
+    expect((await call(admin, 'PUT', SP, { attach: { [key]: gone, [`trigger:${t.id}`]: gone } })).status).toBe(200);
+    expect(await attach()).not.toHaveProperty([key]);
+    const before = await n();
+    expect(await call(admin, 'POST', `/__api/triggers/${t.id}/run`)).toMatchObject({ status: 400, json: { error: expect.stringContaining('restricted session') } });
+    expect(await n()).toBe(before);
+    await call(admin, 'PUT', SP, { attach: { [key]: 'p' } });
+  }
+  await call(admin, 'DELETE', `/__api/sessions/${s.id}`); // its creator is gone: it is remembered on the trigger
+  expect((await call(admin, 'POST', `/__api/triggers/${t.id}/run`)).status).toBe(400);
+  expect((await call(admin, 'PUT', SP, { attach: { [`trigger:${t.id}`]: 'p' } })).status).toBe(200); // the owner gives it one
+  expect((await rec((await call(admin, 'POST', `/__api/triggers/${t.id}/run`)).json.sessionId)).profile.layers[0].ref).toBe('p');
+  await call(admin, 'DELETE', `/__api/triggers/${t.id}`);
+  expect((await call(admin, 'PUT', SP, { attach: { [key]: null } })).status).toBe(200);
+}, 60_000);

@@ -3349,7 +3349,7 @@ const TRIAL_MS = Number(process.env.ARIGAMI_TRIAL_MS) || 5 * 60_000;
 setTimeout(sweepCopies, 5000).unref?.(); // once the sessions are loaded
 setInterval(() => {
   for (const s of state.listSessions({ archived: false }) as any[]) {
-    if (!(Number(s.metadata?.trialUntil) < Date.now())) continue;
+    if (typeof s.metadata?.trialUntil !== 'number' || s.metadata.trialUntil >= Date.now()) continue; // null = it ended once
     claude.appendChat(s.id, { kind: 'system', text: '[host] the trial run ended' });
     state.patchSession(s.id, { archived: true, metadata: { trialUntil: null } });
     void onArchived(s, false).catch((e) => console.error('[trial] end failed:', (e as Error).message));
@@ -4107,7 +4107,7 @@ async function localMergeStatus(s: any) {
   out.ahead = st.ahead;
   out.dirtyFiles = st.dirtyFiles;
   if (st.unavailable) out.reason = st.unavailable;
-  else if (!st.branchExists) out.reason = 'branch-missing';
+  else if (!st.branchExists) out.reason = md.fork?.notBrought?.[String(md.branch)] ? `${md.branch} was not brought back: ${md.fork.notBrought[String(md.branch)]}` : 'branch-missing';
   else if (!st.checkedOut) out.reason = 'base-not-checked-out';
   else if (st.dirty) out.reason = 'dirty';
   else if (st.ahead === 0) out.reason = 'nothing-to-merge';
@@ -5960,8 +5960,7 @@ export async function handle(
         delete body.folderId;
         delete body.folderName;
         try {
-          const trigger = await t.createCronTrigger({ name: body.name, prompt: body.prompt, schedule: body.schedule, sessionMode: body.sessionMode, delivery: body.delivery, deliver: body.deliver, autonomous: body.autonomous, agent: '', engine: body.engine, createdBySessionId: rmeTrig.id });
-          profiles.setAttachment(`trigger:${trigger.id}`, { ...rmeTrig.profile!, parent: rmeTrig.id });
+          const trigger = await t.createCronTrigger({ name: body.name, prompt: body.prompt, schedule: body.schedule, sessionMode: body.sessionMode, delivery: body.delivery, deliver: body.deliver, autonomous: body.autonomous, agent: '', engine: body.engine, createdBySessionId: rmeTrig.id, attach: (id) => profiles.setAttachment(`trigger:${id}`, { ...rmeTrig.profile!, parent: rmeTrig.id }) });
           return json(res, trigger, 201);
         } catch (e) {
           return badRequest(res, (e as Error).message);

@@ -28,6 +28,12 @@ export interface CallState {
   facts: Record<string, any>;
   /** the approval this call was granted (action without the service prefix) */
   approval: { action: string; target: string; record: Record<string, unknown> } | null;
+  /** the approved request was sent, and the service did not plainly refuse it: the word is spent, whatever the call ends with */
+  acted?: boolean;
+  /** the approval being asked for: asked once in a call */
+  approving?: Promise<Record<string, unknown>>;
+  /** the call is over: nothing is granted to it any more */
+  over?: boolean;
   /** thread ts the core itself asked to read (the approval source) */
   allowTs: Set<string>;
   /** the first refusal; once set, the call is refused */

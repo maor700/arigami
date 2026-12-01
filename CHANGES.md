@@ -244,9 +244,11 @@ A session without a profile is Full and works as before. Everything here is off 
 - Settings › Permissions: the library of profiles, where they apply (project folder, agent, cron job, ticket trigger), blocked calls of all sessions, trial run, script drafts, Folders.
 - Launchers: a Permissions picker next to the engine, with "Adjust for this session". Gemini is off while a profile is picked, with the reason.
 - Session header and rail: a Restricted badge that opens that session's own permissions (keep for it, save as a profile, update the profile, adopt a new version). The `…` menu: permissions of this session, change profile, save as profile.
-- A restricted session runs in a container, in a repo or a folder of its own; its commits come back as verified refs, and Approve / Merge work on those. A pull request it opened is proposed by the session and linked once the owner confirms it on a card.
+- A restricted session runs in a container, in a repo or a folder of its own; its commits come back as verified refs, and Approve / Merge work on those; a branch that cannot come back is named, and does not keep the others. A pull request it opened is proposed by the session and linked once the owner confirms it on a card.
 - A Full session is not started on a folder a restricted session wrote. The chat says who wrote it and offers: open as restricted, import a clean copy, open anyway.
 - Brain › Memory: what restricted sessions wrote is kept apart, by profile; the owner shares entries one by one.
+- A message a restricted session's host took waits as a queued prompt until it can start, also over a host restart.
+- The gatekeeper: only the plain word of an operator approves (`merge`, `merge #12`, `ok, merge it`), a later refusal takes it back, one word is one action, and the auto-rule needs every check and status green.
 
 **Changed**
 - No one-shot of the host holds the host token; one that only reads text has no tools.

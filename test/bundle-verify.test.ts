@@ -143,3 +143,16 @@ test.skipIf(process.platform !== 'linux')('N9: a pack is read under a memory lim
   expect(o.small).toMatch(/holds objects git refuses: .*(out of memory|index-pack ended)/i);
   expect([o.same, o.clean, o.ok, o.landed]).toEqual([true, 0, true, true]);
 }, 60_000);
+
+test('making the repo, bringing back (also into a parent\'s) and importing start no housekeeping of git\'s in anybody\'s repo: what is in the owner\'s stays as it was', () => {
+  const o = run(`
+    const tr = path.join(D, 'trace'); process.env.GIT_TRACE = tr; const hk = () => { const t = fs.existsSync(tr) ? fs.readFileSync(tr, 'utf8') : ''; fs.rmSync(tr, { force: true }); return t.split('\\n').filter((l) => /(run_command|exec|built-in):.*(maintenance run|gc --auto|repack)/.test(l)).length; };
+    const loose = (r) => execFileSync('sh', ['-c', 'cd ' + r + '/.git/objects && find . -type f | sort'], { encoding: 'utf8' }).trim().split('\\n').filter((f) => !/info\\/(packs|commit-graph)/.test(f)); const out = {};
+    const s = sess('sess_a', owner); await rr.makeOwnRepo(s); out.make = hk(); const tip = work(s.cwd); hk(); const had = loose(owner); const r = await rr.bringBack(s); out.bring = hk(); const now = loose(owner); out.kept = had.every((f) => now.includes(f)); out.landed = r.ok && g(owner, 'rev-parse', rr.restrictedRef('sess_a', 'main')) === tip;
+    const kid = sess('sess_k', s.cwd, { profile: { name: 'p', parent: 'sess_a' }, metadata: { forkPending: { branch: 'k', base: 'main' } } }); hk(); await rr.makeOwnRepo(kid); out.kid = hk(); work(kid.cwd, 2); hk(); out.kidOk = (await rr.bringBack(kid)).ok; out.kidBring = hk();
+    const src = mk(path.join(D, 'repos', 'w2')); taint.record([src], 'sess_x', 't'); hk(); out.importOk = !!(await rr.importClean(src)).path; out.import = hk();
+    // the trace would show it: a plain fetch does start it
+    const c = path.join(D, 'ctl'); execFileSync('git', ['clone', '-q', owner, c], { env: { ...process.env, GIT_TRACE: '' } }); hk(); g(c, 'fetch', '-q'); out.control = hk() > 0; emit(out);
+  `);
+  expect(o).toEqual({ make: 0, bring: 0, kept: true, landed: true, kid: 0, kidOk: true, kidBring: 0, importOk: true, import: 0, control: true });
+});

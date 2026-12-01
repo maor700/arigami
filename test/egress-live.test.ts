@@ -77,3 +77,21 @@ test('the proxy: an edit counts for the next request, and an open tunnel it no l
   expect(fs.readFileSync(path.join(dir, 'proxy.log'), 'utf8')).toContain('taken off the allowlist');
   b.end(); up.close();
 }, 40_000);
+
+// What a resolver answers first is not what the test's machine decides: `localhost` is ::1 first on some (the test above then needs this).
+test('a name with several addresses: the first that answers is used; none that was not given; the client leaving ends the tries', async () => {
+  const { connectAny } = await import('../docker/sandbox/egress-proxy.ts');
+  const up = await listen((s) => { s.on('error', () => {}); s.pipe(s); }), dead = await listen(() => {}); dead.close();
+  const go = (addrs: string[], port: number, wait = 4000, last = 15_000) => new Promise<[string | null, string]>((r) => { connectAny(addrs, port, (s, why) => { r([s ? s.remoteAddress! : null, why]); s?.destroy(); }, wait, last); });
+  expect((await go(['127.0.0.1'], up.port))[0]).toBe('127.0.0.1');
+  expect((await go(['::1', '127.0.0.1'], up.port))[0]).toBe('127.0.0.1'); // nothing listens on ::1
+  expect((await go(['127.0.0.1', '::1'], up.port))[0]).toBe('127.0.0.1');
+  const none = await go(['::1', '127.0.0.1'], dead.port);
+  expect([none[0], none[1].length > 0]).toEqual([null, true]);
+  let called = 0;
+  const c = connectAny(['127.0.0.1'], up.port, () => { called++; });
+  c.stop();
+  await Bun.sleep(300);
+  expect(called).toBe(0);
+  up.close();
+}, 30_000);

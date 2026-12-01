@@ -32,6 +32,7 @@ import egressDefaults from './egress-groups.json';
 import net from 'node:net';
 import { FRAME, encodeFrame, FrameReader } from '../../docker/sandbox/sidecar-frames.js';
 import { locateRepo } from './git-locate.js';
+import { releaseHeld, takeHold } from './held-file.js';
 import { ensureDirChain, safeWriteFile, safeCreateFile, safeReadFile, safeRemove } from './safe-fs.js';
 import * as taint from './taint.js';
 import * as rrepo from './restricted-repo.js';
@@ -400,6 +401,8 @@ export interface LaunchSpec {
   limits: { memory: string; cpus: string; pids: number };
   /** Host files that exist only for this run (the staged credential) — the launcher removes them when it ends. */
   ephemeral?: string[];
+  /** Of those, the ones another run of the session may share (held-file.ts): file → this run's hold. */
+  held?: Record<string, string>;
   error?: string;
 }
 
@@ -645,6 +648,7 @@ export function launchSpec(s: { id: string; profile: SProfile; cwd?: string; met
   // The session's own codex home: a host-made copy, never the host's codex home itself. A one-shot's
   // throwaway home (lib/oneshot.ts, a fresh dir the host never reads back) keeps the planMounts path below.
   const ephemeral: string[] = [];
+  const held: Record<string, string> = {};
   const extraMounts: Mount[] = [];
   let extraRo: string[] = [];
   if (engineId === 'codex' && env.CODEX_HOME && path.resolve(env.CODEX_HOME) === path.join(ARIGAMI_DIR, 'codex', s.id)) {
@@ -654,15 +658,18 @@ export function launchSpec(s: { id: string; profile: SProfile; cwd?: string; met
     extraMounts.push({ host: c.dir, target: c.dir, ro: false });
     extraRo = c.skillTargets;
     if (c.staged) ephemeral.push(c.staged);
+    Object.assign(held, c.held);
   }
+  // not started after all: its hold goes, and the login with it unless another run has it
+  const refuse = (error: string): LaunchSpec => { for (const [f, h] of Object.entries(held)) releaseHeld(f, h); return { ...base, argv: [], env: {}, mounts: [], error }; };
   const plan = planMounts({ sessionId: s.id, cwd: built.cwd, args: built.args, env, root, arigamiDir: ARIGAMI_DIR, home: HOME, workAreas, extraRo, place: rrepo.placeOf(asLaunched(s, built.cwd)) || undefined, objectsRo: rrepo.objectsOf(s) }, realFs);
-  if (plan.refused) return { ...base, argv: [], env: {}, mounts: [], error: plan.refused };
+  if (plan.refused) return refuse(plan.refused);
   // Only this engine's own credential: the other engine's env key never enters the container.
   const keepCred = ENGINE_ENV_CREDENTIALS[engineId] || [];
   for (const k of ALL_ENV_CREDENTIALS) if (!keepCred.includes(k)) delete env[k];
   if (engineId === 'codex' && plan.codexAuth) {
     const staged = stageCodexAuth(s.id, plan.codexAuth.source);
-    if (!staged) return { ...base, argv: [], env: {}, mounts: [], error: `the codex login (${plan.codexAuth.source}) is unreadable or has no token — sign codex in again` };
+    if (!staged) return refuse(`the codex login (${plan.codexAuth.source}) is unreadable or has no token — sign codex in again`);
     ephemeral.push(staged);
     extraMounts.push({ host: staged, target: plan.codexAuth.target, ro: true });
   }
@@ -699,7 +706,7 @@ export function launchSpec(s: { id: string; profile: SProfile; cwd?: string; met
     argv: [engine, ...args],
     env,
     mounts: [...plan.mounts, ...extraMounts].map((m) => ({ source: daemonPath(m.host), target: m.target, ro: m.ro })),
-    ...(ephemeral.length ? { ephemeral } : {}),
+    ...(ephemeral.length ? { ephemeral } : {}), ...(Object.keys(held).length ? { held } : {}),
   };
 }
 
@@ -822,7 +829,7 @@ export const sandboxCodexHome = (sessionId: string): string => path.join(SANDBOX
  * rollout. Nothing is ever copied back from here. `copies` (sidecar): skills come from the session's own copies;
  * without it (docker) the skills links keep their host targets, which the caller mounts read-only (`skillTargets`).
  */
-function restrictedCodexHome(sessionId: string, hostCodexHome: string | undefined, run?: string, copies?: Copies): { dir: string; staged?: string; error?: string; skillTargets: string[] } {
+function restrictedCodexHome(sessionId: string, hostCodexHome: string | undefined, run?: string, copies?: Copies): { dir: string; staged?: string; held?: Record<string, string>; error?: string; skillTargets: string[] } {
   // Verified host-owned chain, no session-planted symlink in any component, and every file written O_NOFOLLOW — so a
   // session cannot make the host overwrite a host file via a planted config.toml/auth.json link (b2/b3).
   const dir = ensureDirChain(SANDBOX_DIR(), ['sessions', sessionId, ...(run ? ['oneshot', run] : ['codex'])]);
@@ -850,9 +857,11 @@ function restrictedCodexHome(sessionId: string, hostCodexHome: string | undefine
   if (!source) return { dir, skillTargets };
   const staged = stageCodexAuth(sessionId, source);
   if (!staged) return { dir, skillTargets, error: `the codex login (${source}) is unreadable or has no token — sign codex in again` };
+  // its launcher removes it when it ends; a restart's, and a one-shot's, next to it have the same file: the last one to end does
+  const hold = takeHold(path.join(SANDBOX_DIR(), 'run'), run ? `${sessionId}.${run}` : sessionId), file = path.join(dir, 'auth.json');
   safeWriteFile(dir, 'auth.json', fs.readFileSync(staged), 0o400); // host-only: `staged` is under sandbox/sessions/<id>/cred, just written by the host
   fs.rmSync(staged, { force: true }); // host-only: the staged login, under the dir ensureDirChain made this call
-  return { dir, skillTargets, staged: path.join(dir, 'auth.json') };
+  return { dir, skillTargets, staged: file, held: { [file]: hold } };
 }
 
 export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; metadata?: Record<string, any> }, built: Built, engineId: string, run?: string): import('./sandbox-sidecar-launch.js').SidecarSpec {
@@ -874,6 +883,7 @@ export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; me
   const tmp = ensureDirChain(sessDir, ['tmp']);
   seedGitIdentity(home);
   const ephemeral: string[] = [];
+  const held: Record<string, string> = {};
   const copies = sessionCopies(s.profile as SessionProfile, run ? path.join(sessDir, 'oneshot') : sessDir, run ? `${run}-plugins` : 'plugins');
   if (run) {
     const old = ensureDirChain(sessDir, ['oneshot']); // a planted link is replaced, never followed
@@ -886,6 +896,7 @@ export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; me
     if (c.error) return { ...base, argv: [], env: {}, error: c.error };
     env.CODEX_HOME = c.dir;
     if (c.staged) ephemeral.push(c.staged);
+    Object.assign(held, c.held);
   } else delete env.CODEX_HOME;
   copies.place();
   writePolicy(s.id, s.profile);
@@ -923,7 +934,7 @@ export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; me
   // installed in its home is a symlink into a versions dir the chart shares read-only — isolation.sandbox.engineDirs).
   let bin = cfg.sandbox?.engines?.[engineId] || built.bin;
   if (!cfg.sandbox?.engines?.[engineId]) try { bin = fs.realpathSync(built.bin); } catch {}
-  return { ...base, argv: [bin, ...args], env, ...(ephemeral.length ? { ephemeral } : {}) };
+  return { ...base, argv: [bin, ...args], env, ...(ephemeral.length ? { ephemeral } : {}), ...(Object.keys(held).length ? { held } : {}) };
 }
 
 function wrapSidecar(s: { id: string; profile: SProfile; cwd?: string; metadata?: Record<string, any> }, built: Built, engineId: string, run?: string): Built {
@@ -1466,7 +1477,7 @@ export async function startSandbox(deps: ListenerDeps, log: (m: string) => void 
     for (const f of !again && fs.existsSync(run) ? fs.readdirSync(run) : []) try { fs.rmSync(path.join(run, f), { force: true }); } catch {} // host-only: sandbox/run is never mounted
     // credentials staged for containers the previous run left (all of them are removed just below)
     const sessDir = path.join(SANDBOX_DIR(), 'sessions');
-    for (const sid of !again && fs.existsSync(sessDir) ? fs.readdirSync(sessDir) : []) safeRemove(sessDir, [sid, 'cred']);
+    for (const sid of !again && fs.existsSync(sessDir) ? fs.readdirSync(sessDir) : []) for (const left of [['cred'], ['codex', 'auth.json']]) safeRemove(sessDir, [sid, ...left]);
     const ver = await infra.dockerAsync(spec.docker, ['version', '--format', '{{.Server.Version}}'], 15_000);
     if (ver.code !== 0) {
       setTimeout(() => void startSandbox(deps, log, true), Number(process.env.ARIGAMI_SANDBOX_RETRY_MS) || 10_000).unref?.();

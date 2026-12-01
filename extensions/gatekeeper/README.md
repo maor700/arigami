@@ -40,7 +40,16 @@ Every call passes four checks, all in the core's code (`lib/decide.ts`, `lib/run
 | the caller is a restricted session | the host's MCP gateway attaches the caller's id, effective profile, host-recorded ancestors and cwd to each call (`_meta`); the arguments never say who is calling |
 | its profile grants the action | `profile.grants` — `gatekeeper:<service>.<action>`, narrowed by intersection for children like every other profile field |
 | the target is in scope | the one repo (and its branches, never the default or a protected one), the session's own incident thread, the Linear team (/project), the Sentry project, the listed alert rules |
-| a sensitive action is approved | **merge, revert, alert-rule change**: an operator's message in the session's own incident thread — the message's **author user id** must be a configured operator, it must say the verb (`merge` / `revert` / `apply`), not be quoted, not be a bot's, be fresh, name no other PR, and it is used once. For a merge, the **auto-rule** may approve instead: CI green on the head commit + an approving review on that same commit (not by the author, optionally only from listed reviewers). Display names, quotes and the session's word never count. |
+| a sensitive action is approved | **merge, revert, alert-rule change**: an operator's message in the session's own incident thread — the message's **author user id** must be a configured operator, it must be the verb said plainly and nothing else (below), not be a bot's, be fresh, name no other number, not be taken back by an operator later, and it is used once. For a merge, the **auto-rule** may approve instead: every check run and status on the head commit green (or every one of the listed names; all of them read, also of one name) + an approving review on that same commit (not by the author, optionally only from listed reviewers). Display names, quotes and the session's word never count. |
+
+**What counts as the plain word.** The whole message: the verb, at most one `#number`, a mention of the bot, and words such as ok, yes,
+please, now, thanks, lgtm, approved, go ahead and, it, this, the PR / change / filter / rule. `merge`, `merge #12`, `ok, merge it`,
+`please merge the PR #12`. A question, a condition, a negation, a second number, a quote, code, a link, an emoji, formatting or any
+other word makes it a message for people. An operator's later word of refusal (no, wait, stop, not yet, cancel…), or the verb in any other
+form (`merge?`, `merge only when green`), takes an approval back; said plainly again, it counts. The whole thread is read for that, up to
+10,000 messages; a longer one approves nothing. One word is one action, also for calls side by side: it is held while
+a call uses it, given back when the call fails before its action or the service refuses it (a 4xx), and spent otherwise, an answer that
+was lost included.
 
 Every decision is one JSON line in `$ARIGAMI_DIR/gatekeeper/audit.log`:
 `{ts, session, profile, tool, action, target, decision: allowed|refused|failed|config, reason?, approval?, result?}`.

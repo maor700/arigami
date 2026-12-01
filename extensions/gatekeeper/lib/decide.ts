@@ -225,6 +225,41 @@ export function ownWords(text: string): string[] {
 /** PR numbers a message names (#123); an approval that names others is not for this target. */
 const numbersIn = (text: string): string[] => [...String(text || '').replace(/<[^>]*>/g, ' ').matchAll(/#(\d{1,7})\b/g)].map((m) => m[1]);
 
+/** What may stand beside the verb without changing what it says. Anything else makes the message something to be read by a person. */
+const BESIDE = new Set('ok okay yes yep yeah sure please pls now thanks thx lgtm approved go ahead and it this that the pr change changes filter filters rule alert'.split(' '));
+
+/**
+ * Is the whole message the verb, said plainly: the verb, at most one #number, a mention of the bot, and words of BESIDE — no question,
+ * condition, negation, quote, code, link, emoji or letter of another alphabet? A list of what is allowed, as no list of what negates is
+ * ever complete.
+ */
+export function plainWord(text: string, verbs: string[]): boolean {
+  const t = String(text || '').replace(/<@[UW][A-Z0-9]+(\|[^<>|]*)?>/g, ' ').toLowerCase();
+  if (!/^[a-z0-9#\s.,!]*$/.test(t)) return false;
+  const words = t.split(/[\s.,!]+/).filter(Boolean);
+  const numbers = words.filter((w) => /^#[1-9]\d{0,6}$/.test(w));
+  return numbers.length <= 1 && words.some((w) => verbs.includes(w)) && words.every((w) => verbs.includes(w) || BESIDE.has(w) || numbers.includes(w));
+}
+
+const REFUSAL = new Set(('no nope nah not never dont cannot cant wont shouldnt isnt arent wasnt doesnt didnt hasnt havent wouldnt couldnt aint stop wait hold cancel cancelled canceled abort pause block blocked reject rejected refuse refused deny denied ' +
+  'veto revoke revoked withdraw withdrawn undo unless until later instead nevermind oops mistake postpone defer delay leave \u05dc\u05d0 \u05d0\u05dc \u05e8\u05d2\u05e2 \u05e2\u05e6\u05d5\u05e8 \u05e2\u05e6\u05e8\u05d9 \u05d7\u05db\u05d4 \u05d7\u05db\u05d9 \u05ea\u05e2\u05e6\u05d5\u05e8 \u05ea\u05e2\u05e6\u05e8\u05d9 \u05d1\u05d8\u05dc \u05d1\u05d8\u05dc\u05d9').split(' '));
+const REFUSAL_PHRASE = /\bnever mind\b|\bsecond thoughts?\b|\bhang on\b|\btake (it|that|this) back\b|:(no_entry(_sign)?|octagonal_sign|x|raised_hand|hand|-1|thumbsdown|stop_sign|warning):|[\u274c\u26d4\u{1f6d1}\u{1f6ab}\u270b\u{1f44e}]/u;
+
+/**
+ * Does an operator's message, after an approval, take it back? A word of refusal, or the verb in any form that is not the plain one
+ * ("merge?", "merge only when green"). It need not be sure: the operator can say the plain word again. One that names another number
+ * is about that.
+ */
+export function takesBack(text: string, o: { action: string; target: string; verbs: string[] }): boolean {
+  const own = String(text || '').replace(/```[\s\S]*?```|`[^`]*`/g, ' ').split('\n').filter((l) => !/^\s*(>|&gt;)/.test(l)).join('\n').replace(/<[^>]*>/g, ' ').toLowerCase();
+  const nums = numbersIn(own);
+  if (nums.length && !nums.includes(String(o.target))) return false;
+  const words = own.replace(/['\u2019]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.some((w) => REFUSAL.has(w)) || REFUSAL_PHRASE.test(own)) return true;
+  if (o.action !== 'github.revert' && words.some((w) => w === 'revert' || w === 'rollback')) return true;
+  return words.some((w) => o.verbs.includes(w)) && !plainWord(text, o.verbs);
+}
+
 export interface ApprovalQuery {
   action: string;
   /** e.g. the PR number for github actions, the rule id for sentry.alerts */
@@ -265,9 +300,12 @@ export function findOperatorApproval(q: ApprovalQuery): ApprovalVerdict {
     if (q.notBeforeMs && Number(m.ts) * 1000 < q.notBeforeMs - 60_000) return { ok: false, reason: `${tag} is older than this session — in a thread the session picked itself, only a newer operator word counts` };
     const words = ownWords(m.text || '');
     if (!verbs.some((v) => words.includes(v))) return { ok: false, reason: `${tag} does not say ${verbs.join('/')}` };
+    if (!plainWord(m.text || '', verbs)) return { ok: false, reason: `${tag} says ${verbs.join('/')} among other words — only the plain word counts ("${verbs[0]}", "${verbs[0]} #${q.target}")` };
     const nums = numbersIn(m.text || '');
-    if (q.action.startsWith('github.') && nums.length && !nums.includes(String(q.target))) return { ok: false, reason: `${tag} names #${nums.join(', #')}, not #${q.target}` };
+    if (nums.length && !nums.includes(String(q.target))) return { ok: false, reason: `${tag} names #${nums.join(', #')}, not #${q.target}` };
     if (used.has(`${q.binding!.channel}:${m.ts}`)) return { ok: false, reason: `${tag} was already used for an earlier action` };
+    const back = q.messages.find((x) => Number(x.ts) > Number(m.ts) && (x.thread_ts === q.binding!.thread_ts || x.ts === q.binding!.thread_ts) && !!x.user && q.operators.includes(x.user) && takesBack(x.text || '', { action: q.action, target: q.target, verbs }));
+    if (back) return { ok: false, reason: `${tag} approved it, but an operator took it back later (message ${back.ts})` };
     return { ok: true, approver: m.user, ts: m.ts, channel: q.binding!.channel, text: String(m.text || '').slice(0, 200) };
   };
   if (q.approvalTs) {
@@ -310,20 +348,23 @@ const GREEN = new Set(['success', 'neutral', 'skipped']);
 export function checkAutoRule(rule: AutoRule | null | undefined, pr: PrFacts, checkRuns: { name: string; status: string; conclusion: string | null; head_sha?: string }[], statuses: { context: string; state: string }[], reviews: { user?: { login?: string; type?: string }; state: string; commit_id?: string; submitted_at?: string }[]): { ok: true; checks: string[]; approvedBy: string[] } | { ok: false; reason: string } {
   if (!rule?.enabled) return { ok: false, reason: 'the auto-merge rule is off' };
   if (pr.draft) return { ok: false, reason: 'PR is a draft' };
-  // Checks: the latest run per name on the head commit.
-  const latest = new Map<string, { status: string; conclusion: string | null }>();
-  for (const r of checkRuns) if (!r.head_sha || r.head_sha === pr.head.sha) latest.set(r.name, r);
-  for (const s of statuses) if (!latest.has(s.context)) latest.set(s.context, { status: 'completed', conclusion: s.state === 'success' ? 'success' : s.state === 'pending' ? null : 'failure' });
+  // Checks: every run and every status of a name on the head commit. Two workflows may have a job of one name, and a status may bear a
+  // run's: a red one is not hidden by a green one. (A re-run replaces the run it repeats: GitHub lists the latest of each.)
+  const byName = new Map<string, { status: string; conclusion: string | null }[]>();
+  const add = (name: string, r: { status: string; conclusion: string | null }) => byName.set(name, [...(byName.get(name) || []), r]);
+  for (const r of checkRuns) if (!r.head_sha || r.head_sha === pr.head.sha) add(r.name, r);
+  for (const s of statuses) add(s.context, { status: 'completed', conclusion: s.state === 'success' ? 'success' : s.state === 'pending' ? null : 'failure' });
   const required = rule.requiredChecks || [];
-  const names = required.length ? required : [...latest.keys()];
+  const names = required.length ? required : [...byName.keys()];
   if (!names.length) return { ok: false, reason: 'no CI checks on the head commit' };
   for (const n of names) {
-    const r = latest.get(n);
-    if (!r) return { ok: false, reason: `required check "${n}" has not run on ${pr.head.sha.slice(0, 7)}` };
-    if (r.status !== 'completed' || !r.conclusion) return { ok: false, reason: `check "${n}" is still running` };
-    if (!GREEN.has(r.conclusion)) return { ok: false, reason: `check "${n}" is ${r.conclusion}` };
+    const all = byName.get(n);
+    if (!all) return { ok: false, reason: `required check "${n}" has not run on ${pr.head.sha.slice(0, 7)}` };
+    for (const r of all) {
+      if (r.status !== 'completed' || !r.conclusion) return { ok: false, reason: `check "${n}" is still running` };
+      if (!GREEN.has(r.conclusion)) return { ok: false, reason: `check "${n}" is ${r.conclusion}` };
+    }
   }
-  if (!required.length) for (const [n, r] of latest) if (r.status === 'completed' && r.conclusion && !GREEN.has(r.conclusion)) return { ok: false, reason: `check "${n}" is ${r.conclusion}` };
   // Reviews: the latest decisive review per reviewer.
   const author = (pr.user?.login || '').toLowerCase();
   const byUser = new Map<string, { state: string; commit_id?: string }>();
