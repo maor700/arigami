@@ -5,7 +5,7 @@
 // rides along the answer (`autoApprove:true` → agent.json autoApprove). An
 // action the host answered itself shows up as an `action-auto` receipt line.
 // Kept DOM-free (no ScreenView/noVNC) so it renders in the bun test harness.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { Icon } from './ChatIcon.jsx';
 import { useT, dirOf } from '../lib/i18n.js';
@@ -29,6 +29,29 @@ function useReviewState(sessionId, action) {
   };
 }
 const buttonLabel = (t, review, b) => (review && isApproveValue(b.value) ? (review.approved ? t('chat.approved') : t('chat.approve')) : b.label);
+
+// A pull request a restricted session says it opened: what GitHub says about it, as plain text (its title is its author's).
+function PrLinkFacts({ t, sessionId, pr }) {
+  const [f, setF] = useState(null);
+  useEffect(() => { let on = true; api.get(`/sessions/${sessionId}/pull-request`).then((r) => on && setF(r)).catch((e) => on && setF({ error: e.body?.error || e.message })); return () => { on = false; }; }, [sessionId, pr.url]);
+  return (
+    <div className="mt-2 flex flex-col gap-1 text-sm" data-pr-link={pr.ref}>
+      <span>{t('chat.prLinkAsk')}</span>
+      <a href={pr.url} target="_blank" rel="noreferrer" className="underline"><bdi dir="ltr" className="font-mono">{pr.ref}</bdi></a>
+      {f?.error && <ErrorNote label={t('chat.prLinkNoFacts')}>{f.error}</ErrorNote>}
+      {f && !f.error && (
+        <>
+          <bdi dir="auto" className="break-words" data-pr-title>{f.title}</bdi>
+          <span className={`text-xs ${ACCENT.dim}`}>{t('chat.prLinkBy', { author: f.author })} · <bdi dir="ltr" className="break-all">{f.head} → {f.base}</bdi></span>
+          {f.state !== 'OPEN' && <span className="text-xs text-destructive" data-pr-state={f.state}>{t('chat.prLinkNotOpen', { state: f.state })}</span>}
+          <span className={`text-xs ${ACCENT.dim}`} data-pr-matched={f.matched ? '1' : '0'}>{t(f.matched ? 'chat.prLinkMatched' : 'chat.prLinkUnmatched')}</span>
+        </>
+      )}
+      {pr.replaces && <span className={`text-xs ${ACCENT.dim}`}>{t('chat.prLinkReplaces', { ref: pr.replaces })}</span>}
+      <span className={`text-xs ${ACCENT.dim}`}>{t('chat.prLinkEffect')}</span>
+    </div>
+  );
+}
 
 // The transcript card — rendered inline (not pinned under the input). Buttons
 // are human-click-only; the answer is delivered as a message.
@@ -97,13 +120,13 @@ function ActionCardView({ props: { sessionId, action } }) {
         </button>
       }
     >
-      <Prose className="mt-2">{action.prompt}</Prose>
+      {action.prLink ? <PrLinkFacts t={t} sessionId={sessionId} pr={action.prLink} /> : <Prose className="mt-2">{action.prompt}</Prose>}
       <div className="mt-2.5 flex flex-wrap gap-2">
         {action.buttons.map((b, i) => {
           const done = !!review?.approved && isApproveValue(b.value);
           return (
             <Btn key={i} variant={variant(b.style)} disabled={busy || done} data-approve={review && isApproveValue(b.value) ? (done ? 'approved' : '') : undefined} onClick={() => answer(b.value)}>
-              {review && isApproveValue(b.value) && <Icon icon={faCheck} />} {buttonLabel(t, review, b)}
+              {review && isApproveValue(b.value) && <Icon icon={faCheck} />} {action.prLink ? t(b.value === 'link' ? 'chat.prLinkYes' : 'chat.prLinkNo') : buttonLabel(t, review, b)}
             </Btn>
           );
         })}

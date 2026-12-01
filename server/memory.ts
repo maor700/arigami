@@ -24,7 +24,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Database } from 'bun:sqlite';
 import { ARIGAMI_DIR } from './lib/instance.js';
-import { runOneShot, hostEngine } from './lib/oneshot.js';
+import { runOneShot, hostEngine, type OneShotOptions } from './lib/oneshot.js';
 import { detectSensitive } from './lib/memory-triage.js';
 
 export const MEMORY_DIR = path.join(ARIGAMI_DIR, 'memory');
@@ -48,6 +48,22 @@ export const AGENTS_ROOT = path.join(ARIGAMI_DIR, 'agents');
 export const AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const agentScope = (slug: string): string => `agent:${slug}`;
 const AGENT_REL_RE = /^agents\/([a-z0-9][a-z0-9-]{0,39})\/(.+)$/;
+
+// ---- restricted sessions' places ------------------------------------------------
+// What a restricted session writes (session-profile.ts memoryPlace) stays in memory/profiles/<place>/ — its own USER.md,
+// MEMORY.md, journal/, episodes/ and pending.json, FTS scope `profile:<place>`. Sessions of that profile read it; nothing
+// else does by itself: not a Full session's snapshot or search, not the learning. The owner promotes entries by hand.
+export const PLACE_RE = /^(@sess_[\w-]{1,40}|[a-z0-9][a-z0-9-]{0,39})$/;
+const PLACE_REL_RE = /^profiles\/([^/]+)\/(.+)$/;
+const placeScope = (place: string): string => `profile:${place}`;
+const PLACES_DIR = path.join(MEMORY_DIR, 'profiles');
+function placeNs(place?: string | null): string {
+  if (!place) return '';
+  if (!PLACE_RE.test(place)) throw new Error(`invalid memory place: ${place}`);
+  return `profiles/${place}/`;
+}
+/** A restricted session's view: its own place, and (`read`) the owner's shared memory. */
+export interface PlaceView { id: string; read: boolean }
 
 /** Virtual relative path → absolute file path (agent paths map into the agent dir). */
 function resolveRel(rel: string): string {
@@ -107,7 +123,11 @@ function readFileSafe(p: string): string {
 
 // ---- bootstrap injection (claude.js: once, at a fresh session's first turn) ---
 
-export function getMemoryBootstrap(agent?: string | null): { userMd: string; memoryMd: string; agentMd?: string; agent?: string } {
+export function getMemoryBootstrap(agent?: string | null, place?: PlaceView | null): { userMd: string; memoryMd: string; agentMd?: string; agent?: string; placeMd?: string } {
+  if (place) {
+    const placeMd = ['USER.md', 'MEMORY.md'].map((f) => readFileSafe(resolveRel(placeNs(place.id) + f)).trim()).filter(Boolean).join('\n');
+    return { ...(place.read ? getMemoryBootstrap(agent) : { userMd: '', memoryMd: '' }), placeMd };
+  }
   const slug = normalizeAgent(agent);
   if (slug) {
     // A session born from an agent boots with USER.md + the AGENT's MEMORY.md —
@@ -331,6 +351,12 @@ function rebuildIndexFromDisk(): void {
       if (content.trim()) reindexPath(agentScope(slug), rel, content);
     }
   }
+  for (const place of placesOnDisk()) {
+    for (const rel of placeRelPaths(place)) {
+      const content = readFileSafe(resolveRel(rel));
+      if (content.trim()) reindexPath(placeScope(place), rel, content);
+    }
+  }
   // stderr, not stdout: some callers (tests, `claude -p` headless runs) treat
   // stdout as a single structured payload — this is a side-channel notice.
   console.error('[memory] FTS5 index rebuilt with the trigram tokenizer (Hebrew-prefix search fix)');
@@ -354,8 +380,17 @@ function agentRelPaths(slug: string): string[] {
   return out;
 }
 
+const placesOnDisk = (): string[] => { try { return fs.readdirSync(PLACES_DIR).filter((d) => PLACE_RE.test(d)).sort(); } catch { return []; } };
+/** Every memory file of one place, as virtual relative paths. */
+function placeRelPaths(place: string): string[] {
+  const dir = (d: string): string[] => { try { return fs.readdirSync(path.join(PLACES_DIR, place, d)).filter((f) => f.endsWith('.md')).sort().map((f) => `${placeNs(place)}${d}${f}`); } catch { return []; } };
+  return [...dir(''), ...dir('journal/'), ...dir('episodes/')];
+}
+
 /** The FTS scope a virtual path indexes under ('agent:<slug>' for agent paths). */
 function scopeForRel(rel: string, fallback: string): string {
+  const p = PLACE_REL_RE.exec(rel);
+  if (p) return placeScope(p[1]);
   const m = AGENT_REL_RE.exec(rel);
   return m ? agentScope(m[1]) : fallback === 'journal' ? 'journal' : fallback;
 }
@@ -394,7 +429,7 @@ export interface SearchHit {
   updatedAt: string;
 }
 
-export function searchMemory(opts: { query: string; scope?: string; limit?: number; agent?: string | null }): SearchHit[] {
+export function searchMemory(opts: { query: string; scope?: string; limit?: number; agent?: string | null; place?: PlaceView | null }): SearchHit[] {
   const query = (opts.query || '').trim();
   if (!query) return [];
   const match = ftsQuery(query);
@@ -408,6 +443,11 @@ export function searchMemory(opts: { query: string; scope?: string; limit?: numb
   const overfetch = Math.min(50, limit * 4);
   let sql = `SELECT scope, path, updated_at, content, snippet(memory_fts, 3, '[', ']', '…', 12) AS snip FROM memory_fts WHERE memory_fts MATCH ?`;
   const params: (string | number)[] = [match];
+  if (opts.place) {
+    // A restricted session, whatever it asks for: its own place, and the shared memory unless that is closed to it.
+    sql += opts.place.read ? ` AND (scope = ? OR scope NOT LIKE 'profile:%')` : ` AND scope = ?`;
+    params.push(placeScope(opts.place.id));
+  }
   if (opts.scope) {
     // An explicit scope wins ('agent:<slug>' reaches any namespace on purpose —
     // the human's Brain UI / an explicit cross-agent lookup).
@@ -415,11 +455,11 @@ export function searchMemory(opts: { query: string; scope?: string; limit?: numb
     params.push(opts.scope);
   } else if (slug) {
     // An agent's default view: the human (USER.md) + its own namespace + episodes.
-    sql += ` AND scope IN ('user', 'episode', ?)`;
-    params.push(agentScope(slug));
+    sql += ` AND scope IN ('user', 'episode', ?, ?)`;
+    params.push(agentScope(slug), opts.place ? placeScope(opts.place.id) : agentScope(slug));
   } else {
-    // The shared default view never leaks agent namespaces.
-    sql += ` AND scope NOT LIKE 'agent:%'`;
+    // The shared default view never leaks agent namespaces, or what restricted sessions wrote.
+    sql += ` AND scope NOT LIKE 'agent:%'` + (opts.place ? '' : ` AND scope NOT LIKE 'profile:%'`);
   }
   sql += ` ORDER BY rank LIMIT ?`;
   params.push(overfetch);
@@ -443,9 +483,14 @@ export function searchMemory(opts: { query: string; scope?: string; limit?: numb
 
 // ---- memory_get ---------------------------------------------------------------
 
-export function getMemoryFile(relPath: string): { path: string; content: string; hash?: string } | { error: string } {
+export function getMemoryFile(relPath: string, place?: PlaceView | null): { path: string; content: string; hash?: string } | { error: string } {
   ensureDirs();
   const clean = String(relPath || '').replace(/^\/+/, '');
+  if (place) {
+    // a restricted session: documents only (never the log or the pending list), of its own place and the shared memory
+    const n = path.posix.normalize(clean);
+    if (n !== clean || !n.endsWith('.md') || !(n.startsWith(placeNs(place.id)) || (place.read && !n.startsWith('profiles/')))) return { error: 'no such file' };
+  }
   const agentRel = AGENT_REL_RE.exec(clean);
   const root = agentRel ? path.join(AGENTS_ROOT, agentRel[1], 'memory') : MEMORY_DIR;
   const full = path.resolve(resolveRel(clean));
@@ -455,7 +500,7 @@ export function getMemoryFile(relPath: string): { path: string; content: string;
   } catch {
     // The root docs are created lazily on first write; on a fresh instance /
     // agent the UI asks for them before they exist → an empty doc (200), not a 404.
-    if (clean === 'USER.md' || clean === 'MEMORY.md' || (agentRel && agentRel[2] === 'MEMORY.md')) return { path: clean, content: '', hash: contentHash('') };
+    if (clean === 'USER.md' || clean === 'MEMORY.md' || (agentRel && agentRel[2] === 'MEMORY.md') || /^(USER|MEMORY)\.md$/.test(PLACE_REL_RE.exec(clean)?.[2] || '')) return { path: clean, content: '', hash: contentHash('') };
     return { error: 'no such file' };
   }
   const content = fs.readFileSync(full, 'utf8');
@@ -476,6 +521,8 @@ export interface WriteMemoryArgs {
   sessionId?: string;
   /** A1: write into this agent's namespace ('memory'/'journal' only; 'user' is always the shared USER.md). */
   agent?: string | null;
+  /** A restricted session's place (or the owner in it): every target, USER.md too. */
+  place?: string | null;
   /**
    * CONSOL1: the contentHash() of the file the writer based its change on. When
    * set and the file changed since, the write is refused with `conflict` instead
@@ -518,15 +565,16 @@ export function writeMemory(args: WriteMemoryArgs): WriteResult {
   if (target === 'journal' && action !== 'add')
     return { ok: false, error: 'journal is append-only — only action:"add" is supported' };
 
-  let slug: string | null = null;
+  let slug: string | null = null, own = '';
   try {
-    slug = normalizeAgent(args.agent);
+    own = placeNs(args.place);
+    slug = own ? null : normalizeAgent(args.agent);
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
   // USER.md is about the human — one file, shared by every agent.
-  const ns = slug && target !== 'user' ? `agents/${slug}/` : '';
-  const relPath = target === 'user' ? 'USER.md' : target === 'memory' ? `${ns}MEMORY.md` : ns + journalRelPath();
+  const ns = own || (slug && target !== 'user' ? `agents/${slug}/` : '');
+  const relPath = target === 'user' ? `${own}USER.md` : target === 'memory' ? `${ns}MEMORY.md` : ns + journalRelPath();
   const filePath = resolveRel(relPath);
   const before = readFileSafe(filePath);
   const content = (args.content || '').trim();
@@ -626,15 +674,16 @@ export function lineProvenance(target: CappedTarget, agent?: string | null): Lin
 
 // ---- episodes -------------------------------------------------------------------
 
-export function appendEpisode(sessionId: string, opts: { body: string; title?: string; trigger: string }): string {
+export function appendEpisode(sessionId: string, opts: { body: string; title?: string; trigger: string; place?: string | null }): string {
   ensureDirs();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const relPath = path.join('episodes', `${sessionId}-${stamp}.md`);
+  const relPath = placeNs(opts.place) + path.join('episodes', `${sessionId}-${stamp}.md`);
   const full = path.join(MEMORY_DIR, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
   const header = `---\nsession: ${sessionId}\ntrigger: ${opts.trigger}\ndate: ${new Date().toISOString()}\n---\n\n`;
   const content = header + (opts.title ? `# ${opts.title}\n\n` : '') + opts.body.trim() + '\n';
   fs.writeFileSync(full, content);
-  reindexPath('episode', relPath, content);
+  reindexPath(scopeForRel(relPath, 'episode'), relPath, content);
   appendLog({ target: 'episode', action: 'add', path: relPath, before: '', after: content, source: opts.trigger, sessionId });
   return relPath;
 }
@@ -655,22 +704,26 @@ export interface PendingFact {
   reason?: string;
 }
 
-function readPending(): PendingFact[] {
+// a place's proposals are a file of its own: whatever reads the shared list (the learning) never meets them
+const pendingFile = (place?: string | null): string => (place ? path.join(MEMORY_DIR, `${placeNs(place)}pending.json`) : PENDING_FILE);
+
+function readPending(place?: string | null): PendingFact[] {
   try {
-    const parsed = JSON.parse(readFileSafe(PENDING_FILE) || '[]');
+    const parsed = JSON.parse(readFileSafe(pendingFile(place)) || '[]');
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
-function writePending(list: PendingFact[]): void {
+function writePending(list: PendingFact[], place?: string | null): void {
   ensureDirs();
-  fs.writeFileSync(PENDING_FILE, JSON.stringify(list, null, 2));
+  fs.mkdirSync(path.dirname(pendingFile(place)), { recursive: true });
+  fs.writeFileSync(pendingFile(place), JSON.stringify(list, null, 2));
 }
 
-export function listPending(): PendingFact[] {
-  return readPending().filter((p) => p.status === 'pending');
+export function listPending(place?: string | null): PendingFact[] {
+  return readPending(place).filter((p) => p.status === 'pending');
 }
 
 function pendingId(): string {
@@ -681,10 +734,10 @@ function pendingId(): string {
 // at 3 per call (spec M1.4), sanitized, deduped against the live file AND
 // against already-pending facts. Nothing here ever touches USER.md/MEMORY.md;
 // that only happens via approvePending.
-export function proposeFacts(facts: string[], opts: { source: string; sessionId?: string; target?: CappedTarget }): PendingFact[] {
+export function proposeFacts(facts: string[], opts: { source: string; sessionId?: string; target?: CappedTarget; place?: string | null }): PendingFact[] {
   ensureDirs();
   const target: CappedTarget = opts.target || 'memory';
-  const list = readPending();
+  const list = readPending(opts.place);
   const liveContent = readFileSafe(target === 'user' ? USER_MD : MEMORY_MD);
   const created: PendingFact[] = [];
   for (const raw of facts) {
@@ -706,7 +759,7 @@ export function proposeFacts(facts: string[], opts: { source: string; sessionId?
     list.push(fact);
     created.push(fact);
   }
-  if (created.length) writePending(list);
+  if (created.length) writePending(list, opts.place);
   return created;
 }
 
@@ -716,10 +769,12 @@ export interface ApproveOptions {
   /** LEARN1: the triage may re-target (a fact about the human → USER.md even if proposed for memory). */
   target?: CappedTarget;
   source?: string;
+  /** The proposal is in this place's list; approving writes it to the shared memory. */
+  place?: string | null;
 }
 
 export function approvePending(id: string, opts: ApproveOptions = {}): WriteResult {
-  const list = readPending();
+  const list = readPending(opts.place);
   const idx = list.findIndex((p) => p.id === id && p.status === 'pending');
   if (idx === -1) return { ok: false, error: 'no such pending fact' };
   const fact = list[idx];
@@ -733,7 +788,7 @@ export function approvePending(id: string, opts: ApproveOptions = {}): WriteResu
   });
   if (res.ok) {
     list[idx] = { ...fact, target, status: 'approved', decidedBy: opts.source, decidedAt: new Date().toISOString() };
-    writePending(list);
+    writePending(list, opts.place);
   }
   return res;
 }
@@ -762,12 +817,12 @@ export function mergePending(id: string, opts: { oldText: string; content: strin
   return res;
 }
 
-export function rejectPending(id: string, opts: { source?: string; reason?: string } = {}): { ok: boolean } {
-  const list = readPending();
+export function rejectPending(id: string, opts: { source?: string; reason?: string; place?: string | null } = {}): { ok: boolean } {
+  const list = readPending(opts.place);
   const idx = list.findIndex((p) => p.id === id && p.status === 'pending');
   if (idx === -1) return { ok: false };
   list[idx] = { ...list[idx], status: 'rejected', decidedBy: opts.source, decidedAt: new Date().toISOString(), reason: opts.reason };
-  writePending(list);
+  writePending(list, opts.place);
   return { ok: true };
 }
 
@@ -805,7 +860,7 @@ function extractJson(text: string): any {
   return JSON.parse(text.slice(a, b + 1));
 }
 
-export async function runEpisodeHook(sessionId: string, trigger: string, transcript: string): Promise<void> {
+export async function runEpisodeHook(sessionId: string, trigger: string, transcript: string, where: Partial<OneShotOptions> = {}, place?: string | null): Promise<void> {
   if (!transcript || !transcript.trim()) return;
   const now = Date.now();
   const last = lastEpisodeAt.get(sessionId) || 0;
@@ -823,11 +878,27 @@ export async function runEpisodeHook(sessionId: string, trigger: string, transcr
     `credentials, or tokens. Omit anything session-specific/ephemeral.\n\n` +
     `--- transcript ---\n${transcript}\n--- end transcript ---`;
 
-  const text = await runOneShot(prompt, { engine: hostEngine(), timeoutMs: EPISODE_TIMEOUT_MS, tag: 'memory-episode-hook' });
+  const text = await runOneShot(prompt, { engine: hostEngine(), timeoutMs: EPISODE_TIMEOUT_MS, tag: 'memory-episode-hook', ...where });
   const parsed = extractJson(text);
-  if (parsed.episode && typeof parsed.episode === 'string') appendEpisode(sessionId, { body: parsed.episode, trigger });
+  if (parsed.episode && typeof parsed.episode === 'string') appendEpisode(sessionId, { body: parsed.episode, trigger, place });
   if (Array.isArray(parsed.facts) && parsed.facts.length)
-    proposeFacts(parsed.facts.map(String), { source: `episode-hook:${trigger}`, sessionId });
+    proposeFacts(parsed.facts.map(String), { source: `episode-hook:${trigger}`, sessionId, place });
+}
+
+// ---- the owner's view of the places ----------------------------------------------
+
+export function listPlaces(): { id: string; files: MemoryFileSummary[]; pending: PendingFact[] }[] {
+  return placesOnDisk().map((id) => ({
+    id, pending: listPending(id),
+    files: placeRelPaths(id).map((rel) => { const full = resolveRel(rel), st = fs.statSync(full, { throwIfNoEntry: false }) || null; return { path: rel, scope: placeScope(id), tokens: tokensFor(full, st), updatedAt: st ? st.mtime.toISOString() : null }; }),
+  }));
+}
+
+/** One line of a place, moved to the shared memory (the same gate as any write), or just taken out. */
+export function promoteLine(place: string, from: CappedTarget, line: string, to: CappedTarget | null): WriteResult {
+  if (!readFileSafe(resolveRel(`${placeNs(place)}${from === 'user' ? 'USER' : 'MEMORY'}.md`)).split('\n').some((l) => normalizeLine(l) === normalizeLine(line) && normalizeLine(l))) return { ok: false, error: 'line not found' };
+  const r: WriteResult = to ? writeMemory({ target: to, action: 'add', content: line.trim().replace(/^[-*]\s+/, ''), source: `promote:${place}` }) : { ok: true };
+  return r.ok ? writeMemory({ target: from, action: 'remove', old_text: line, place, source: 'ui' }) : r;
 }
 
 // ---- listing (for the memory API / future UI) ----------------------------------

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export function runInChild(body, env = {}) {
+export function runInChild(body, env = {}, { timeout = 30000 } = {}) {
   const script =
     'const __out=[];globalThis.emit=(o)=>__out.push(o);' +
     'try{await (async()=>{' +
@@ -23,7 +23,7 @@ export function runInChild(body, env = {}) {
     cwd: ROOT,
     env: { ...process.env, ...env },
     encoding: 'utf8',
-    timeout: 30000,
+    timeout,
   });
   // spawnSync itself (not the child) can fail — e.g. `bun` missing from a
   // deliberately narrowed PATH — leaving stdout/stderr as `null`. JSON.parse(null)

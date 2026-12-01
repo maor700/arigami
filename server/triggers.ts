@@ -115,6 +115,8 @@ export interface PendingItem {
   folderId?: string | null;
   folderName?: string | null;
   engine?: string; // 'claude' (default) | 'codex' — which CLI the started session runs on
+  profile?: string; // the permissions profile it starts with (session-profile.ts); unset = Full
+  adjust?: import('./session-profile.js').ProfileSpec; // …as adjusted for it alone
 }
 
 interface QueueSettings {
@@ -391,7 +393,7 @@ export function deferTicket(
   ticket: string,
   title?: string,
   prompt?: string,
-  opts?: { skill?: string; model?: string; effort?: string; engine?: string; folderId?: string | null; folderName?: string | null; permissionMode?: string }
+  opts?: { skill?: string; model?: string; effort?: string; engine?: string; folderId?: string | null; folderName?: string | null; permissionMode?: string; profile?: string; adjust?: PendingItem['adjust'] }
 ): PendingItem | null {
   const up = String(ticket || '').toUpperCase();
   if (!up) return null;
@@ -410,6 +412,8 @@ export function deferTicket(
     folderId: opts?.folderId,
     folderName: opts?.folderName,
     ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+    ...(opts?.profile ? { profile: opts.profile } : {}),
+    ...(opts?.adjust ? { adjust: opts.adjust } : {}),
   });
   persist();
   emitPending();
@@ -429,6 +433,8 @@ export function deferEmpty(opts: {
   folderId?: string | null;
   folderName?: string | null;
   engine?: string;
+  profile?: string;
+  adjust?: PendingItem['adjust'];
 }): PendingItem {
   enqueue({
     kind: 'empty',
@@ -442,6 +448,8 @@ export function deferEmpty(opts: {
     engine: opts.engine,
     folderId: opts.folderId,
     folderName: opts.folderName,
+    ...(opts.profile ? { profile: opts.profile } : {}),
+    ...(opts.adjust ? { adjust: opts.adjust } : {}),
     triggerId: null,
     triggerName: 'Manual',
   });
@@ -472,6 +480,8 @@ export async function startPending(
       engine: item.engine,
       folderId: item.folderId,
       folderName: item.folderName,
+      profile: item.profile,
+      adjust: item.adjust,
       metadata: { fromQueue: true },
     });
     db.pending = db.pending.filter((p) => p.id !== id);
@@ -511,6 +521,8 @@ export async function startPending(
     permissionMode: item.permissionMode,
     folderId: folder?.folderId,
     folderName: folder?.folderName,
+    profile: item.profile,
+    adjust: item.adjust,
     metadata: {
       fromQueue: true,
       ...(item.triggerId
@@ -586,6 +598,7 @@ export async function createTrigger(input: {
   folderId?: string | null;
   folderName?: string | null;
   engine?: string;
+  attach?: (id: string) => void;
 }): Promise<LinearFilterTrigger> {
   const t: LinearFilterTrigger = {
     id: 'trig_' + nano(),
@@ -618,6 +631,7 @@ export async function createTrigger(input: {
     // Couldn't reach Linear yet — leave unprimed; the first good poll primes it.
     t.lastError = (e as Error).message;
   }
+  input.attach?.(t.id);
   db.triggers.set(t.id, t);
   tlog(
     t.id,
@@ -882,6 +896,7 @@ export async function createCronTrigger(input: {
   folderName?: string | null;
   engine?: string;
   createdBySessionId?: string;
+  attach?: (id: string) => void;
 }): Promise<CronTrigger> {
   // Guard against runaway scheduling loops (lesson from OpenClaw #21775 /
   // Hermes allow_agent_scheduling:false): a session spawned BY a cron fire
@@ -945,6 +960,7 @@ export async function createCronTrigger(input: {
     lastError: null,
     runs: [],
   };
+  input.attach?.(t.id);
   db.triggers.set(t.id, t);
   tlog(t.id, 'info', `armed — next run ${new Date(nextRun).toISOString()}`);
   persist();

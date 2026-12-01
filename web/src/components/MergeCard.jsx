@@ -221,6 +221,7 @@ function MergePanelView({ props: { session, sessionId, onMerged, onDismiss, dens
       </span>
       {!canMerge && reasonText && !busy && <span className={reasonCls}>{reasonText}</span>}
       {result?.conflict && <span className={reasonCls}>{t('chat.mergeConflictFiles', { files: (result.files || []).join(', ') })}</span>}
+      {st.prWaiting && <span className="basis-full text-xs" data-merge-pr-waiting>{t('chat.mergePrWaiting', { ref: st.prWaiting })}</span>}
       <span className={`basis-full text-2xs ${dim}`} data-merge-hint="">{hint}</span>
     </Frame>
   );

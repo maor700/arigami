@@ -24,6 +24,8 @@ import { shareTokens } from './share-token.js';
 import type { ShareScope } from './share-token.js';
 import { publicUrl } from './lib/public-url.js';
 import { TOKEN_SEG, injectBase as injectBaseHelper, rewriteBaseForToken, rewriteAbsoluteRefs as rewriteRefsHelper } from './lib/asset-base.js';
+import { dirFor as scratchDirFor } from './lib/scratch.js';
+import { placeError, rootNow } from './lib/restricted-repo.js';
 
 export const ARTIFACTS_DIR = path.join(cfg.configDir!, 'uploads', 'artifacts');
 
@@ -91,12 +93,67 @@ export function scanHtmlWarnings(html: string): string[] {
   return w;
 }
 
-function copyTree(entries: WalkEntry[], dest: string): void {
+/** For a RESTRICTED session's publish: every copied file must still be inside these roots, as a single-link file. */
+export interface CopyGuard { roots: string[]; singleLink: boolean }
+
+const within = (p: string, root: string) => p === root || p.startsWith(root + path.sep);
+
+// The file behind an open fd, by the kernel's own record (Linux); elsewhere the path's realpath, checked right after open.
+function fdRealPath(fd: number, abs: string): string | null {
+  try { return fs.readlinkSync(`/proc/self/fd/${fd}`); } catch { return safeReal(abs); }
+}
+
+// Copy one file through an fd: opened without following a final symlink and non-blocking (a fifo/device swapped in
+// after the walk can neither hang the host nor be read), then checked to be a regular file — and, for a restricted
+// session, a file with one link whose real path is still inside its own roots (closes a parent-dir swap between the
+// walk and the copy, and a hard link to a file outside its tree). Reads at most `limit` bytes.
+function copyOne(abs: string, target: string, limit: number, guard?: CopyGuard): number {
+  const fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); // session-io: the guarded copy itself
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new PublishError(`not a regular file: ${abs}`, 403);
+    if (guard) {
+      if (guard.singleLink && st.nlink > 1) throw new PublishError(`refusing a hard-linked file (${st.nlink} links): ${abs}`, 403);
+      const real = fdRealPath(fd, abs);
+      if (!real || !guard.roots.some((r) => within(real, r))) throw new PublishError(`file is outside the session's own folders: ${abs}`, 403);
+    }
+    const out = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644); // host-only: the snapshot dir
+    let total = 0;
+    try {
+      const buf = Buffer.allocUnsafe(1 << 16);
+      for (;;) {
+        const n = fs.readSync(fd, buf, 0, buf.length, null); // session-io: fd opened no-follow, non-blocking, regular-checked
+        if (n <= 0) break;
+        total += n;
+        if (total > limit) throw new PublishError('artifact grew past the size cap while copying', 413);
+        fs.writeSync(out, buf, 0, n);
+      }
+    } finally { fs.closeSync(out); }
+    return total;
+  } finally { fs.closeSync(fd); }
+}
+
+export function copyTree(entries: WalkEntry[], dest: string, limit = Number.MAX_SAFE_INTEGER, guard?: CopyGuard): void {
+  let left = limit;
   for (const e of entries) {
     const target = path.join(dest, e.rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(e.abs, target, fs.constants.COPYFILE_EXCL);
+    left -= copyOne(e.abs, target, left, guard);
   }
+}
+
+/**
+ * Where a RESTRICTED session may publish from: its own folder (cwd), its worktree, its scratch dir, and its sandbox
+ * HOME / TMPDIR — never another session's tree, the host's home, the state dir or a shared staging dir. Realpaths.
+ */
+export function restrictedPublishRoots(s: { id: string; profile?: unknown; cwd?: string; metadata?: Record<string, unknown> }): string[] {
+  const home = cfg.configDir!;
+  const own = [s.cwd, s.metadata?.worktree as string | undefined].filter((x): x is string => typeof x === 'string' && !!x).map((x) => (x.startsWith('~') ? path.join(process.env.HOME || '', x.slice(1)) : x));
+  const refused = own.map((x) => placeError(s, x)).find(Boolean);
+  if (refused) throw new PublishError(`a restricted session publishes from the folder the host gave it: ${refused}`, 403);
+  const raw = [...own.map((x) => rootNow(s, x)).map((r) => ('root' in r ? r.root : '')), scratchDirFor(s.id),
+    path.join(home, 'sandbox', 'sessions', s.id, 'home'), path.join(home, 'sandbox', 'sessions', s.id, 'tmp')];
+  return [...new Set(raw.filter((x): x is string => typeof x === 'string' && !!x).map((x) => safeReal(x)).filter((x): x is string => !!x))];
 }
 
 // ---- Publish / list / remove -------------------------------------------------
@@ -119,9 +176,16 @@ export function publish(sessionId: string, opts: PublishOpts): PublishResult {
   // Only explicit output staging is publishable inside the host state tree.
   // Compare canonical source paths to lexical boundaries: a staging symlink
   // into credentials/state must not turn its target into an allowed root.
+  // A RESTRICTED session publishes only from its own folders (restrictedPublishRoots): publish runs on the HOST, so
+  // a symlink or hard link in its tree must not turn a host file into an artifact.
+  const guard: CopyGuard | undefined = s.profile ? { roots: restrictedPublishRoots(s as any), singleLink: true } : undefined;
+  if (guard && !guard.roots.some((r) => within(src, r)))
+    throw new PublishError('a restricted session publishes only from its own folder, worktree, scratch dir or sandbox home/tmp', 403);
   const cfgDir = safeReal(cfg.configDir!);
   const staging = cfgDir && path.join(cfgDir, 'workspace', 'public-artifacts');
-  if (cfgDir && (src === cfgDir || src.startsWith(cfgDir + path.sep)) &&
+  // (A restricted session's own scratch / sandbox tmp lives under the state dir; its guard above already confines it to
+  // exactly its own roots, which is stricter than this rule — and the shared staging dir is not reachable from a sandbox.)
+  if (!guard && cfgDir && (src === cfgDir || src.startsWith(cfgDir + path.sep)) &&
       !src.startsWith(path.join(cfgDir, 'uploads') + path.sep) &&
       !(staging && (src === staging || src.startsWith(staging + path.sep))))
     throw new PublishError('refusing to publish from the Arigami state directory; stage reports in workspace/public-artifacts', 403);
@@ -159,21 +223,22 @@ export function publish(sessionId: string, opts: PublishOpts): PublishResult {
   const vdir = path.join(dir, `v${version}`);
   fs.mkdirSync(vdir, { recursive: true });
   try {
-    copyTree(entries, vdir);
+    copyTree(entries, vdir, maxBytes, guard);
   } catch (e) {
     fs.rmSync(vdir, { recursive: true, force: true });
+    if (e instanceof PublishError) throw e;
     throw new PublishError(`copy failed: ${(e as Error).message}`, 500);
   }
 
   const warnings: string[] = [];
   const entryAbs = path.join(vdir, entry);
   if (/\.html?$/i.test(entry) && fs.existsSync(entryAbs)) {
-    let html = fs.readFileSync(entryAbs, 'utf8');
+    let html = fs.readFileSync(entryAbs, 'utf8'); // host-only: the snapshot copy
     warnings.push(...scanHtmlWarnings(html));
     // The base points at the PINNED version so a page opened from an old card
     // keeps loading its own assets after a re-publish.
     const patched = injectBase(html, `/__artifacts/${aid}/v${version}/${entry.includes('/') ? entry.slice(0, entry.lastIndexOf('/') + 1) : ''}`);
-    if (patched !== html) fs.writeFileSync(entryAbs, patched);
+    if (patched !== html) fs.writeFileSync(entryAbs, patched); // host-only: the snapshot copy
   } else if (!fs.existsSync(entryAbs)) {
     warnings.push(`no ${entry} in the folder — opening the artifact root shows nothing; pass entry:`);
   }
@@ -193,7 +258,7 @@ export function publish(sessionId: string, opts: PublishOpts): PublishResult {
     // re-publishing must not forget it exists.
     ...(existing?.shareNonce ? { shareExp: existing.shareExp, shareNonce: existing.shareNonce, shareVersion: existing.shareVersion } : {}),
   };
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ sessionId, ...artifact }, null, 2));
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ sessionId, ...artifact }, null, 2)); // host-only: the artifacts dir
   upsertArtifact(sessionId, artifact);
   scheduleSweep();
   return { artifact, warnings };
@@ -497,7 +562,7 @@ export function serve(req: IncomingMessage, res: ServerResponse): boolean {
     // `/__artifacts/<id>/…` reference, which <base> does not cover) through
     // the tokenized path form: a share grant keeps ITS token (version-pinned),
     // everyone else gets the host's asset token for this artifact.
-    const html = fs.readFileSync(hit.file, 'utf8');
+    const html = fs.readFileSync(hit.file, 'utf8'); // host-only: serving the snapshot
     const token = grant && !grant.scope ? grant.token : (grant?.token ?? assetToken(aid));
     const body = rewriteAbsoluteRefs(rewriteBaseForShare(html, aid, token), aid, token);
     headers['content-length'] = Buffer.byteLength(body);
@@ -509,7 +574,7 @@ export function serve(req: IncomingMessage, res: ServerResponse): boolean {
   headers['content-length'] = st.size;
   res.writeHead(200, headers);
   if (req.method === 'HEAD') { res.end(); return true; }
-  fs.createReadStream(hit.file).pipe(res);
+  fs.createReadStream(hit.file).pipe(res); // host-only: serving the snapshot
   return true;
 }
 

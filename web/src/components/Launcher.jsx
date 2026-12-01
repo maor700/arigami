@@ -25,6 +25,8 @@ import { cn } from '../lib/utils.js';
 import ExtLauncherPane from './ExtLauncherPane.jsx';
 import { EngineToggle, Hint, NativeSelect, Segmented } from './EngineToggle.jsx';
 // Re-exported so the tests that always imported it from here keep working.
+import { ProfilePicker } from './permissions/ProfileBits.jsx';
+import { useBlockedEngines } from '../lib/profiles.js';
 export { EngineToggle };
 import { Wave, Dot } from './ui.jsx';
 import { Button } from './ui/button.jsx';
@@ -107,6 +109,7 @@ export function buildTicketPayload(ticket, config, sessions, permissionMode, pro
     skill: sessionOpts?.skill || undefined,
     model: sessionOpts?.model || undefined,
     effort: sessionOpts?.effort || undefined,
+    ...(sessionOpts?.profile ? { profile: sessionOpts.profile, ...(sessionOpts.adjust ? { adjust: sessionOpts.adjust } : {}) } : {}),
     ...(provision
       ? { provision: { ...(provision.repo ? { repo: provision.repo } : {}), ...(provision.reservation ? { reservation: provision.reservation } : {}) } }
       : {}),
@@ -614,7 +617,7 @@ function SessionPresetBar({ presets, defaultId, defaultByMode, mode, current, on
           >
             <Pin className={tabDefaultId === p.id ? 'fill-current' : undefined} />
           </PresetIconBtn>
-          <PresetApply onClick={() => onApply(p)}>{p.name}</PresetApply>
+          <PresetApply onClick={() => onApply({ ...p, profile: current?.profile, adjust: current?.adjust })}>{p.name}</PresetApply>
           <PresetIconBtn tip={t('launcher.presets.delete')} danger onClick={() => deleteSessionPreset(p.id)}>
             <X />
           </PresetIconBtn>
@@ -1121,6 +1124,7 @@ export function ProvisionPlan({ provision, plan, skill, onRepo }) {
 
 function PlanPanel({ ticket, config, sessions, onCreate, onEmptyInstead, onLater, busy, error, mode, onMode, onViewDetails, prompt, onPrompt, options, onOptions, provision, onProvision, plan, onPlanRepo }) {
   const t = useT();
+  const blocked = useBlockedEngines(options?.profile);
   const prefs = usePrefs();
   const promptId = useId();
   const color = nextPaletteColor(sessions, config);
@@ -1193,6 +1197,7 @@ function PlanPanel({ ticket, config, sessions, onCreate, onEmptyInstead, onLater
         {ticket && (
           <>
             <EngineToggle options={options} onChange={onOptions} />
+            <ProfilePicker value={options.profile} onChange={(profile) => onOptions({ ...options, profile, adjust: undefined })} adjust={options.adjust} onAdjust={(adjust) => onOptions({ ...options, adjust })} />
             <SessionOptionsPicker options={options} onChange={onOptions} />
             <SessionPresetBar
               presets={prefs.sessionPresets}
@@ -1218,7 +1223,7 @@ function PlanPanel({ ticket, config, sessions, onCreate, onEmptyInstead, onLater
           </>
         )}
         {ticket && <PermissionPicker value={mode} onChange={onMode} engine={options?.engine} label={t('launcher.plan.permissions')} />}
-        <Button variant="primary" size="lg" className="w-full" disabled={!ticket || busy} onClick={onCreate}>
+        <Button variant="primary" size="lg" className="w-full" disabled={!ticket || busy || !!blocked[resolveEngine(options?.engine)]} onClick={onCreate}>
           {busy ? t('launcher.plan.creating') : t('launcher.plan.createSession')}
         </Button>
         <Button variant="outline" className="w-full" onClick={onLater} disabled={!ticket || busy}>
@@ -1252,6 +1257,7 @@ function EmptyForm({ config, sessions, onCreated }) {
   const [mode, setMode] = useState(() => initialPermissionMode(prefs));
   const [prompt, setPrompt] = useState('');
   const [options, setOptions] = useState(() => defaultSessionOptions(prefs, 'empty'));
+  const blocked = useBlockedEngines(options.profile);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   // F8: the defaults are fine for a first session — name, cwd, permission
@@ -1283,6 +1289,7 @@ function EmptyForm({ config, sessions, onCreated }) {
         skill: options.skill || undefined,
         model: options.model || undefined,
         effort: options.effort || undefined,
+        ...(options.profile ? { profile: options.profile, ...(options.adjust ? { adjust: options.adjust } : {}) } : {}),
       });
       onCreated(session);
     } catch (e) {
@@ -1315,6 +1322,7 @@ function EmptyForm({ config, sessions, onCreated }) {
         skill: options.skill || undefined,
         model: options.model || undefined,
         effort: options.effort || undefined,
+        ...(options.profile ? { profile: options.profile, ...(options.adjust ? { adjust: options.adjust } : {}) } : {}),
       });
       setName('');
     } catch (e) {
@@ -1339,6 +1347,7 @@ function EmptyForm({ config, sessions, onCreated }) {
           className="mb-4 min-h-24 text-base"
         />
         <EngineToggle options={options} onChange={setOptions} className="mb-3" />
+        <ProfilePicker value={options.profile} onChange={(profile) => setOptions({ ...options, profile, adjust: undefined })} adjust={options.adjust} onAdjust={(adjust) => setOptions({ ...options, adjust })} className="mb-3" />
         <Button variant="ghost" size="sm" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced} className="mb-4 -ms-2.5 text-muted-foreground">
           <ChevronRight aria-hidden="true" className={cn('transition-transform rtl:rotate-180', advanced && 'rotate-90 rtl:rotate-90')} />
           {t('launcher.empty.advanced')} <span className="font-normal">· {t('launcher.empty.advancedHint')}</span>
@@ -1390,12 +1399,12 @@ function EmptyForm({ config, sessions, onCreated }) {
         </div>
 
         {error && <div className={cn(errText, 'mb-3')}>{error}</div>}
-        <Button variant="primary" size="lg" className="w-full" disabled={busy} onClick={create}>
+        <Button variant="primary" size="lg" className="w-full" disabled={busy || !!blocked[resolveEngine(options.engine)]} onClick={create}>
           {busy ? t('launcher.plan.creating') : t('launcher.empty.createEmpty')}
         </Button>
         <Hint label={prompt.trim() || options.skill ? t('launcher.empty.addToPending') : t('launcher.empty.deferTitle')}>
           <span className="mt-2 block">
-            <Button variant="outline" className="w-full" onClick={later} disabled={busy || (!prompt.trim() && !options.skill)}>
+            <Button variant="outline" className="w-full" onClick={later} disabled={busy || !!blocked[resolveEngine(options.engine)] || (!prompt.trim() && !options.skill)}>
               {t('launcher.plan.doItLater')}
             </Button>
           </span>
@@ -1620,6 +1629,8 @@ export function CronSubPanel() {
   const [autonomous, setAutonomous] = useState(false);
   const [engine, setEngine] = useState('');
   const [folderName, setFolderName] = useState('');
+  const [profile, setProfile] = useState('');
+  const blocked = useBlockedEngines(profile);
   const [warnOpen, setWarnOpen] = useState(false);
   const prefs = usePrefs();
   const [busy, setBusy] = useState(false);
@@ -1662,6 +1673,7 @@ export function CronSubPanel() {
         autonomous,
         engine: engine || undefined,
         folderName: folderName || undefined,
+        ...(sessionMode === 'isolated' && profile ? { profile } : {}),
       });
       setName('');
       setPrompt('');
@@ -1723,7 +1735,8 @@ export function CronSubPanel() {
           </div>
         )}
         {sessionMode === 'isolated' && <FolderPicker value={folderName} onChange={setFolderName} />}
-        {sessionMode === 'isolated' && <EngineToggle options={{ engine }} onChange={(o) => setEngine(o.engine || '')} />}
+        {sessionMode === 'isolated' && <EngineToggle options={{ engine, profile }} onChange={(o) => setEngine(o.engine || '')} />}
+        {sessionMode === 'isolated' && <ProfilePicker value={profile} onChange={setProfile} />}
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect
             value={sessionMode}
@@ -1769,7 +1782,7 @@ export function CronSubPanel() {
         <div className="flex justify-end">
           <Button
             variant="primary"
-            disabled={busy || !prompt.trim() || !scheduleValue.trim() || (sessionMode === 'existing' && !targetSessionId.trim())}
+            disabled={busy || (sessionMode === 'isolated' && !!blocked[resolveEngine(engine)]) || !prompt.trim() || !scheduleValue.trim() || (sessionMode === 'existing' && !targetSessionId.trim())}
             onClick={create}
           >
             {busy ? t('launcher.plan.creating') : t('launcher.cron.createJob')}
@@ -1952,6 +1965,7 @@ function TriggerTab() {
   // + presets are the same widget as the ticket/empty forms, seeded from the
   // same default preset, for a consistent starting point.
   const [options, setOptions] = useState(() => defaultSessionOptions(prefs, 'trigger'));
+  const blocked = useBlockedEngines(options.profile);
 
   const onToggleAutonomous = (checked) => {
     if (!checked) return setAutonomous(false);
@@ -1987,6 +2001,7 @@ function TriggerTab() {
         skill: options.skill || undefined,
         model: options.model || undefined,
         effort: options.effort || undefined,
+        ...(options.profile ? { profile: options.profile, ...(options.adjust ? { adjust: options.adjust } : {}) } : {}),
       });
       setName('');
       setFilters(sanitizeFilters(EMPTY_TICKET_FILTERS));
@@ -2037,6 +2052,7 @@ function TriggerTab() {
         </div>
 
         <EngineToggle options={options} onChange={setOptions} className="pb-3" />
+        <ProfilePicker value={options.profile} onChange={(profile) => setOptions({ ...options, profile })} className="pb-3" />
         <SessionOptionsPicker options={options} onChange={setOptions} />
         <SessionPresetBar
           presets={prefs.sessionPresets}
@@ -2065,7 +2081,7 @@ function TriggerTab() {
           <span className={cn(hintText, 'min-w-0 flex-1 basis-56')}>
             {t('launcher.trigger.firesBefore')} <em>{t('launcher.trigger.after')}</em> {t('launcher.trigger.firesAfter')}
           </span>
-          <Button variant="primary" className="ms-auto" disabled={busy || showConnect} onClick={create}>
+          <Button variant="primary" className="ms-auto" disabled={busy || showConnect || !!blocked[resolveEngine(options.engine)]} onClick={create}>
             {busy ? t('launcher.plan.creating') : t('launcher.trigger.createTrigger')}
           </Button>
         </div>
@@ -2322,6 +2338,7 @@ export default function Launcher({ config, sessions, onClose, onCreated, onNeeds
         skill: sessionOpts.skill || undefined,
         model: sessionOpts.model || undefined,
         effort: sessionOpts.effort || undefined,
+        ...(sessionOpts.profile ? { profile: sessionOpts.profile, ...(sessionOpts.adjust ? { adjust: sessionOpts.adjust } : {}) } : {}),
       });
       setSelected(null);
     } catch (e) {

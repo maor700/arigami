@@ -4,6 +4,7 @@
 // port it displays, and the create path calls `provisionTicket()` with that same
 // reservation, so what was shown is what the session gets. Nothing here depends
 // on which skill (if any) the session runs.
+import { routeWritten } from './lib/written-tree.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -148,7 +149,10 @@ async function repoPath(name: string): Promise<string> {
   return stored ? ob.repoDir(stored) : path.join(untildify(cfg.reposDir) as string, name);
 }
 
-async function run(cwd: string, args: string[]): Promise<{ code: number; out: string }> {
+/** git for a provisioned repo: in one a restricted session wrote, its sandbox or a refusal (exported for its test). */
+export async function run(cwd: string, args: string[]): Promise<{ code: number; out: string }> {
+  const routed = await routeWritten(cwd, ['git', ...args], { extraRw: args[0] === 'worktree' ? args.filter((a) => path.isAbsolute(a)) : undefined });
+  if (routed) return { code: routed.code, out: routed.code === 0 ? routed.out : routed.err.trim() || routed.out };
   const proc = Bun.spawn(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe' });
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   const code = await proc.exited;

@@ -174,18 +174,11 @@ export type FileOutbound = (sessionId: string, exec: OutboundExec, why?: string)
 const reply = (v: unknown, isError = false) => ({ content: [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v) }], ...(isError ? { isError: true } : {}) });
 
 /** The `composio-mcp` server for one session. */
-export async function createComposioServer(session: { id: string }, owner: Owner, fileOutbound: FileOutbound) {
+export async function createComposioServer(session: { id: string }, owner: Owner, fileOutbound: FileOutbound, guard: typeof import('./mcp-gateway.js').guard) {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
   const server = new Server({ name: 'composio-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    if (!composioKey()) return { tools: [] };
-    const { tools } = await toolsFor(owner);
-    return { tools };
-  });
-  server.setRequestHandler(CallToolRequestSchema, async (req: any) => {
-    const tool = String(req.params?.name || '');
-    const args = req.params?.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {};
+  const g = guard<any>(session, 'composio-mcp', async () => (composioKey() ? (await toolsFor(owner)).tools : []), async (tool, args) => {
     let accountOf: Map<string, Account>;
     try {
       ({ accountOf } = await toolsFor(owner));
@@ -201,5 +194,9 @@ export async function createComposioServer(session: { id: string }, owner: Owner
     const r = await execute(tool, args, account);
     return r.ok ? reply(r.result) : reply(`Composio: ${r.error}`, true);
   });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await g.list() }));
+  server.setRequestHandler(CallToolRequestSchema, async (req: any) =>
+    g.call(String(req.params?.name || ''), req.params?.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {})
+  );
   return server;
 }

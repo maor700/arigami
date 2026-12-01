@@ -59,6 +59,7 @@ import { bunExec } from './lib/bun-exec.js';
 import { cfg, getSession, setClaude, untildify } from './state.js';
 import { auth } from './auth.js';
 import { HOST_MARK } from './lib/session-procs.js';
+import { CODEX_GATEWAY_ONLY } from './lib/oneshot.js';
 import { gatewayEnabled, codexEntry, COMPOSIO_SERVER } from './lib/mcp-gateway.js';
 import { composioKey } from './lib/composio-mcp.js';
 import * as hostGrants from './lib/mcp-grants.js';
@@ -71,11 +72,14 @@ import type { Session } from './state.js';
 import { SKILLS_DIR, USER_SKILLS_DIR } from './skills.js';
 import { docsDir } from './lib/resource-root.js';
 import * as extensions from './extensions.js';
-import { hostMcpServers } from './lib/mcp-servers.js';
+import { hostMcpServers, ownerStdioServers } from './lib/mcp-servers.js';
 import { codexServersFor, codexCredentialsFile, codexMcpHome, GLOBAL } from './mcp-connections.js';
 import { looksLikeCodexLimit, setCodexCatalogSource, setCodexWindowSource } from './lib/codex-quota.js';
 import { codexRealHome, codexAuthPathFor, codexHomeOfAccount, getActiveId } from './accounts.js';
-import { policyFor, isRestrictive, hookSettings, serverTouched } from './agent-policy.js';
+import { isRestrictive, hookSettings, serverReachable } from './agent-policy.js';
+import { policyForSession, spawnEnvFor } from './session-profile.js';
+import * as sandbox from './lib/sandbox.js';
+import { safeOpenRead } from './lib/safe-fs.js';
 import { bunExecShell } from './lib/bun-exec.js';
 import { hasMods } from './mods.js';
 import { expirePendingPermissions, expirePendingScreenRequests } from './api.js';
@@ -234,7 +238,7 @@ function linkDir(link: string, target: string): boolean {
     /* nothing there — fall through and create it */
   }
   try {
-    fs.symlinkSync(target, link);
+    fs.symlinkSync(target, link); // host-only: the host's codex home is never mounted into a sandbox (restricted sessions get a copy)
     return true;
   } catch (e) {
     console.error(`[codex] could not link ${link} -> ${target}: ${(e as Error).message}`);
@@ -290,7 +294,7 @@ function mcpTables(s: Session, st: CodexSessionState): string[] {
   const servers: Record<string, any> = { arigami: gw ? codexEntry('arigami') : bunExec('host') };
   const slug = typeof s.metadata?.agent === 'string' && s.metadata.agent ? s.metadata.agent : null;
   try {
-    const ext = extensions.extServersFor(slug ? `agent:${slug}` : 'global');
+    const ext = extensions.extServersFor(slug ? `agent:${slug}` : 'global', s);
     for (const name of Object.keys(ext)) servers[name] = gw ? codexEntry(name) : ext[name];
   } catch {
     /* a broken extension must never stop a session from starting */
@@ -302,7 +306,9 @@ function mcpTables(s: Session, st: CodexSessionState): string[] {
   // Host-managed external servers (composio-mcp) — claude gets them from ~/.claude.json.
   const external = new Set<string>();
   try {
-    for (const [name, sv] of Object.entries(hostMcpServers())) {
+    // a restricted session reaches the owner's stdio servers through the gateway
+    if (s.profile) for (const name of Object.keys(ownerStdioServers())) servers[name] ??= codexEntry(name);
+    else for (const [name, sv] of Object.entries(hostMcpServers())) {
       if (servers[name]) continue;
       servers[name] = sv;
       external.add(name);
@@ -311,19 +317,18 @@ function mcpTables(s: Session, st: CodexSessionState): string[] {
     /* unreadable mcp-servers.json — the session still starts */
   }
   // A3: a server the allowlist never touches is not loaded at all (claude's `--disallowedTools mcp__<server>`).
-  const policy = policyFor(slug);
-  if (isRestrictive(policy) && policy.tools !== null) {
-    for (const name of Object.keys(servers)) if (!serverTouched(policy, name)) delete servers[name];
-  }
+  // A3 + restricted run mode: the agent's allowlist and the session profile's layers (null for a Full session).
+  const policy = policyForSession(s);
+  for (const name of Object.keys(servers)) if (!serverReachable(policy, name)) delete servers[name];
   // P2-4: remote grants load only when Codex holds its own (`codex mcp login`, mcp-connections codexServersFor); Claude-only ones get a one-time note.
   let remote: { granted: Record<string, { url: string }>; claudeOnly: string[] } = { granted: {}, claudeOnly: [] };
   try {
-    remote = codexServersFor(slug ? `agent:${slug}` : GLOBAL);
+    if (!s.profile) remote = codexServersFor(slug ? `agent:${slug}` : GLOBAL);
   } catch {
     /* no connections.json */
   }
   for (const [name, sv] of Object.entries(remote.granted)) {
-    if (!servers[name] && (!isRestrictive(policy) || policy.tools === null || serverTouched(policy, name))) servers[name] = sv;
+    if (!servers[name] && serverReachable(policy, name)) servers[name] = sv;
   }
   if (remote.claudeOnly.length && !st.warnedRemote) {
     st.warnedRemote = true;
@@ -346,6 +351,7 @@ function mcpTables(s: Session, st: CodexSessionState): string[] {
     ARIGAMI_TOKEN: auth.tokenForSession(s.id),
     ARIGAMI_ENGINE: 'codex',
     ...(cfg.publicUrl ? { ARIGAMI_PUBLIC_URL: cfg.publicUrl } : {}),
+    ...(s.profile ? { ARIGAMI_PROFILE: String(s.profile.name || 'restricted') } : {}),
   };
 
   // What this codex really loads (lib/session-mcp.ts reads it for the /mcp panel).
@@ -395,23 +401,26 @@ function mcpTables(s: Session, st: CodexSessionState): string[] {
  */
 /** A3: does the session's agent carry an allowlist? */
 function restrictedAgentOf(s: Session): boolean {
-  const slug = typeof s.metadata?.agent === 'string' && s.metadata.agent ? s.metadata.agent : null;
-  return !!slug && isRestrictive(policyFor(slug));
+  // A3 agent allowlist, or a restricted session profile (session-profile.ts) — both need the PreToolUse hook.
+  return isRestrictive(policyForSession(s));
 }
 
 /** P2-4: `.credentials.json` → the host-wide codex MCP grant file; a real file codex left behind (a token refresh) is copied back first if newer. */
-function linkMcpCredentials(codexHome: string): void {
+export function linkMcpCredentials(codexHome: string, { copyBack = true }: { copyBack?: boolean } = {}): void {
   const link = path.join(codexHome, '.credentials.json');
   const shared = codexCredentialsFile();
   try {
     const st = fs.lstatSync(link);
-    if (!st.isSymbolicLink() && st.isFile()) {
+    // A RESTRICTED session's codex home never feeds the owner's store, whatever a file here claims (any mtime): it is
+    // dropped and replaced by the link below, never copied: a session could otherwise replace the owner's stored logins.
+    if (!copyBack && !st.isSymbolicLink()) fs.rmSync(link, { force: true, recursive: true }); // host-only: the host codex home
+    else if (!st.isSymbolicLink() && st.isFile()) {
       let sharedMtime = 0;
       try { sharedMtime = fs.statSync(shared).mtimeMs; } catch { /* none yet */ }
       if (st.mtimeMs > sharedMtime) {
         fs.mkdirSync(codexMcpHome(), { recursive: true, mode: 0o700 });
-        fs.copyFileSync(link, shared);
-        fs.chmodSync(shared, 0o600);
+        fs.copyFileSync(link, shared); // host-only: copies back only from the host's own codex home, which no sandbox can write
+        fs.chmodSync(shared, 0o600); // host-only: the shared store
       }
     }
   } catch {
@@ -434,7 +443,8 @@ function codexPrepare(s: Session, _opts: { resume: boolean }): void {
   // A3: the policy hook (mcp/policy-hook.js), rewritten per spawn; codexBuildSpawn adds the trust flag for the same sessions.
   // MODS: codex has none, so the extensions' mods run in the host (server/mods.ts) and this same hook is their
   // adapter — PreToolUse/PostToolUse carry tool.call across the tool run.
-  if (needsPolicyHook(s)) fs.writeFileSync(codexHooksFile(codexHome), hookSettings(bunExecShell('policy', hasMods() ? ['--mods'] : []), { post: hasMods() }) + '\n');
+  if (needsPolicyHook(s)) fs.writeFileSync(codexHooksFile(codexHome), // host-only: host codex home
+     hookSettings(bunExecShell('policy', hasMods() ? ['--mods'] : []), { post: hasMods() }) + '\n');
   else fs.rmSync(codexHooksFile(codexHome), { force: true });
 
   // One login, many sessions: auth.json stays where the ACCOUNT keeps it and
@@ -448,7 +458,7 @@ function codexPrepare(s: Session, _opts: { resume: boolean }): void {
   linkDir(path.join(codexHome, 'auth.json'), authSrc);
 
   linkSkills(codexHome);
-  linkMcpCredentials(codexHome);
+  linkMcpCredentials(codexHome, { copyBack: !s.profile });
 
   const st = stateOf(s.id);
   const cwd = untildify(s.cwd) || HOME;
@@ -464,9 +474,10 @@ function codexPrepare(s: Session, _opts: { resume: boolean }): void {
     `[projects.${tstr(cwd)}]`,
     'trust_level = "trusted"',
     '',
+    ...(s.profile ? CODEX_GATEWAY_ONLY : []),
     ...mcpTables(s, st),
   ];
-  fs.writeFileSync(path.join(codexHome, 'config.toml'), lines.join('\n') + '\n');
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), lines.join('\n') + '\n'); // host-only: host codex home
 }
 
 // ---- buildSpawn() ----------------------------------------------------------
@@ -533,13 +544,15 @@ function codexBuildSpawn(s: Session, { resume, sessionId }: { resume: boolean; s
     ...(cfg.publicUrl ? { ARIGAMI_PUBLIC_URL: cfg.publicUrl } : {}),
     ARIGAMI_TOKEN: auth.tokenForSession(s.id),
     ...(typeof s.metadata?.agent === 'string' && s.metadata.agent ? { ARIGAMI_AGENT: s.metadata.agent } : {}),
+    ...(s.profile ? { ARIGAMI_PROFILE: String(s.profile.name || 'restricted') } : {}),
     ARIGAMI_SKILLS: SKILLS_DIR,
     ARIGAMI_DOCS: docsDir(), // host docs, absolute (server/lib/resource-root.ts)
     ARIGAMI_USER_SKILLS: USER_SKILLS_DIR,
     ...(s.metadata?.port ? { PORT: String(s.metadata.port) } : {}),
     ...(screenHandle?.display ? { DISPLAY: String(screenHandle.display) } : {}),
   };
-  return { bin: codexBin(), args, env, cwd };
+  // Restricted run mode: an allowlisted env, none of the host's secrets. A Full session's env is this object, unchanged.
+  return { bin: codexBin(), args, env: spawnEnvFor(s, env as Record<string, string | undefined>) as NodeJS.ProcessEnv, cwd };
 }
 
 // ---- writeMessage() --------------------------------------------------------
@@ -886,16 +899,32 @@ export function parseRolloutTail(text: string): { model: string | null; last: an
 const ROLLOUT_CHUNK = 1 << 20;
 const ROLLOUT_MAX_SCAN = 32 << 20;
 
+/**
+ * Where this session's codex writes its rollouts: its own CODEX_HOME — for a sandboxed (restricted) session that is the
+ * copy the session itself can write (lib/sandbox.ts sandboxCodexHome), so everything read from it is untrusted.
+ */
+function rolloutRoot(id: string): string {
+  const s = getSession(id);
+  return path.join(s && sandbox.isSandboxed(s) ? sandbox.sandboxCodexHome(id) : codexHomeFor(id), 'sessions');
+}
+
 function readRollout(id: string, st: CodexSessionState): { model: string | null; last: any | null; window: number | null } {
   const thread = getSession(id)?.claude?.sessionId;
   if (!thread) return { model: null, last: null, window: null };
-  if (!st.rollout || !st.rollout.endsWith(`-${thread}.jsonl`)) st.rollout = findRollout(path.join(codexHomeFor(id), 'sessions'), thread);
+  if (!st.rollout || !st.rollout.endsWith(`-${thread}.jsonl`)) st.rollout = findRollout(rolloutRoot(id), thread);
   if (!st.rollout) return { model: null, last: null, window: null };
+  return readRolloutFile(st.rollout);
+}
+
+/**
+ * The model / last usage / window from a rollout file. Opened with safeOpenRead: no final symlink, never blocking — a
+ * fifo planted at this path used to freeze the whole host — a regular file only. Exported for its test.
+ */
+export function readRolloutFile(file: string): { model: string | null; last: any | null; window: number | null } {
   try {
-    const fd = fs.openSync(st.rollout, 'r');
+    const { fd, size } = safeOpenRead(file);
     try {
       // Walk back a chunk at a time: turn_context sits at the start of the turn, token_count near the end.
-      const size = fs.fstatSync(fd).size;
       let pos = size;
       let tail = Buffer.alloc(0);
       let seen: { model: string | null; last: any; window: number | null } = { model: null, last: null, window: null };
@@ -903,7 +932,7 @@ function readRollout(id: string, st: CodexSessionState): { model: string | null;
         const len = Math.min(pos, ROLLOUT_CHUNK);
         pos -= len;
         const buf = Buffer.alloc(len);
-        fs.readSync(fd, buf, 0, len, pos);
+        fs.readSync(fd, buf, 0, len, pos); // session-io: fd from safeOpenRead
         tail = Buffer.concat([buf, tail]);
         if (pos > 0 && !tail.subarray(0, len + 64).includes('"turn_context"')) continue;
         seen = parseRolloutTail(tail.toString('utf8'));
@@ -921,6 +950,7 @@ function readRollout(id: string, st: CodexSessionState): { model: string | null;
 function findRollout(dir: string, thread: string): string | null {
   let entries: fs.Dirent[];
   try {
+    if (!fs.lstatSync(dir).isDirectory()) return null; // a link in place of a dir is never followed
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
     return null;
@@ -938,6 +968,8 @@ function findRollout(dir: string, thread: string): string | null {
 /** The bookkeeping claude does on its `result` event — kept identical on purpose. */
 function onTurnEnd(id: string): void {
   import('./listeners.js').then((m) => m.onSessionIdle(id)).catch(() => {});
+  // a restricted session's commits come back to its origin repo as refs/remotes/restricted/<id>/<branch>
+  import('./lib/restricted-repo.js').then((m) => m.afterTurn(id)).catch(() => {});
   import('./host-control.js').then((m) => m.restarts.onSessionIdle()).catch(() => {});
   import('./claude.js')
     .then((m: any) => {
@@ -954,6 +986,7 @@ function onTurnEnd(id: string): void {
 
 const codexDriver: EngineDriver = {
   id: 'codex',
+  sandbox: true,
   prepare: codexPrepare,
   buildSpawn: codexBuildSpawn,
   handleEvent: codexHandleEvent,
@@ -1048,7 +1081,7 @@ function catalogHome(): string {
 /** The engine's own models_cache.json rows under `home` ([] when absent). */
 function cachedCatalog(home: string): CodexModelRow[] {
   try {
-    return parseCodexModelsCache(JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8')));
+    return parseCodexModelsCache(JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'))); // host-only: the account's codex home
   } catch {
     return [];
   }

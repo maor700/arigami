@@ -37,6 +37,15 @@ import * as caps from './capabilities.js';
 import * as vp from './voice-providers.js';
 import * as agents from './agents.js';
 import * as policy from './agent-policy.js';
+import * as profiles from './session-profile.js';
+import * as sandbox from './lib/sandbox.js';
+import * as restrictedRepo from './lib/restricted-repo.js';
+import { locateRepo, readBranchTip } from './lib/git-locate.js';
+import { isWritten, plainGit } from './lib/written-tree.js';
+import { pickEngine, isEngineId } from './lib/engine-driver.js';
+import { changeSession, sweepCopies } from './profile-api.js';
+import { recordBlocked } from './connection-policy.js';
+import * as limits from './profile-limits.js';
 import * as ledger from './agent-ledger.js';
 import * as mcpCat from './mcp-catalog.js';
 import * as mcpConn from './mcp-connections.js';
@@ -586,6 +595,14 @@ function readBody(
   req: IncomingMessage,
   maxBytes: number = 5e6
 ): Promise<Record<string, unknown>> {
+  // Read once per request: the restricted-session desktop gate peeks at a body its route reads again afterwards.
+  const memo = (req as any).__arigamiBody as Promise<Record<string, unknown>> | undefined;
+  if (memo) return memo;
+  const read = readBodyOnce(req, maxBytes);
+  (req as any).__arigamiBody = read;
+  return read;
+}
+function readBodyOnce(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (c: Buffer) => {
@@ -1890,7 +1907,7 @@ async function delegateToAgent(fromId: string, agentSlug: string, text: string, 
     // A PM child inherits the controller's engine when the agent has none.
     const engine = agents.engineForSpawn(null, a, isController ? from : null);
     const o = applyAgentToSession(a.slug, { title, model: undefined as string | undefined, engine: engine as string | undefined, metadata: { ...metadata, delegatedFrom: fromId } });
-    const s = state.createSession({ title: o.title, cwd, permissionMode, metadata: o.metadata, model: o.model, engine: o.engine, color: o.color });
+    const s = state.createSession({ title: o.title, cwd, permissionMode, metadata: o.metadata, hostMetadata: metadata, model: o.model, engine: o.engine, color: o.color });
     spawnSafe(s.id);
     try {
       claude.sendMessage(s.id, isController ? `[Task from your project controller (${from.title || fromId})]\n\n${text}` : text);
@@ -2648,7 +2665,7 @@ async function runAutoConsent(spec: mcpCat.McpServerSpec, owner: caps.Owner, nam
 // A session's engine loads its MCP servers when it starts. When a connection
 // arrives later, the session that could use it restarts in place (resumed, the
 // conversation intact) the moment it is idle — never in the middle of a turn.
-const mcpRefreshPending = new Map<string, { name: string; resume: boolean }>(); // sessionId → what arrived, and whether it was waiting for it
+const mcpRefreshPending = new Map<string, { name: string; resume: boolean; permissions?: true }>(); // sessionId → what arrived, and whether it was waiting for it
 export function refreshSessionsFor(name: string, owner: string): void {
   for (const s of state.listSessions({} as any) as any[]) {
     if (s.archived || !claude.isRunning(s.id)) continue;
@@ -2663,12 +2680,27 @@ export function refreshSessionsFor(name: string, owner: string): void {
   tickMcpRefresh();
 }
 
+const APPLIED = '⤷ its permissions were widened — restarted this session so it can use what was added.';
+/** The owner's "restart to apply": the moment the session is idle, or `now` — a turn it cuts is told to carry on. */
+export function restartForPermissions(id: string, now: boolean): void {
+  const s = state.getSession(id) as any;
+  if (!s || s.archived || !claude.awaitsRestart(id)) return;
+  if (!now) {
+    if (!mcpRefreshPending.has(id)) mcpRefreshPending.set(id, { name: '', resume: false, permissions: true });
+    return tickMcpRefresh();
+  }
+  const cut = s.claude?.state !== 'idle';
+  claude.restart(id, { silent: true });
+  claude.appendChat(id, { kind: 'system', text: APPLIED });
+  if (cut) setTimeout(() => { try { claude.sendMessage(id, '[host] Your permissions were widened and this session was restarted in the middle of a turn. Continue the task you were on.'); } catch {} }, 1500);
+}
+
 /** Close the open setup cards for a service the host now holds, telling each agent what happens next. */
 function settleMcpCards(slug: string, owner: caps.Owner, human: boolean): void {
   resolveSetupsFor(`mcp:${slug}`, 'connected via Arigami for every session. Its tools load when this session reconnects, which the host does as soon as this turn ends — finish the turn with a one-line status; you will be resumed.', human, owner);
 }
 function tickMcpRefresh(): void {
-  for (const [id, { name, resume }] of mcpRefreshPending) {
+  for (const [id, { name, resume, permissions }] of mcpRefreshPending) {
     const s = state.getSession(id) as any;
     if (!s || s.archived || !claude.isRunning(id)) {
       mcpRefreshPending.delete(id);
@@ -2678,6 +2710,7 @@ function tickMcpRefresh(): void {
     mcpRefreshPending.delete(id);
     try {
       claude.restart(id, { silent: true });
+      if (permissions) { claude.appendChat(id, { kind: 'system', text: APPLIED }); continue; }
       claude.appendChat(id, { kind: 'system', text: `⤷ ${name} is connected now — reconnected this session so it can use it.` });
       if (resume) setTimeout(() => { try { claude.sendMessage(id, `[host] ${name} is connected and loaded in this session now. Continue the task you were on.`); } catch {} }, 1500);
     } catch {
@@ -2982,6 +3015,7 @@ function spawnSafe(id: string): void {
   try {
     claude.ensureRunning(id);
   } catch (e) {
+    if ((e as { pending?: boolean })?.pending) return; // its own repo or folder is being made: its first message starts it
     const error = e instanceof Error ? e : new Error(String(e));
     claude.appendChat(id, {
       kind: 'error',
@@ -3056,6 +3090,8 @@ export function startTicketSession(opts: {
   injectPrompt?: string;
   folderId?: string | null;
   folderName?: string | null;
+  profile?: string;
+  adjust?: profiles.ProfileSpec;
 }): { id: string } {
   const id = opts.ticket;
   let prompt = buildFirstPrompt({ skill: opts.skill, prompt: opts.prompt, ticket: id })!;
@@ -3073,7 +3109,9 @@ export function startTicketSession(opts: {
     engine: opts.engine,
     folderId: opts.folderId,
     folderName: opts.folderName,
+    ...(opts.profile ? { profile: opts.profile } : {}),
   });
+  if (opts.adjust) changeSession(s.id, opts.adjust);
   spawnSafe(s.id);
   try {
     claude.sendMessage(s.id, prompt);
@@ -3131,6 +3169,8 @@ export function startEmptySession(opts: {
   metadata?: Record<string, unknown>;
   folderId?: string | null;
   folderName?: string | null;
+  profile?: string;
+  adjust?: profiles.ProfileSpec;
 }): { id: string } {
   const prompt = buildFirstPrompt({ skill: opts.skill, prompt: opts.prompt });
   const o = applyAgentToSession(opts.agent, opts);
@@ -3145,7 +3185,9 @@ export function startEmptySession(opts: {
     color: o.color,
     folderId: opts.folderId,
     folderName: opts.folderName,
+    ...(opts.profile ? { profile: opts.profile } : {}),
   });
+  if (opts.adjust) changeSession(s.id, opts.adjust);
   spawnSafe(s.id);
   if (prompt && prompt.trim()) {
     try {
@@ -3160,13 +3202,14 @@ export function startEmptySession(opts: {
 // plays as soon as the current turn ends. Used by the task_session channel
 // (controller → child) and by cron's 'existing:<sessionId>' sessionMode.
 /** What the mods runtime (server/mods.ts) needs of a session: its id, its cwd, its agent env, a way to post a card. */
-function modsCtx(s: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null }) {
+export function modsCtx(s: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null }) {
   const cwd = String((s.metadata?.worktree as string) || s.cwd || '');
   return {
     id: s.id,
     cwd,
     env: { ARIGAMI_SESSION_ID: s.id, ARIGAMI_URL: cfg.hostBase || '', ARIGAMI_TOKEN: auth.tokenForSession(s.id) } as Record<string, string>,
     card: (mod: string, text: string) => claude.appendChat(s.id, { kind: 'ext-card', ext: mod, title: text }),
+    refuse: (at: string) => ((s as any).profile ? 'this is a restricted session' : sandbox.refusedFolder(s as any, at) ? 'a restricted session wrote this folder' : null),
   };
 }
 
@@ -3283,11 +3326,42 @@ async function runCleanup(s: any): Promise<reap.ReapReport> {
  * DELETE route, folder purge). Host-side and fixed — no agent input decides
  * what is removed.
  */
+/** What an archived session lets go of (its process, listeners, desktop, whatever it started). */
+async function onArchived(s: any, worktree: boolean): Promise<reap.ReapReport | null> {
+  const id = s.id as string;
+  claude.kill(id);
+  expirePendingSetupRequests(id, 'session archived');
+  state.stopListenersForSession(id); // listeners die with their session
+  // Desktop dies with the session's activity (T8) — the Chrome profile copy is kept (only removed on DELETE) so
+  // unarchiving picks up where it left off.
+  chrome.closeChrome(id, 'session archived');
+  pickDriver().release(id);
+  import('./lib/desktop-control.js').then((m) => m.desktopRelease(id)).catch(() => {});
+  sharedDesktop.get().forget(id);
+  triggerMemoryEpisode(id, 'archive');
+  // The session's processes stop with it — including dev servers the agent detached, which killing the agent alone
+  // never reached. Files stay unless the operator asked for the worktree to go.
+  return reap.reapSession(s, { processes: true, worktree });
+}
+
+// A trial run (Settings › Permissions) ends by itself, whatever became of the page that started it — and of this host.
+const TRIAL_MS = Number(process.env.ARIGAMI_TRIAL_MS) || 5 * 60_000;
+setTimeout(sweepCopies, 5000).unref?.(); // once the sessions are loaded
+setInterval(() => {
+  for (const s of state.listSessions({ archived: false }) as any[]) {
+    if (!(Number(s.metadata?.trialUntil) < Date.now())) continue;
+    claude.appendChat(s.id, { kind: 'system', text: '[host] the trial run ended' });
+    state.patchSession(s.id, { archived: true, metadata: { trialUntil: null } });
+    void onArchived(s, false).catch((e) => console.error('[trial] end failed:', (e as Error).message));
+  }
+}, 5000).unref?.();
+
 export async function destroySession(id: string): Promise<reap.ReapReport | null> {
   const s = state.getSession(id);
   if (!s) return null;
   claude.kill(id);
   expirePendingSetupRequests(id, 'session deleted');
+  profiles.revokeShared(id);
   chrome.closeChrome(id, 'session deleted');
   // Fold this session's logins back into chrome-base on every close
   // (T8 §4) — independent of whether the profile copy itself survives.
@@ -3311,6 +3385,7 @@ export async function destroySession(id: string): Promise<reap.ReapReport | null
     import('./gemini-acp.js').then((m) => m.removeGeminiSession(id, conversations)).catch(() => {});
   }
   state.deleteSession(id);
+  if (s.profile) sweepCopies();
   claude.forgetChat(id);
   return report;
 }
@@ -3574,8 +3649,11 @@ function sanitizeSubtask(subtask: string | null): string {
 // not claimed by any live session's metadata.port. Released implicitly when the
 // session is deleted. Returns null if the pool is exhausted (worker still spawns,
 // just without a host-allocated port).
-function allocatePort(): number | null {
-  const [lo, hi] = cfg.dispatcher.portRange;
+function allocatePort(sandboxed = false): number | null {
+  // A session whose engine runs in the pod's sandbox sidecar serves from its own range — the only local ports the
+  // sandbox may reach (lib/sandbox.ts serverPorts); every other session from the dispatcher pool, as before.
+  const sb = sandboxed && sandbox.sidecarMode() ? cfg.sandbox?.serverPorts : undefined;
+  const [lo, hi] = sb || cfg.dispatcher.portRange;
   const used = new Set(
     state
       .listSessions()
@@ -3596,7 +3674,7 @@ function allocatePort(): number | null {
 // refuses (the spawn fails loudly).
 async function hostWorktree(
   master: any,
-  o: { subtask: string; branch?: string | null; dir?: string | null; base?: string | null; prefix?: string | null; parentDir?: string | null }
+  o: { subtask: string; branch?: string | null; dir?: string | null; base?: string | null; prefix?: string | null; parentDir?: string | null; restricted?: boolean }
 ): Promise<{ dir: string; branch: string; base: string; metadata: Record<string, unknown> }> {
   // F8 (F7 follow-up): the repo is the one the CALLER named (`cwd` /
   // metadata.repo), falling back to the master's own checkout — a master whose
@@ -3604,6 +3682,14 @@ async function hostWorktree(
   const parentDir =
     o.parentDir || (untildify((master.metadata?.worktree as string) || master.cwd) as string) || HOME;
   const info = await worktreeInfo({ cwd: parentDir } as any);
+  if (o.restricted) {
+    // A RESTRICTED child never gets a linked worktree (whose common dir would be its parent's .git): the host makes it
+    // a repo of its own before its first turn (lib/restricted-repo.ts), forked from `base` onto `branch`.
+    const base = o.base || info.branch || 'main';
+    const safe = o.subtask.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 40) || 'work';
+    const branch = o.branch || `${o.prefix || 'child'}/${safe}-${Math.random().toString(36).slice(2, 6)}`;
+    return { dir: parentDir, branch, base, metadata: { branch, base, forkPending: { branch, base } } };
+  }
   const r = await provisionChildWorktree({
     parentDir,
     subtask: o.subtask,
@@ -3611,7 +3697,9 @@ async function hostWorktree(
     dir: o.dir || null,
     prefix: o.prefix || 'child',
     base: o.base || info.branch || null,
-    reposDir: cfg.reposDir,
+    // A restricted master in the pod's sandbox sidecar: its child's worktree stays inside the work root its repo is
+    // in (the only folders the sandbox shares) — next to the repo, not in the host's reposDir.
+    reposDir: (master.profile && sandbox.sidecarMode() && sandbox.workRootOf(parentDir)) || cfg.reposDir,
   });
   if (!r.ok) throw new Error(`worktree add failed: ${r.error}`);
   return {
@@ -3653,7 +3741,7 @@ async function wireWorker(
     ...(subtask ? { subtask } : {}),
   };
   if (body.needsServer) {
-    const port = allocatePort();
+    const port = allocatePort(!!(master.profile || body.profile));
     if (port) metadata.port = port; // surfaced to the worker as $PORT (claude.js)
   }
   const parentDir =
@@ -3662,11 +3750,16 @@ async function wireWorker(
 
   if (kind === 'mutating') {
     const safe = sanitizeSubtask(subtask);
+    // A restricted master in the pod's sandbox sidecar: the child's worktree must live inside the work root the repo
+    // is in — the only folders the sandbox shares, so the host's `git worktree add` (which now runs IN the sandbox,
+    // lib/sandbox.ts) can create it, and the restricted child can actually run there. Full masters: cfg.reposDir, as before.
+    const worktreeBase = (master.profile && sandbox.sidecarMode() && sandbox.workRootOf(parentDir)) || cfg.reposDir;
     const r = await hostWorktree(master, {
       subtask: safe,
       branch: `dispatch/${safe}`,
-      dir: path.join(cfg.reposDir, '.dispatch-worktrees', `${safe}-${nano()}`),
+      dir: path.join(worktreeBase, '.dispatch-worktrees', `${safe}-${nano()}`),
       base: body.base ? String(body.base) : null,
+      restricted: !!(master.profile || profiles.asProfile(body.profile)) && sandbox.enabled(), // 'full' is a pick too
     });
     Object.assign(metadata, r.metadata);
     return {
@@ -3718,7 +3811,7 @@ async function wireFullChild(masterId: string, body: any): Promise<WireResult> {
     ...(subtask ? { subtask } : {}),
   };
   if (body.needsServer) {
-    const port = allocatePort();
+    const port = allocatePort(!!(master.profile || body.profile));
     if (port) metadata.port = port;
   }
   const parentDir =
@@ -3742,6 +3835,7 @@ async function wireFullChild(masterId: string, body: any): Promise<WireResult> {
       dir: typeof wantWt === 'string' ? wantWt : null,
       base: body.base ? String(body.base) : null,
       prefix: body.branchPrefix ? String(body.branchPrefix).replace(/[^a-zA-Z0-9._-]/g, '-') : 'child',
+      restricted: !!(master.profile || profiles.asProfile(body.profile)) && sandbox.enabled(), // 'full' is a pick too
     });
     Object.assign(metadata, r.metadata);
     return {
@@ -3774,8 +3868,22 @@ function reviewedCommit(s: any): { sha: string; repo: string; branch: string } |
   const cwd = untildify(s.metadata?.worktree || s.cwd) as string;
   const branch = s.metadata?.branch;
   if (!cwd || !branch) return null;
-  const sha = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--verify', `refs/heads/${branch}^{commit}`]);
-  const common = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--git-common-dir']);
+  // a restricted session's own repo: never read on the host — the tip it last brought back, in its origin's repo
+  const fork = s.metadata?.fork;
+  if (fork?.originGitDir) {
+    const sha = fork.brought?.[branch];
+    if (!sha) return null;
+    try { return { sha: String(sha), repo: fs.realpathSync(fork.originGitDir), branch }; } catch { return null; }
+  }
+  // a tree a restricted session wrote: its refs are read as data (even rev-parse can start what its config names)
+  if (isWritten(cwd)) {
+    const r = locateRepo(cwd);
+    const tip = r && readBranchTip(r.commonDir, String(branch));
+    return r && tip ? { sha: tip, repo: r.commonDir, branch } : null;
+  }
+  // blocking (markApproved answers at once), so never in a tree a session can make slow: those ended above
+  const sha = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--verify', `refs/heads/${branch}^{commit}`], { timeout: 10_000 });
+  const common = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--git-common-dir'], { timeout: 10_000 });
   if (sha.exitCode || common.exitCode) return null;
   try {
     return { sha: Buffer.from(sha.stdout).toString().trim(), repo: fs.realpathSync(path.resolve(cwd, Buffer.from(common.stdout).toString().trim())), branch };
@@ -3879,7 +3987,9 @@ export function markChangesRequested(id: string, by: string): boolean {
 
 // Where the base lives: the master's checkout (its worktree or cwd), else the
 // main worktree of the child's repo.
-async function baseRepoRootFor(s: any): Promise<string | null> {
+async function baseRepoRootFor(s: any, told: (why: string) => void = () => {}): Promise<string | null> {
+  // a restricted session's own repo: its base is the repo it was made from
+  if (s.metadata?.fork?.origin) return String(s.metadata.fork.origin);
   const master = s.metadata?.master ? state.getSession(String(s.metadata.master)) : null;
   const candidates = [
     master ? (untildify((master.metadata?.worktree as string) || master.cwd) as string) : null,
@@ -3890,19 +4000,20 @@ async function baseRepoRootFor(s: any): Promise<string | null> {
   }
   const wt = untildify((s.metadata?.worktree as string) || s.cwd) as string;
   if (!wt) return null;
-  const { repoCommonRoot } = await import('./git.js');
-  const p = Bun.spawnSync(['git', '-C', wt, 'rev-parse', '--git-common-dir']);
-  if (p.exitCode !== 0) return null;
-  const common = Buffer.from(p.stdout).toString().trim();
+  const { repoCommonRootTold } = await import('./git.js');
+  const rootOf = (dir: string) => repoCommonRootTold(dir).catch((e) => { told((e as Error).message); return null; });
+  if (isWritten(wt)) { const r = locateRepo(wt); return r ? rootOf(path.dirname(r.commonDir)) : null; }
+  const p = await plainGit(wt, ['rev-parse', '--git-common-dir'], 15_000);
+  if (!p.ok) return null;
+  const common = p.out;
   const abs = path.isAbsolute(common) ? common : path.join(wt, common);
-  const root = await repoCommonRoot(path.dirname(abs));
-  return root;
+  return rootOf(path.dirname(abs));
 }
 
 async function defaultBaseFor(root: string): Promise<string> {
   for (const b of ['main', 'master']) {
-    const p = Bun.spawnSync(['git', '-C', root, 'rev-parse', '--verify', '--quiet', `refs/heads/${b}`]);
-    if (p.exitCode === 0) return b;
+    if (isWritten(root)) { const r = locateRepo(root); if (r && readBranchTip(r.commonDir, b)) return b; continue; }
+    if ((await plainGit(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`], 15_000)).ok) return b;
   }
   return 'main';
 }
@@ -3955,6 +4066,7 @@ export async function mergeStatus(s: any, me?: any) {
   const current = approval.approvalCurrent(md, { sha: ctxSha, mode: 'local', actionAt: (s.action as any)?.kind === 'review' ? String((s.action as any).at || '') : null });
   out.kind = 'local';
   out.mode = 'local';
+  if ((s.action as any)?.kind === PR_LINK_KIND) out.prWaiting = (s.action as any).prLink?.ref || null;
   out.offer = md.branch
     ? approval.mergeOffer({ approved: out.approved, merged: !!out.merged, viewerMayMerge: me === undefined || mayMerge(me, s), kind: 'local', localReason: out.reason })
     : { show: false, reason: null };
@@ -3965,10 +4077,13 @@ export async function mergeStatus(s: any, me?: any) {
 
 async function localMergeStatus(s: any) {
   const md: any = s.metadata || {};
-  const root = await baseRepoRootFor(s);
+  let why = ''; // git could not be run there: the reason, not "no repository" or "no branch"
+  const root = await baseRepoRootFor(s, (w) => { why = w; });
   const base = md.base ? String(md.base) : root ? await defaultBaseFor(root) : 'main';
   const commit = reviewedCommit(s);
-  const destination = root ? reviewedCommit({ cwd: root, metadata: { branch: md.branch } }) : null;
+  const destination = md.fork?.originGitDir && root
+    ? (() => { try { return { repo: fs.realpathSync(String(md.fork.originGitDir)) }; } catch { return null; } })()
+    : root ? reviewedCommit({ cwd: root, metadata: { branch: md.branch } }) : null;
   const approved = md.review?.state === 'approved' && !!commit && md.review.sha === commit.sha && md.review.repo === commit.repo && md.review.branch === commit.branch && destination?.repo === commit.repo;
   const merged = md.merged || null;
   const out: any = {
@@ -3985,12 +4100,14 @@ async function localMergeStatus(s: any) {
   };
   if (!md.branch) { out.reason = 'no-branch'; return out; }
   if (merged) { out.reason = 'merged'; return out; }
-  if (!root) { out.reason = 'no-repo'; return out; }
-  const st = await baseStatus(root, base, String(md.branch));
+  if (!root) { out.reason = why || 'no-repo'; return out; }
+  // a restricted session's branch lives in its own repo; in the base it is the verified ref it brought back
+  const st = await baseStatus(root, base, String(md.branch), md.fork ? restrictedRepo.restrictedRef(s.id, String(md.branch)) : undefined);
   out.baseHead = st.head;
   out.ahead = st.ahead;
   out.dirtyFiles = st.dirtyFiles;
-  if (!st.branchExists) out.reason = 'branch-missing';
+  if (st.unavailable) out.reason = st.unavailable;
+  else if (!st.branchExists) out.reason = 'branch-missing';
   else if (!st.checkedOut) out.reason = 'base-not-checked-out';
   else if (st.dirty) out.reason = 'dirty';
   else if (st.ahead === 0) out.reason = 'nothing-to-merge';
@@ -4008,8 +4125,9 @@ export async function mergeSession(
   me?: any
 ): Promise<any> {
   if (approval.prRefOf(s.metadata)) return mergePrSession(s, o, by, me);
-  const root = await baseRepoRootFor(s);
-  if (!root) return { error: 'could not resolve the base repository', status: 400 };
+  let why = '';
+  const root = await baseRepoRootFor(s, (w) => { why = w; });
+  if (!root) return { error: why || 'could not resolve the base repository', status: why ? 409 : 400 };
   const key = fs.realpathSync(root);
   const previous = mergeLocks.get(key) || Promise.resolve();
   let release!: () => void;
@@ -4028,12 +4146,18 @@ async function mergeSessionLocked(
   o: { strategy?: string; deleteBranch?: boolean; runCleanup?: boolean; force?: boolean },
   by: string
 ): Promise<any> {
+  // a restricted session works in its own repo: bring its branch back (its objects verified first) before reading the status
+  if (s.metadata?.fork) {
+    const b = await restrictedRepo.bringBack(s);
+    if (!b.ok) return { error: `could not bring the session's commits back: ${b.reason}`, status: 409, reason: 'bring-back' };
+    s = state.getSession(s.id) || s;
+  }
   const md: any = s.metadata || {};
   const st = await mergeStatus(s);
   const HINT = 'merge does not run project gates — run tsc / tests / build on the base, then push';
   if (!st.branch) return { error: 'session has no branch to merge', status: 400 };
   if (st.merged) return { error: `already merged (${String(st.merged.sha).slice(0, 7)})`, status: 409 };
-  if (!st.repoRoot) return { error: 'could not resolve the base repository', status: 400 };
+  if (!st.repoRoot) return { error: st.reason && st.reason !== 'no-repo' ? st.reason : 'could not resolve the base repository', status: 400 };
   // Withdrawn by a "request changes" verdict: not even force overrides it.
   if (st.reason === 'changes-requested')
     return { error: 'changes were requested — approve again after the review', status: 409, reason: 'changes-requested' };
@@ -4064,7 +4188,7 @@ async function mergeSessionLocked(
     console.error('[ext] merge gates skipped:', (e as Error).message);
   }
   const message = mergeMessage({ branch: st.branch, base: st.base, title: s.title, subtask: md.subtask, sessionId: s.id, strategy });
-  const r = await mergeBranch({ repoRoot: st.repoRoot, branch: st.branch, approvedSha, base: st.base, strategy, message });
+  const r = await mergeBranch({ repoRoot: st.repoRoot, branch: st.branch, approvedSha, base: st.base, strategy, message, ...(md.fork ? { ref: restrictedRepo.restrictedRef(s.id, st.branch) } : {}) });
   const masterId = md.master ? String(md.master) : null;
   if (!r.ok) {
     if ('conflict' in r && r.conflict) {
@@ -4148,7 +4272,7 @@ function readOrchestration(s: any): { plan: unknown; planError?: string } {
   const childIds = new Set(all.filter((c) => c.metadata?.master === s.id).map((c) => c.id as string));
   const isController = (c: any) => c.metadata?.role === 'controller' || c.metadata?.kind === 'controller' || all.some((k) => k.metadata?.master === c.id);
   const sharedCwd = all.some((c) => c.id !== s.id && !c.archived && isController(c) && untildify((c.metadata?.worktree as string) || c.cwd) === dir);
-  const { plan, planError } = orchestration.resolvePlan(dir, { id: s.id, folderId: s.folderId ?? null }, { childIds, sharedCwd });
+  const { plan, planError } = orchestration.resolvePlan(dir, { id: s.id, folderId: s.folderId ?? null, profile: s.profile }, { childIds, sharedCwd });
   return { plan, ...(planError ? { planError } : {}) };
 }
 
@@ -4215,12 +4339,14 @@ function triggerMemoryEpisode(id: string, trigger: string): void {
     try {
       const memory = await import('./memory.js');
       const transcript = buildTranscriptExcerpt(id);
-      await memory.runEpisodeHook(id, trigger, transcript);
+      await memory.runEpisodeHook(id, trigger, transcript, claude.restrictedText(id), profiles.memoryPlace(state.getSession(id) as any)?.id);
     } catch (e) {
       console.error(`[memory] episode hook (${trigger}) failed:`, (e as Error).message);
     }
   })();
 }
+
+const FOLDER_ANYWAY_WARNING = 'the restricted session now works in that folder itself: it can read and write everything under it, and all of it counts as written by a restricted session (host git there runs in a sandbox; a Full session there is refused until you open it anyway)';
 
 let VERSION = '0.0.0';
 try {
@@ -4229,6 +4355,104 @@ try {
 
 // Session tokens (ARIGAMI_TOKEN) are only honoured while their session exists.
 auth.setSessionExists((id) => !!state.getSession(id));
+
+// ---- Restricted run mode (session-profile.ts) ----------------------------------------------------------------------
+// Every create path ends in state.createSession, which asks this resolver; a session no source applies to stays Full
+// (no `profile` field at all). The gate asks scopeRefusal for every request a session token makes; Full → null.
+state.setProfileResolver((i) => {
+  const parent = i.parentId ? state.getSession(i.parentId) : null;
+  const prof = profiles.resolveForNewSession({ parent, folderId: i.folderId, agent: i.agent, triggerId: i.triggerId, explicit: i.explicit as any });
+  if (prof && auth.mode() === 'off')
+    console.warn('[profiles] a restricted session was created with auth OFF — its host-route limits only hold for calls that carry its token; turn auth on (docs/SECURITY.md)');
+  return prof;
+});
+auth.setSessionScope((sid, method, pathname, upgrade) =>
+  profiles.scopeRefusal(sid, method, pathname, {
+    getSession: (id) => state.getSession(id) as any,
+    toolAllowed: (me, tool) => policy.toolAllowed(profiles.policyForSession(me as any), tool),
+    upgrade,
+  })
+);
+/** The restricted session a request speaks for, or null (a person, the host, a Full session). */
+function restrictedCaller(req: IncomingMessage): NonNullable<ReturnType<typeof state.getSession>> | null {
+  const sid = auth.callerSession(req, (req as any).auth ?? null);
+  const s = sid ? state.getSession(sid) : null;
+  return s?.profile ? s : null;
+}
+/** Why a create call's `adjust` (this session's own permissions) cannot be taken, or null. */
+function adjustRefusal(req: IncomingMessage, adjust: unknown, profile: unknown): { status: number; error: string } | null {
+  const me = (req as any).auth as import('./auth.js').Principal | null;
+  if (!auth.isAdmin(me) || me?.kind === 'host' || auth.callerSession(req, me)) return { status: 403, error: 'permissions are set by an admin' };
+  if (typeof profile !== 'string' || profile === 'full' || !profiles.knownProfile(profile)) return { status: 400, error: 'pick a profile to adjust' };
+  try {
+    if (!adjust || typeof adjust !== 'object' || Array.isArray(adjust)) throw new Error('not a profile');
+    profiles.cleanSpec(adjust as profiles.ProfileSpec, 'session');
+    return null;
+  } catch (e) {
+    return { status: 400, error: (e as Error).message };
+  }
+}
+const SHARED_GRANT_KIND = 'restricted-shared-desktop';
+/** The session's own pull request, proposed for the owner to confirm. */
+const PR_LINK_KIND = 'pr-link';
+/** The cards one session may raise for pull requests until one is linked. */
+const PR_LINK_ASKS = 10;
+// Cards only the host raises, with facts it checked: what a person presses on them does something. A session that names one of
+// these kinds would put its own words on such a card. The first two act on the kind alone, so nobody may; the others
+// need the host's payload to act, and stay free words for a Full session.
+const HOST_KINDS = [SHARED_GRANT_KIND, PR_LINK_KIND];
+const HOST_KINDS_RESTRICTED = [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, CALL_QUESTION_KIND];
+// Routes that put a session on a screen: its own display, or (sign-in ladder, lease, shared:true) the owner's.
+const DESKTOP_SUB = /^(screenshot|screen\/allocate|screens|desktop\/.+|shared-desktop\/.+|sign-in|vault\/.+|logins|login-request|login-save|credentials\/request|sso-request|sso\/.+|browser\/.+)$/;
+const SHARED_SUB = /^(shared-desktop\/|sign-in$|vault\/|logins$|login-|credentials\/|sso)/;
+/**
+ * Restricted run mode — the desktop rule, for a restricted session on its own routes. 'own': its own display only;
+ * the host never falls back to the shared one. 'shared': the owner's desktop too, but only while a person's "Allow"
+ * on a card is live (30 min). Answers and returns true when the request must stop here.
+ */
+async function restrictedDesktopGate(req: IncomingMessage, res: ServerResponse, s: any, sub: string): Promise<boolean> {
+  const prof = s.profile as profiles.SessionProfile;
+  if (prof.desktop === 'none') return json(res, { error: `restricted session (profile "${prof.name}"): no desktop` }, 403), true;
+  const body = (req.method === 'POST' ? await readBody(req).catch(() => ({})) : {}) as any;
+  const shared = SHARED_SUB.test(sub) || body?.shared === true;
+  if (shared) {
+    if (sub === 'shared-desktop/release') return false;
+    if (prof.desktop !== 'shared') return json(res, { error: `restricted session (profile "${prof.name}"): its own desktop only — never the owner's` }, 403), true;
+    if (profiles.hasSharedGrant(s.id)) return false;
+    if ((s.action as any)?.kind !== SHARED_GRANT_KIND) {
+      const action = {
+        id: 'act_' + nano(),
+        at: new Date().toISOString(),
+        kind: SHARED_GRANT_KIND,
+        prompt: `Restricted session "${s.title}" asks to use your shared desktop (your own Chrome)${body?.site ? ` for ${String(body.site).slice(0, 120)}` : ''}${body?.reason ? `: ${String(body.reason).slice(0, 200)}` : ''}. Allow it for 30 minutes?`,
+        buttons: [{ label: 'Allow 30 min', value: 'allow', style: 'primary' }, { label: 'Deny', value: 'deny' }],
+      };
+      state.patchSession(s.id, { action });
+      claude.appendChat(s.id, { kind: 'action-request', actionId: action.id, prompt: action.prompt, actionKind: SHARED_GRANT_KIND });
+      pushIntervention(s.id, 'action', action.prompt, 'waiting for your answer');
+    }
+    return json(res, { ok: false, pending: true, approval: 'requested', note: 'The owner has to allow this on a card first. Stop here; a [host] line tells you the answer, then call the tool again.' }, 202), true;
+  }
+  if (profiles.hasSharedGrant(s.id)) return false;
+  if (!(s.metadata?.screen as any)?.vncPort) {
+    try {
+      await pickDriver().ensure(s.id);
+    } catch {
+      /* answered below */
+    }
+  }
+  if (!((state.getSession(s.id)?.metadata as any)?.screen as any)?.vncPort)
+    return json(res, { error: 'restricted session: this host gives it no display of its own, and it never falls back to the shared desktop' }, 409), true;
+  return false;
+}
+
+/** A blocking /__mcp/* call from a restricted session must be about itself. Answers 403 and returns false if not. */
+function bindsCaller(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): boolean {
+  const me = restrictedCaller(req);
+  if (!me || String(body?.session_id || '') === me.id) return true;
+  json(res, { error: 'restricted session: this call must name its own session' }, 403);
+  return false;
+}
 
 const publicUser = (u: any) => (u ? { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt, oidc: !!u.oidcSub } : null);
 
@@ -4409,7 +4633,9 @@ export async function handle(
       return;
     }
     if (p === '/__mcp/permission' && m === 'POST') {
-      return await handlePermissionRequest(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handlePermissionRequest(res, body);
     }
     // CHAT1: re-attach to a blocking call whose previous HTTP leg ended with
     // {pending:true} (or died) — see respondBlocking / mcp/blocking-call.js.
@@ -4423,18 +4649,87 @@ export async function handle(
     if (p === '/__mcp/screen-request' && m === 'POST') {
       // S1: no desktop → the tool asks instead of failing.
       if (!cfg.screen?.enabled) return json(res, caps.needsSetup('desktop', 'drive a browser / hand you the screen'));
-      return await handleScreenRequest(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handleScreenRequest(res, body);
     }
     if (p === '/__mcp/setup-request' && m === 'POST') {
-      return await handleSetupRequest(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handleSetupRequest(res, body);
     }
     if (p === '/__mcp/setup-report' && m === 'POST') {
-      return await handleSetupReport(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handleSetupReport(res, body);
     }
     if (p === '/__mcp/agent-card' && m === 'POST') {
       return handleAgentCard(res, await readBody(req));
     }
     // ---- A1 agents (the Team section) REST (server/agents.ts) ----
+    // Restricted run mode: the named profiles and where they are attached (folder / agent / trigger).
+    // A person's surface — reading needs a signed-in principal, writing an admin; a restricted session never gets here
+    // (the gate), and a Full session may read but not change it.
+    if (p === '/__api/session-profiles' || p.startsWith('/__api/session-profiles/')) {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      // auth off: every caller is an admin, so a session's own token is checked too
+      const session = auth.callerSession(req, me);
+      const person = auth.isAdmin(me) && me?.kind !== 'host' && !session;
+      const a = await (await import('./profile-api.js')).handle(p.slice('/__api/session-profiles/'.length), m || 'GET', { person, session }, () => readBody(req) as any, u.searchParams);
+      return json(res, a.body, a.status);
+    }
+    // What restricted sessions ever wrote (lib/taint.ts) and the owner's ways back to such a folder. Reading: any
+    // signed-in non-restricted caller (a restricted session is stopped at the gate). Acting: an admin PERSON only —
+    // never a session token, Full or not (the same rule as the profile library).
+    if (p === '/__api/taint' || p.startsWith('/__api/taint/')) {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      const session = auth.callerSession(req, me);
+      const person = auth.isAdmin(me) && me?.kind !== 'host' && !session;
+      const taint = await import('./lib/taint.js');
+      if (p === '/__api/taint' && m === 'GET') {
+        const q = untildify(u.searchParams.get('path') || '') as string;
+        const snap = taint.snapshot();
+        const row = (e: import('./lib/taint.js').TaintEntry) => ({ path: e.path, by: e.by, title: state.getSession(e.by)?.title || '', reason: e.reason, at: e.at });
+        // why a Full session was refused on its folder (null: it was not), for the card that offers the ways back
+        const of = u.searchParams.get('session');
+        if (of) {
+          const s = state.getSession(of) as any;
+          if (!s) return notFound(res);
+          const dir = (!s.profile && sandbox.refusedFolder(s)) || (untildify(s.metadata?.worktree || s.cwd) as string);
+          return json(res, { refused: s.profile ? null : sandbox.fullOnTaintedRefusal(s), path: dir, lost: snap.lost, repo: !!locateRepo(dir), wrote: taint.entriesFor(dir).map(row) });
+        }
+        if (!q) return json(res, { lost: snap.lost, file: snap.file, entries: snap.entries.map(row) });
+        return json(res, { path: q, tainted: taint.isTreeTainted(q), writers: [...taint.writersOf(q)], lost: snap.lost });
+      }
+      if (p === '/__api/taint/folder-anyway' && m === 'GET') return json(res, { profiles: restrictedRepo.profilesAnyway() });
+      if (!person) return json(res, { error: 'only the owner (an admin person, not a session) can do this' }, 403);
+      if (p === '/__api/taint/folder-anyway' && m === 'POST') {
+        // per PROFILE (by id): its sessions use the folder they are given, whatever it holds
+        const body = (await readBody(req)) as any;
+        const name = String(body.profile || '');
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return badRequest(res, 'profile (a named profile id) required');
+        restrictedRepo.setProfileAnyway(name, body.on !== false, principalLabel(me));
+        return json(res, { ok: true, profiles: restrictedRepo.profilesAnyway(), warning: FOLDER_ANYWAY_WARNING });
+      }
+      if (p === '/__api/taint/import' && m === 'POST') {
+        const body = (await readBody(req)) as any;
+        const src = String(body.path || '');
+        if (!src) return badRequest(res, 'path required');
+        const r = await restrictedRepo.importClean(untildify(src) as string);
+        return 'error' in r ? json(res, r, 409) : json(res, { ...r, note: 'a clean git repo of its own; the FILES are the restricted session\'s work — review them before running anything' }, 201);
+      }
+      if (p === '/__api/taint/rebuild' && m === 'POST') {
+        // a lost registry, rebuilt from what the host knows: every session that ever had a profile (archived ones too)
+        taint.rebuild(state.listSessions({ archived: true }).filter((x: any) => x.profile).flatMap((x: any) => restrictedRepo.rebuiltEntries(x)));
+        return json(res, { ok: true, entries: taint.snapshot().entries.length });
+      }
+      return notFound(res);
+    }
+    // Restricted sessions' sandbox (lib/sandbox.ts): is it on and ready, where its relay listens, the names it owns
+    // (a docker gate's config needs the instance tag and prefix). Read-only; no secrets in it.
+    if (p === '/__api/sandbox' && m === 'GET') {
+      return json(res, { ...sandbox.sandboxStatus(), tag: sandbox.instanceTag(), proxyLog: sandbox.proxyLog(), networks: (({ internal, outside, egress }) => ({ internal, outside, egress }))(sandbox.infraSpec()) });
+    }
     if (p === '/__api/agents' || p.startsWith('/__api/agents/')) {
       return await handleAgents(req, res, u, p, m || 'GET');
     }
@@ -4461,7 +4756,7 @@ export async function handle(
         // tools must not hear "connected" — the hook would block the very next call
         // and request_setup cannot fix an allowlist. Say so, with the way out.
         if (me?.kind === 'session') {
-          const pol = policy.policyFor(sessionAgent(state.getSession(me.sessionId)));
+          const pol = profiles.policyForSession(state.getSession(me.sessionId) as any);
           if (policy.capabilityDenied(pol, id))
             return json(res, {
               ok: false,
@@ -5423,6 +5718,10 @@ export async function handle(
       const reg = await import('./listeners-registry.js');
       return json(res, { types: reg.listTypes() });
     }
+    if (p === '/__api/extensions/bundled' && m === 'GET') {
+      const ext = await import('./extensions.js');
+      return json(res, { bundled: ext.listBundled(), dir: ext.BUNDLED_EXT_DIR });
+    }
     if (p.startsWith('/__api/extensions')) {
       const me = (req as any).auth as import('./auth.js').Principal | null;
       if (!auth.isAdmin(me)) return json(res, { error: 'admin only' }, 403);
@@ -5489,6 +5788,12 @@ export async function handle(
       const ext = await import('./extensions.js');
       if (!ext.toolPermitted(extName, toolName))
         return json(res, { error: `extension "${extName}" does not declare permission tools:${toolName}` }, 403);
+      // `adminTools`: the extension's configuration surface — only a signed-in admin PERSON (its trusted tab), never a
+      // session token or the host token (the same rule as PUT /__api/session-profiles).
+      if (ext.isAdminTool(extName, toolName)) {
+        const who = (req as any).auth as import('./auth.js').Principal | null;
+        if (!auth.isAdmin(who) || who?.kind === 'session' || who?.kind === 'host') return json(res, { error: `${toolName} is an admin tool of "${extName}" — a signed-in admin only` }, 403);
+      }
       // This route runs a tool with the HOST's authority, so a session must not
       // be able to reach a sender through it and skip the owner's approval.
       if (((req as any).auth as any)?.kind === 'session') {
@@ -5622,16 +5927,46 @@ export async function handle(
     }
 
     // ---- Triggers + the Pending-tasks queue (see docs/TRIGGERS.md) ----
+    // Restricted run mode: a restricted session (whose profile allows triggers — the gate checked) sees and touches
+    // only the cron triggers it created itself; each one runs under a snapshot of its profile with it as the parent.
+    const rmeTrig = p === '/__api/triggers' || p.startsWith('/__api/triggers/') ? restrictedCaller(req) : null;
     if (p === '/__api/triggers' && m === 'GET') {
       const t = await import('./triggers.js');
       return json(
         res,
-        t.withNextRun(t.listTriggers())
+        t.withNextRun(rmeTrig ? t.listTriggers().filter((x: any) => x.createdBySessionId === rmeTrig.id) : t.listTriggers())
       );
     }
     if (p === '/__api/triggers' && m === 'POST') {
       const t = await import('./triggers.js');
       const body = (await readBody(req)) as any;
+      // A permissions profile for its runs: a policy choice, an admin person's alone; bound before the trigger can fire.
+      let attach: ((id: string) => void) | undefined;
+      if (!rmeTrig && body.profile && body.profile !== 'full') {
+        const me = (req as any).auth as import('./auth.js').Principal | null;
+        if (!auth.isAdmin(me) || me?.kind === 'host' || auth.callerSession(req, me)) return json(res, { error: 'a trigger\'s profile is set by an admin' }, 403);
+        if (!profiles.knownProfile(String(body.profile))) return badRequest(res, `unknown profile: ${body.profile}`);
+        attach = (id) => profiles.setAttachment(`trigger:${id}`, String(body.profile));
+      }
+      if (rmeTrig) {
+        if (body.type !== 'cron') return json(res, { error: 'restricted session: only cron triggers' }, 403);
+        if (body.agent) return json(res, { error: 'restricted session: a trigger may not run as an agent' }, 403);
+        const sm = String(body.sessionMode || 'isolated');
+        const target = sm.startsWith('existing:') ? state.getSession(sm.slice('existing:'.length)) : null;
+        if (sm.startsWith('existing:') && (!target || !profiles.mayMessage(rmeTrig as any, target as any)))
+          return json(res, { error: 'restricted session: a trigger may only deliver to itself, its parent or its children' }, 403);
+        body.createdBySessionId = rmeTrig.id;
+        body.agent = '';
+        delete body.folderId;
+        delete body.folderName;
+        try {
+          const trigger = await t.createCronTrigger({ name: body.name, prompt: body.prompt, schedule: body.schedule, sessionMode: body.sessionMode, delivery: body.delivery, deliver: body.deliver, autonomous: body.autonomous, agent: '', engine: body.engine, createdBySessionId: rmeTrig.id });
+          profiles.setAttachment(`trigger:${trigger.id}`, { ...rmeTrig.profile!, parent: rmeTrig.id });
+          return json(res, trigger, 201);
+        } catch (e) {
+          return badRequest(res, (e as Error).message);
+        }
+      }
       try {
         if (body.type === 'cron') {
           const trigger = await t.createCronTrigger({
@@ -5647,6 +5982,7 @@ export async function handle(
             folderId: body.folderId,
             folderName: body.folderName,
             createdBySessionId: body.createdBySessionId,
+            attach,
           });
           return json(res, trigger, 201);
         }
@@ -5661,6 +5997,7 @@ export async function handle(
           engine: body.engine,
           folderId: body.folderId,
           folderName: body.folderName,
+          attach,
         });
         return json(res, trigger, 201);
       } catch (e) {
@@ -5671,6 +6008,8 @@ export async function handle(
       const rest = p.slice('/__api/triggers/'.length).split('/');
       const tid = rest[0];
       const t = await import('./triggers.js');
+      if (rmeTrig && (t.listTriggers().find((x: any) => x.id === tid) as any)?.createdBySessionId !== rmeTrig.id)
+        return json(res, { error: 'restricted session: not a trigger it created' }, 403);
       // POST /__api/triggers/:id/run — fire a cron trigger now (UI "run now" / cronjob action:'run').
       if (rest[1] === 'run' && m === 'POST') {
         const r = await t.runCronNow(tid);
@@ -5685,6 +6024,16 @@ export async function handle(
       }
       if (m === 'PATCH') {
         const body = (await readBody(req)) as any;
+        if (rmeTrig) {
+          delete body.agent;
+          delete body.folderId;
+          delete body.folderName;
+          delete body.createdBySessionId;
+          const sm = typeof body.sessionMode === 'string' ? body.sessionMode : '';
+          const target = sm.startsWith('existing:') ? state.getSession(sm.slice('existing:'.length)) : null;
+          if (sm.startsWith('existing:') && (!target || !profiles.mayMessage(rmeTrig as any, target as any)))
+            return json(res, { error: 'restricted session: a trigger may only deliver to itself, its parent or its children' }, 403);
+        }
         try {
           const updated = t.patchTrigger(tid, body);
           return updated ? json(res, updated) : notFound(res, `no such trigger: ${tid}`);
@@ -5692,7 +6041,11 @@ export async function handle(
           return badRequest(res, (e as Error).message);
         }
       }
-      if (m === 'DELETE') return json(res, { ok: t.deleteTrigger(tid) });
+      if (m === 'DELETE') {
+        const ok = t.deleteTrigger(tid);
+        if (ok && profiles.readStore().attach[`trigger:${tid}`]) profiles.setAttachment(`trigger:${tid}`, null);
+        return json(res, { ok });
+      }
       return notFound(res);
     }
     if (p === '/__api/pending' && m === 'GET') {
@@ -5707,6 +6060,12 @@ export async function handle(
       // Manually defer into the queue — a ticket or an empty (plain) session.
       const t = await import('./triggers.js');
       const body = (await readBody(req)) as any;
+      const pick = typeof body.profile === 'string' && body.profile !== 'full' ? body.profile : undefined;
+      if (pick && !profiles.knownProfile(pick)) return badRequest(res, `unknown profile: ${pick}`);
+      if (body.adjust !== undefined) {
+        const bad = adjustRefusal(req, body.adjust, pick);
+        if (bad) return json(res, { error: bad.error }, bad.status);
+      }
       if (body.kind === 'empty') {
         const item = t.deferEmpty({
           title: body.title,
@@ -5719,6 +6078,8 @@ export async function handle(
           engine: body.engine,
           folderId: body.folderId,
           folderName: body.folderName,
+          profile: pick,
+          adjust: body.adjust,
         });
         return json(res, item, 201);
       }
@@ -5731,6 +6092,8 @@ export async function handle(
         engine: body.engine,
         folderId: body.folderId,
         folderName: body.folderName,
+        profile: pick,
+        adjust: body.adjust,
       });
       return item ? json(res, item, 201) : badRequest(res, 'already queued or has a live session');
     }
@@ -6464,6 +6827,25 @@ export async function handle(
 
     // ---- Memory (M1: server/memory.ts — $ARIGAMI_DIR/memory/, shared by every
     // session/worker on this instance) ------------------------------------------
+    // A restricted session's calls go by its profile (memoryPlace): it writes to that place alone, whatever it names.
+    const memCaller = p.startsWith('/__api/memory') ? auth.callerSession(req, (req as any).auth) : null;
+    const memPlace = memCaller ? profiles.memoryPlace(state.getSession(memCaller) as any) : null;
+    if (p === '/__api/memory/places' && m === 'GET') {
+      const memory = await import('./memory.js');
+      const all = { ...profiles.BUILTIN_PROFILES, ...profiles.readStore().profiles };
+      return json(res, { places: memory.listPlaces().map((x) => ({ ...x, name: all[x.id]?.name || (x.id.startsWith('@') ? state.getSession(x.id.slice(1))?.title : undefined) || x.id })) });
+    }
+    if (p === '/__api/memory/places/promote' && m === 'POST') {
+      // what a restricted session wrote reaches the shared memory by the owner's hand only
+      if (!auth.isAdmin((req as any).auth) || (req as any).auth?.kind === 'host' || memCaller) return json(res, { error: 'admin only' }, 403);
+      const memory = await import('./memory.js');
+      const b = (await readBody(req)) as any;
+      const to = b?.to === 'user' || b?.to === 'memory' ? b.to : null;
+      if (!memory.PLACE_RE.test(String(b?.place || ''))) return badRequest(res, 'place required');
+      const r = b.pending ? (to ? memory.approvePending(String(b.pending), { place: b.place, target: to, source: 'ui' }) : memory.rejectPending(String(b.pending), { place: b.place, source: 'ui' }))
+        : memory.promoteLine(b.place, b.from === 'user' ? 'user' : 'memory', String(b.line || ''), to);
+      return r.ok ? json(res, r) : badRequest(res, (r as any).error || 'not found');
+    }
     if (p === '/__api/memory' && m === 'GET') {
       const memory = await import('./memory.js');
       const agent = u.searchParams.get('agent') || null;
@@ -6477,12 +6859,13 @@ export async function handle(
         action: body.action,
         content: body.content,
         old_text: body.old_text,
-        source: body.source || 'agent',
-        sessionId: body.sessionId,
+        source: memPlace ? 'agent' : body.source || 'agent',
+        sessionId: memPlace ? memCaller! : body.sessionId,
+        place: memPlace?.id,
         agent: body.agent || null, // A1: agent namespace (host-mcp defaults it from ARIGAMI_AGENT)
         expectedHash: typeof body.expectedHash === 'string' ? body.expectedHash : undefined, // CONSOL1: optimistic concurrency
       });
-      return r.ok ? json(res, r) : badRequest(res, r.error || 'invalid memory write');
+      return r.ok ? json(res, memPlace ? { ...r, note: `kept for sessions under this permission profile (${memPlace.id}); the owner may promote it to the shared memory` } : r) : badRequest(res, r.error || 'invalid memory write');
     }
     if (p === '/__api/memory/search' && m === 'GET') {
       const memory = await import('./memory.js');
@@ -6492,12 +6875,13 @@ export async function handle(
           scope: u.searchParams.get('scope') || undefined,
           limit: Number(u.searchParams.get('limit')) || undefined,
           agent: u.searchParams.get('agent') || null,
+          place: memPlace,
         }),
       });
     }
     if (p === '/__api/memory/get' && m === 'GET') {
       const memory = await import('./memory.js');
-      const r = memory.getMemoryFile(u.searchParams.get('path') || '');
+      const r = memory.getMemoryFile(u.searchParams.get('path') || '', memPlace);
       return 'error' in r ? notFound(res, r.error) : json(res, r);
     }
     if (p === '/__api/memory/log' && m === 'GET') {
@@ -6781,6 +7165,12 @@ export async function handle(
       // renders (wire-resume.ts slimHeavy); the open session's come on demand.
       const archived = u.searchParams.get('archived') === 'true';
       const full = u.searchParams.get('full') === '1' && canReadFullList((req as any).auth ?? null);
+      // Restricted run mode: a restricted caller sees its own family only (itself, its parent, its children).
+      const rme = restrictedCaller(req);
+      if (rme) {
+        const fam = (full ? state.listSessions({ archived }) : state.listSessionsForWire({ archived })).filter((x: any) => profiles.inFamily(rme as any, x));
+        return json(res, fam);
+      }
       if (full) return json(res, state.listSessions({ archived }));
       const list = state.listSessionsForWire({ archived });
       return json(res, Number(u.searchParams.get('wire')) >= WIRE_V2 ? list.map(slimHeavy) : list);
@@ -6795,6 +7185,54 @@ export async function handle(
     }
     if (p === '/__api/sessions' && m === 'POST') {
       const body = (await readBody(req)) as any;
+      // Restricted run mode: a restricted caller (the gate already checked it may spawn) only ever makes its OWN
+      // child — never under another master, never as an agent (an agent brings its own identity and logins), never
+      // in a folder of its choosing, with none of the metadata keys the host reads as authority. The child inherits
+      // the caller's profile in state.createSession; `profile` here can only narrow it further.
+      const hostMd: Record<string, unknown> = {}; // what only the host writes into a session's record (state.HOST_METADATA)
+      const rme = restrictedCaller(req);
+      if (rme) {
+        if (body.master && String(body.master) !== rme.id) return json(res, { error: 'restricted session: a child is always your own (master must be you)' }, 403);
+        if (body.agent) return json(res, { error: 'restricted session: may not start a session as an agent' }, 403);
+        const md = { ...(body.metadata && typeof body.metadata === 'object' ? body.metadata : {}) };
+        const prNo = profiles.prRefusal(md);
+        if (prNo) return json(res, { error: prNo }, 403);
+        for (const k of profiles.PROTECTED_METADATA) delete md[k];
+        // …and only in a folder of its own: the host makes the child's repo from the one named here, or mounts it.
+        if (body.cwd === null || body.cwd === '') delete body.cwd;
+        if (body.cwd !== undefined) {
+          const own = typeof body.cwd === 'string' ? restrictedRepo.childCwd(rme as any, body.cwd) : null;
+          if (own === null) return json(res, { error: 'restricted session: a child starts in your own folder, or one inside it' }, 403);
+          if (own) body.cwd = own; else delete body.cwd;
+        }
+        delete body.provision; // a worktree of any repo this host has
+        if (typeof body.worktree === 'string') body.worktree = true;
+        for (const k of ['base', 'branch']) if (body[k] !== undefined && !restrictedRepo.isRefName(String(body[k]))) return badRequest(res, `not a branch name: ${k}`);
+        if (body.cwd !== undefined || body.kind) hostMd.boundTo = rme.id;
+        body.metadata = body.kind ? md : { ...md, master: rme.id };
+        delete body.folderId;
+        delete body.folderName;
+      }
+      if (body.profile !== undefined && body.profile !== null) {
+        // A spec (or a profile id) only: an effective profile with `layers` is the host's own shape, never a caller's.
+        if (typeof body.profile === 'string' ? !profiles.knownProfile(body.profile) : typeof body.profile !== 'object' || Array.isArray(body.profile) || 'layers' in body.profile)
+          return badRequest(res, `unknown profile: ${typeof body.profile === 'string' ? body.profile : typeof body.profile}`);
+        if (typeof body.profile === 'object' && 'connections' in body.profile) return json(res, { error: 'connections are set in a named profile, by an admin' }, 403);
+      }
+      const callerSid = (req as any).auth?.kind === 'session' ? String((req as any).auth.sessionId) : null;
+      // Permissions adjusted for this one session: a policy, so an admin person's alone; only on top of a profile.
+      if (body.adjust !== undefined) {
+        const bad = adjustRefusal(req, body.adjust, body.profile);
+        if (bad) return json(res, { error: bad.error }, bad.status);
+      }
+      // A dispatch child joins its master's project folder only AFTER it is created (below), so a profile bound to
+      // that folder is folded in here, as part of the explicit pick (it can only narrow).
+      if (body.master && (body.kind === 'mutating' || body.kind === 'readonly' || body.kind === 'full')) {
+        const mf = state.getSession(String(body.master))?.folderId;
+        const fp = mf ? profiles.attachedProfile(`folder:${mf}`) : null;
+        if (fp) body.profile = profiles.narrow(fp, profiles.asProfile(body.profile));
+      }
+      const profileParent: string | undefined = rme ? rme.id : body.master ? String(body.master) : body.profile && callerSid ? callerSid : undefined;
       // A1: born from an agent — inherit its model (unless overridden), its
       // rail color, stamp metadata.agent; the persona + agent memory go into the
       // first turn in claude.js. An unknown agent is refused, never ignored.
@@ -6815,6 +7253,19 @@ export async function handle(
           ? json(res, { error: err.message, ...(err.budget ? { budget: err.budget } : {}) }, err.status)
           : notFound(res, err.message);
       }
+      // Restricted run mode: a launch that would be refused is refused here, before anything is made for it.
+      {
+        const parentId = profileParent ?? (typeof body.metadata?.master === 'string' ? body.metadata.master : null);
+        const prof = profiles.resolveForNewSession({
+          parent: parentId ? state.getSession(parentId) : null,
+          folderId: body.folderId || (body.folderName ? state.findFolderByName(String(body.folderName))?.id : null),
+          agent: typeof body.metadata?.agent === 'string' ? body.metadata.agent : null,
+          triggerId: [body.metadata?.cronTriggerId, body.metadata?.fromTrigger].find((x) => typeof x === 'string' && x) ?? null,
+          explicit: body.profile,
+        });
+        const refused = prof && sandbox.launchRefusal({ profile: prof }, pickEngine({ engine: isEngineId(body.engine) ? body.engine : defaultEngine() }));
+        if (refused) return json(res, { error: refused }, 409);
+      }
       // Dispatch path: a master spawning a child. `mutating`/`readonly` = thin
       // dispatch workers (host does ALL wiring: parent, role, worktree, branch,
       // cleanup, caps). `full` = a regular session under a project controller —
@@ -6832,6 +7283,7 @@ export async function handle(
         body.cwd = wired.cwd;
         body.permissionMode = wired.permissionMode;
         body.metadata = { ...(body.metadata || {}), ...wired.metadata };
+        if ((wired.metadata as any)?.forkPending) hostMd.forkPending = (wired.metadata as any).forkPending;
       }
       // Ticket launch with `provision`: the host makes the worktree + claims the
       // port the plan panel showed, whatever skill runs — so the session starts
@@ -6873,11 +7325,13 @@ export async function handle(
         const { agentHome: _drop, ...rest } = body.metadata as Record<string, unknown>;
         body.metadata = rest;
       }
+      if (body.trial === true) body.metadata = { ...(body.metadata || {}), trialUntil: Date.now() + TRIAL_MS };
       const s = state.createSession({
         title: body.title,
         cwd: body.cwd,
         permissionMode: body.permissionMode,
         metadata: body.metadata,
+        hostMetadata: hostMd,
         model: body.model,
         effort: body.effort,
         color: agentColor,
@@ -6889,9 +7343,13 @@ export async function handle(
         // in that master's project folder.
         folderId: body.folderId,
         folderName: body.master && kind ? undefined : body.folderName,
+        // Restricted run mode: only passed when the caller asked for (or is under) one — undefined keeps Full as is.
+        ...(body.profile !== undefined && body.profile !== null ? { profile: body.profile } : {}),
+        ...(profileParent ? { parentId: profileParent } : {}),
       });
       // The provisioning result is the session's first chat event (before the spawn).
       if (provisioned) claude.appendChat(s.id, { kind: 'system', text: ticketProvision.provisionReport(provisioned), provision: provisioned });
+      if (body.adjust) changeSession(s.id, body.adjust);
       // needs_screen (T8): allocate the desktop BEFORE the first spawn so
       // claude.js picks up metadata.screen.display and injects DISPLAY into
       // the session's env from the start. Not fatal — a failed allocation
@@ -6951,6 +7409,8 @@ export async function handle(
     const s = state.getSession(id);
     if (!s) return notFound(res, `no such session: ${id}`);
     const sub = parts.slice(3).join('/');
+    // Restricted run mode: the desktop rule (the gate already limited a restricted caller to its own routes here).
+    if (s.profile && DESKTOP_SUB.test(sub) && restrictedCaller(req)?.id === id && (await restrictedDesktopGate(req, res, s, sub))) return;
 
     if (!sub) {
       // RESUME: ?fields=changesExplanations,claude.capabilities — just the heavy
@@ -6959,14 +7419,20 @@ export async function handle(
       if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(s, u.searchParams.get('fields')!));
       if (m === 'GET') return json(res, s);
       if (m === 'PATCH') {
-        const body = (await readBody(req)) as any;
+        let body = (await readBody(req)) as any;
+        // Restricted run mode: its own cockpit fields only — never archive/folder/action, never an authority key.
+        if (restrictedCaller(req)?.id === id) {
+          const prNo = profiles.prRefusal(body?.metadata);
+          if (prNo) return json(res, { error: prNo }, 403);
+          body = profiles.sanitizeOwnPatch(body || {});
+        }
         const wasArchived = (s as any).archived;
         // G5: `set_metadata({patch:{needs_server:true}})` from a MAIN session —
         // allocate a pool port into metadata.port (same pool as workers). Idempotent.
         if (body.metadata && typeof body.metadata === 'object' && body.metadata.needs_server === true) {
           delete body.metadata.needs_server;
           if (!s.metadata?.port) {
-            const port = allocatePort();
+            const port = allocatePort(!!(s as any).profile);
             if (port) body.metadata.port = port;
           }
         }
@@ -6995,29 +7461,11 @@ export async function handle(
         delete body.credentialRequest;
         // The host's own cards (a login hand-over, an SSO window, a share link, an outbound send, a review) carry what the
         // host acts on when the owner presses the button — they are raised by the host's routes only, never PATCHed in.
-        if (body.action && typeof body.action === 'object' && [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, 'review'].includes(String((body.action as any).kind)))
+        if (body.action && typeof body.action === 'object' && [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, 'review', ...HOST_KINDS, ...(restrictedCaller(req) ? [CALL_QUESTION_KIND] : [])].includes(String((body.action as any).kind)))
           return json(res, { error: 'this card is raised by the host only' }, 403);
         const updated = state.patchSession(id, body);
         if (body.archived === true && !wasArchived) {
-          claude.kill(id);
-          expirePendingSetupRequests(id, 'session archived');
-          state.stopListenersForSession(id); // listeners die with their session
-          // Desktop dies with the session's activity (T8) — the Chrome profile
-          // copy is kept (only removed on DELETE) so unarchiving picks up where
-          // it left off.
-          chrome.closeChrome(id, 'session archived');
-          pickDriver().release(id);
-          import('./lib/desktop-control.js').then((m) => m.desktopRelease(id)).catch(() => {});
-          sharedDesktop.get().forget(id);
-          triggerMemoryEpisode(id, 'archive');
-
-          // The session's processes stop with it — including dev servers the
-          // agent detached, which killing the agent alone never reached. Files
-          // stay unless the operator asked for the worktree to go.
-          const cleanup = await reap.reapSession(s, {
-            processes: true,
-            worktree: u.searchParams.get('runCleanup') === 'true',
-          });
+          const cleanup = await onArchived(s, u.searchParams.get('runCleanup') === 'true');
           return json(res, { ...state.getSession(id), cleanup });
         }
         if (body.archived === false && wasArchived) spawnSafe(id);
@@ -7036,7 +7484,7 @@ export async function handle(
     // A3: the agent policy of this session (mcp/host-mcp.js hides the tools it
     // lists as hidden; `?names=a,b` = the names to classify).
     if (sub === 'policy' && m === 'GET') {
-      const pol = policy.policyFor(sessionAgent(s));
+      const pol = profiles.policyForSession(s as any);
       const names = String(u.searchParams.get('names') || '').split(',').map((x) => x.trim()).filter(Boolean);
       return json(res, {
         agent: sessionAgent(s),
@@ -7045,13 +7493,20 @@ export async function handle(
         domains: pol?.domains ?? null,
         autoApprove: pol?.autoApprove ?? [],
         hidden: names.filter((n) => !policy.toolAllowed(pol, n)),
+        // Restricted run mode: only present for a restricted session (a Full one's answer is unchanged).
+        ...(s.profile ? { profile: profiles.describe(s.profile), sandbox: sandbox.sessionSandbox(s as any), limits: limits.usageOf(s.id) } : {}),
       });
     }
     // A3: the PreToolUse hook (mcp/policy-hook.js) asks before every tool call.
     if (sub === 'policy/check' && m === 'POST') {
       const body = (await readBody(req)) as any;
-      const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), String(body?.tool_name || ''), body?.input ?? {}, id);
-      if (!v.allow) return json(res, v);
+      let v = policy.checkToolCall(profiles.policyForSession(s as any), String(body?.tool_name || ''), body?.input ?? {}, id);
+      const skill = String(body?.input?.skill ?? '');
+      if (v.allow && s.profile && body?.tool_name === 'Skill' && !profiles.skillAllowed(s.profile, skill)) v = { allow: false, reason: `skill ${skill} is not in this session's profile` };
+      if (!v.allow) {
+        if (s.profile) recordBlocked(s as any, String(body?.tool_name || ''), v.reason, 'allowlist', profiles.refsOf(s.profile).length === 1 ? profiles.refsOf(s.profile)[0] : undefined);
+        return json(res, v);
+      }
       // MODS: the same hook carries the mods' tool.call chain for engines without native mods (codex).
       if (!body?.mods) return json(res, v);
       const mods = await import('./mods.js');
@@ -7081,7 +7536,7 @@ export async function handle(
       const body = (await readBody(req)) as any;
       // A3: a url tab from a session born from an agent must stay inside its domain allowlist.
       if (body?.type === 'url') {
-        const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), 'open_tab', { url: body.url }, id);
+        const v = policy.checkToolCall(profiles.policyForSession(s as any), 'open_tab', { url: body.url }, id);
         if (!v.allow) return json(res, { error: v.reason }, 403);
       }
       try {
@@ -7123,6 +7578,27 @@ export async function handle(
     }
     if (sub === 'listeners' && m === 'POST') {
       const body = (await readBody(req)) as any;
+      // Restricted run mode: a listener only ever wakes its own session; it does not move it into a folder.
+      const rmeL = restrictedCaller(req);
+      if (rmeL) {
+        delete body.folderId;
+        delete body.folderName;
+        // triggers:'own-origin' — only a listener on the session's own recorded origin (session-profile.ts); the
+        // listener type says what its target is (listeners-registry.ts originInfoOf).
+        const prof = (state.getSession(rmeL.id) as any)?.profile;
+        if (prof && prof.triggers !== true) {
+          const reg = await import('./listeners-registry.js');
+          const ltype = String(body.type || 'github-pr');
+          let target: string | null = null;
+          try {
+            target = reg.originInfoOf(ltype)?.target(body) ?? null;
+          } catch {
+            target = null;
+          }
+          const why = profiles.ownOriginListenerRefusal(prof, ltype, target, profiles.originOf(rmeL.id, (x) => state.getSession(x) as any), (k) => reg.originInfoOf(k) || null);
+          if (why) return json(res, { error: why }, 403);
+        }
+      }
       const type = body.type || 'github-pr';
       const core = type === 'github-pr' || type === 'linear-issue' || type === 'slack' || type === 'whatsapp' || type === 'sms' || type === 'host-load';
       // EXT: any type an extension registered is as valid as a core one.
@@ -7192,6 +7668,9 @@ export async function handle(
       const from = typeof body.from === 'string' ? body.from : '';
       if (!text) return badRequest(res, 'text required');
       if (!from) return badRequest(res, 'from (your session id) required');
+      // Restricted run mode: `from` is the caller, never a name it picks (the gate already limited the target).
+      const rmeT = restrictedCaller(req);
+      if (rmeT && (from !== rmeT.id || !profiles.mayMessage(rmeT as any, s as any))) return json(res, { error: 'restricted session: it may only task its own children, as itself' }, 403);
       const folder = s.folderId ? state.getFolder(s.folderId as string) : null;
       if (!folder || folder.controllerSessionId !== from)
         return json(
@@ -7245,6 +7724,8 @@ export async function handle(
       const from = typeof body.from === 'string' ? body.from : '';
       if (!text) return badRequest(res, 'text required');
       if (!from) return badRequest(res, 'from (your session id) required');
+      const rmeS = restrictedCaller(req);
+      if (rmeS && (from !== rmeS.id || !profiles.mayMessage(rmeS as any, s as any))) return json(res, { error: 'restricted session: it may only message its parent and its own children, as itself' }, 403);
       if (s.archived) return json(res, { error: `session ${id} is archived` }, 409);
       const fromLabel = state.getSession(from)?.title || from;
       const wrapped = `[Message from ${fromLabel} (peer session)]\n\n${text}`;
@@ -7613,7 +8094,7 @@ export async function handle(
     // ---- VAULT2: the owner's named details (lib/credentials.ts) — names the agent may know, a secure form, a field fill
     if (sub === 'vault/fields' && m === 'GET') {
       // the agent's allowlist (A3) is checked here too, not only in the MCP tool list and the PreToolUse hook
-      if (!policy.toolAllowed(policy.policyFor(sessionAgent(s)), 'vault_fields')) return json(res, { error: "vault_fields is not in this agent's allowlist" }, 403);
+      if (!policy.toolAllowed(profiles.policyForSession(s as any), 'vault_fields')) return json(res, { error: "vault_fields is not in this agent's allowlist" }, 403);
       const site = String(u.searchParams.get('site') || '').trim();
       if (!site) return badRequest(res, 'site required');
       const cr = await import('./lib/credentials.js');
@@ -7725,6 +8206,7 @@ export async function handle(
       // `kind`; a kind the human already auto-approved is answered at once.
       const kind = rawKind !== undefined && rawKind !== null && String(rawKind).trim() ? String(rawKind).trim().toLowerCase() : null;
       if (kind && !agents.ACTION_KIND_RE.test(kind)) return badRequest(res, `invalid kind: ${kind} — lowercase letters, digits, :._- (max 40)`);
+      if (kind && (HOST_KINDS.includes(kind) || (restrictedCaller(req) && HOST_KINDS_RESTRICTED.includes(kind)))) return json(res, { error: `a "${kind}" card is raised by the host only` }, 403);
       const ag = sessionAgent(s) ? agents.getAgent(sessionAgent(s)!) : null;
       const action: Record<string, unknown> = { id: 'act_' + nano(), at: new Date().toISOString(), prompt, buttons, ...(kind ? { kind } : {}) };
       if (kind === 'review') {
@@ -7755,6 +8237,47 @@ export async function handle(
       pushIntervention(id, 'action', String(prompt), 'waiting for your answer');
       return json(res, action, 201);
     }
+    // A restricted session proposes the pull request it opened. GitHub is asked when the owner is shown the card (GET: the card's
+    // facts, never on the session's own record, which it reads: they may be of a repo only the owner sees) and when they confirm it,
+    // never for the session: its answer is the same whatever GitHub would say, so it learns nothing about a private pull request.
+    // Nothing is linked until an admin person confirms the card (below): Approve, Merge and the PR view act on that link.
+    if (sub === 'pull-request' && m === 'GET') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!auth.isAdmin(me) || me?.kind === 'host' || auth.callerSession(req, me)) return json(res, { error: 'admin only' }, 403);
+      const ref = (s.action as any)?.kind === PR_LINK_KIND ? approval.parsePrUrl((s.action as any).prLink?.url) : null;
+      if (!ref) return notFound(res, 'no pull request waits here');
+      const f = await approval.fetchPrProposal(ref);
+      if ('error' in f) return json(res, { error: f.error.slice(0, 200) }, 502);
+      if ((s.metadata as any)?.fork) await restrictedRepo.bringBack(s as any).catch(() => null);
+      const brought = Object.values(((state.getSession(id) as any)?.metadata?.fork?.brought || {}) as Record<string, string>);
+      const { headSha, ...facts } = f;
+      return json(res, { ...facts, matched: brought.includes(headSha) });
+    }
+    if (sub === 'pull-request' && m === 'POST') {
+      if (restrictedCaller(req)?.id !== id) return json(res, { error: 'a restricted session proposes its own pull request; others set metadata.pr' }, 403);
+      const ref = approval.parsePrUrl(((await readBody(req)) as any)?.url);
+      if (!ref) return badRequest(res, 'url required: https://github.com/<owner>/<repo>/pull/<number>');
+      const md: any = s.metadata || {};
+      if (approval.prRefOf(md)?.url === ref.url) return json(res, { ok: true, linked: true });
+      if ((md.prLink?.declined || []).length >= 5) return json(res, { error: 'the owner declined several pull requests of this session: it proposes no more' }, 409);
+      if ((md.prLink?.declined || []).includes(ref.url)) return json(res, { error: 'the owner already said this is not its pull request' }, 409);
+      const waiting = s.action as any;
+      if (waiting?.kind === PR_LINK_KIND && waiting.prLink?.url === ref.url) return json(res, { ok: false, pending: true }, 202);
+      if (waiting) return json(res, { error: 'another card is waiting for the owner in this session: propose it after it is answered' }, 409);
+      // each card is a request to GitHub with the owner's login, once they see it (and another card can take its place, unanswered)
+      const asked = Number(md.prLink?.asked) || 0;
+      if (asked >= PR_LINK_ASKS) return json(res, { error: `this session proposed ${asked} pull requests and none was linked: it proposes no more` }, 409);
+      const now = approval.prRefOf(md);
+      const action = {
+        id: 'act_' + nano(), at: new Date().toISOString(), kind: PR_LINK_KIND, prompt: `Link ${ref.owner}/${ref.repo}#${ref.number} to this session?`,
+        prLink: { url: ref.url, ref: `${ref.owner}/${ref.repo}#${ref.number}`, ...(now ? { replaces: `${now.owner}/${now.repo}#${now.number}` } : {}) },
+        buttons: [{ label: 'Link', value: 'link', style: 'primary' }, { label: 'Not this one', value: 'decline' }],
+      };
+      state.patchSession(id, { action, metadata: { prLink: { ...(md.prLink || {}), asked: asked + 1 } } }, { host: true });
+      claude.appendChat(id, { kind: 'action-request', actionId: action.id, prompt: action.prompt, actionKind: PR_LINK_KIND });
+      pushIntervention(id, 'action', action.prompt, 'waiting for your answer');
+      return json(res, { ok: false, pending: true, note: 'The owner has to confirm it on a card. Go on; a [host] line tells you the answer.' }, 202);
+    }
     if (sub === 'action/answer' && m === 'POST') {
       const { actionId, value, autoApprove } = (await readBody(req)) as any;
       if (value === undefined) return badRequest(res, 'value required');
@@ -7765,6 +8288,35 @@ export async function handle(
         return json(res, { error: 'This request has expired. Use the current action card.' }, 409);
       if (!cur.buttons?.some((b: any) => b.value === value)) return badRequest(res, 'value is not a current action option');
       const cardKind = cur.kind;
+      // Restricted run mode: the shared-desktop grant is a person's to give, never a session's or the host's.
+      if (cardKind === SHARED_GRANT_KIND) {
+        if ((req as any).auth?.kind !== 'user' && (req as any).auth?.kind !== 'off') return json(res, { error: 'only a person can answer this card' }, 403);
+        state.patchSession(id, { action: null });
+        if (value === 'allow') profiles.grantShared(id);
+        claude.appendChat(id, { kind: 'system', text: value === 'allow' ? 'Shared desktop allowed for 30 minutes.' : 'Shared desktop declined.' });
+        deliverToSession(id, value === 'allow' ? '[host] The owner allowed you onto the shared desktop for 30 minutes — call the tool again.' : '[host] The owner declined the shared desktop. Do not try another way; report that you are blocked.');
+        return json(res, { ok: true });
+      }
+      if (cardKind === PR_LINK_KIND && cur.prLink?.url) {
+        const me = (req as any).auth as import('./auth.js').Principal | null;
+        if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me))) return json(res, { error: 'only the owner (an admin person, not a session) can answer this card' }, 403);
+        const { url, ref: name } = cur.prLink as { url: string; ref: string };
+        const had = (s.metadata as any)?.prLink || {};
+        if (value === 'link') {
+          const ref = approval.parsePrUrl(url)!;
+          const f = await approval.fetchPrProposal(ref); // the base as it is now, not as it was when it was proposed
+          if ('error' in f) return json(res, { error: `GitHub could not be asked about ${url}: ${f.error.slice(0, 200)}. Nothing was linked — try again.` }, 502);
+          if (f.state !== 'OPEN') return json(res, { error: `${url} is not open on GitHub (${f.state.toLowerCase() || 'no state'}). Nothing was linked.` }, 409);
+          if ((state.getSession(id)?.action as any)?.id !== actionId) return json(res, { error: 'This request has expired. Use the current action card.' }, 409);
+          approval.clearPrFactsCache();
+          state.patchSession(id, { action: null, metadata: { pr: url, prBase: f.base, prNumber: ref.number, prLink: { ...had, asked: 0, confirmed: { url, by: principalLabel(me), at: new Date().toISOString() } } } }, { host: true });
+        } else state.patchSession(id, { action: null, metadata: { prLink: { ...had, declined: [...new Set([...(had.declined || []), url])].slice(-20) } } }, { host: true });
+        claude.kickAutoPlay(id);
+        claude.appendChat(id, { kind: 'system', text: value === 'link' ? `⤷ ${name} is linked to this session.` : `⤷ ${name} was not linked.` });
+        try { emitLocal('action.answered', { sessionId: id, actionId: cur.id, kind: PR_LINK_KIND, value: String(value) }); } catch {}
+        deliverToSession(id, value === 'link' ? `[host] The owner linked ${url} to this session.` : `[host] The owner did not link ${url}. Do not propose it again.`);
+        return json(res, { ok: true });
+      }
       if (([LOGIN_KIND, LOGIN_SAVE_KIND, SHARE_KIND, OUTBOUND_KIND, CALL_QUESTION_KIND, 'review'].includes(cardKind) && (req as any).auth?.kind === 'session') ||
         (cardKind === SSO_KIND && ['session', 'host'].includes((req as any).auth?.kind)))
         return json(res, { error: 'only a person can answer this card' }, 403);
@@ -8082,7 +8634,7 @@ export async function handle(
       const body = (await readBody(req).catch(() => ({}))) as any;
       const url = body?.url ? String(body.url) : undefined;
       if (url) {
-        const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), 'browser_open', { url }, id);
+        const v = policy.checkToolCall(profiles.policyForSession(s as any), 'browser_open', { url }, id);
         if (!v.allow) return json(res, { error: v.reason }, 403);
       }
       try {
@@ -8114,7 +8666,7 @@ export async function handle(
     // Domain allowlist (A3) is enforced here, same as `tabs` does for open_tab.
     if (sub === 'browser/navigate' && m === 'POST') {
       const body = (await readBody(req)) as any;
-      const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), 'browser_navigate', { url: body?.url }, id);
+      const v = policy.checkToolCall(profiles.policyForSession(s as any), 'browser_navigate', { url: body?.url }, id);
       if (!v.allow) return json(res, { error: v.reason }, 403);
       try {
         return json(res, await browserActions.navigate(id, String(body?.url || '')));
@@ -8378,6 +8930,34 @@ export async function handle(
       fs.createReadStream(file).pipe(res);
       return;
     }
+    // The OWNER lets this restricted session work in the folder it was given — a work area, a folder holding repos, or
+    // another session's — instead of a folder of its own (lib/restricted-repo.ts). An admin person only.
+    if (sub === 'folder/use-anyway' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me)))
+        return json(res, { error: 'only the owner (an admin person, not a session) can choose this' }, 403);
+      if (!s.profile) return json(res, { error: 'a Full session needs no override' }, 400);
+      const own = s.metadata?.ownFolder as { origin?: string } | undefined;
+      const target = own?.origin || (untildify((s.metadata?.worktree as string) || s.cwd) as string);
+      let real = target;
+      try { real = fs.realpathSync(target); } catch {}
+      state.setFolderAccepted(id, { path: real, by: principalLabel(me), at: new Date().toISOString() });
+      const r = restrictedRepo.useFolderAnyway(id);
+      return r.ok ? json(res, { ok: true, path: r.path, warning: FOLDER_ANYWAY_WARNING }) : json(res, r, 409);
+    }
+    // The OWNER opens this Full session on a folder a restricted session wrote, knowingly (an admin person only).
+    if (sub === 'taint/open-anyway' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me)))
+        return json(res, { error: 'only the owner (an admin person, not a session) can open a session on such a folder anyway' }, 403);
+      if (s.profile) return json(res, { error: 'a restricted session needs no override' }, 400);
+      const cwd = untildify((s.metadata?.worktree as string) || s.cwd) as string;
+      let real = cwd;
+      try { real = fs.realpathSync(cwd); } catch {}
+      // every written folder the session uses (its cwd and its worktree can differ), and the one it opens on
+      state.setTaintAccepted(id, { path: real, paths: [...new Set([real, ...sandbox.taintedFolders(s as any)])], by: principalLabel(me), at: new Date().toISOString() });
+      return json(res, { ok: true, path: real, warning: 'this session now runs that folder\'s git config, hooks, package scripts and binaries with your rights; host-side git there stays sandboxed' });
+    }
     if (sub === 'interrupt' && m === 'POST') {
       return json(res, { ok: claude.interrupt(id) });
     }
@@ -8510,7 +9090,7 @@ export async function handle(
     if (sub === 'allocate-port' && m === 'POST') {
       const existing = Number(s.metadata?.port);
       if (Number.isFinite(existing) && existing > 0) return json(res, { port: existing, existing: true });
-      const port = allocatePort();
+      const port = allocatePort(!!(s as any).profile);
       if (!port) return json(res, { error: 'port pool exhausted' }, 503);
       state.patchSession(id, { metadata: { port } });
       return json(res, { port, existing: false });
@@ -8522,7 +9102,13 @@ export async function handle(
       // missing pointer). An override back-fills metadata.master so the tree links
       // up and later reports resolve on their own.
       const recorded = (s.metadata?.master as string) || null;
-      const master = recorded || (body.master ? String(body.master) : null);
+      let master = recorded || (body.master ? String(body.master) : null);
+      // Restricted run mode: the parent is the host-recorded one — no override, no back-fill — and it is woken only
+      // when the profile may talk to it.
+      if (s.profile) {
+        master = s.profile.parent && s.profile.talkTo.includes('parent') ? s.profile.parent : null;
+        delete body.master;
+      }
       const result = capResult(body);
       const metaPatch: Record<string, unknown> = { result };
       if (!recorded && body.master) metaPatch.master = String(body.master);
@@ -8601,6 +9187,15 @@ export async function handle(
         (untildify(s.metadata?.worktree as string | undefined) as string | null) ||
         (untildify(s.cwd) as string | null);
       if (!dir) return badRequest(res, 'session has no worktree or cwd');
+      // an editor runs what the folder says (tasks, extensions, git config) with the owner's rights: a folder a restricted
+      // session wrote is opened only by a person who was told and confirmed THIS folder
+      if (sandbox.taintedFolders({ cwd: dir }).length) {
+        const me = (req as any).auth as import('./auth.js').Principal | null;
+        if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me)))
+          return json(res, { error: 'a restricted session wrote this folder: only the owner (an admin person, not a session) can open it in an editor' }, 403);
+        if (((await readBody(req).catch(() => ({}))) as any)?.confirm !== dir)
+          return json(res, { error: `${dir} was written by a restricted session, or was written before under this path. An editor can run its tasks, extensions and git config with your rights.`, reason: 'written', confirm: dir }, 409);
+      }
       const editor = String((cfg as unknown as Record<string, unknown>).editorApp || 'Visual Studio Code');
       const codeBin = isWin ? which('code') : null;
       const cmd =
@@ -8650,6 +9245,8 @@ export async function handle(
       const me = (req as any).auth;
       if (!mayMerge(me, s))
         return json(res, { error: 'only the human (admin) or this session\'s master/controller may merge' }, 403);
+      // a pull request it says it opened waits for the owner: no session merges its work locally meanwhile
+      if (me?.kind === 'session' && (s.action as any)?.kind === PR_LINK_KIND) return json(res, { error: `the owner has not answered yet whether ${(s.action as any).prLink?.ref} is this session's pull request: merge after that`, reason: 'pr-link-waiting' }, 409);
       const body = ((await readBody(req).catch(() => null)) || {}) as any;
       const r = await mergeSession(
         s,

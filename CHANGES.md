@@ -234,3 +234,24 @@ Finding numbers: UX = astra-ux.md, M = astra-mobile.md, R = astra-rtl.md.
 - UX7/D10 gear vs pill consolidation; D9 Simple/Terminal in the header menu; M "Skills" title translation gap (R12).
 
 **Owner decisions applied in QA round 1:** D10 gear removed (every item ≤ 2 clicks: context chip 1; Restart / Clear / chat view / text size / display-for-this-chat via `…` = 2; direction, chat theme, UI size, text size, accent in Settings › Appearance); D12 inline Approve/Deny (permission), Answer (question), Review (finished branch) on Orchestration "Needs attention" rows, using only `POST /sessions/:id/permission/answer` and the child's own chat read — the first row's action is the only accent button; newest waiting card keeps the accent in a chat; chat theme default "Follow app", contrast of all chat colours checked in both themes (scan: 0 failures at 4.5:1 on chat EN/HE, 1440/390). Kept as is: Simple/Terminal in `…`, permission card Allow/Deny only, tool durations / Retry deferred, row +/- and CI dot only with data (skipped).
+
+## Restricted sessions (opt-in)
+
+A session without a profile is Full and works as before. Everything here is off until an admin makes a profile and turns the sandbox on (`docs/SANDBOX.md`, `docs/SECURITY.md` § Restricted sessions).
+
+**Added**
+- Profiles: what a session may do (connections, tools, rules, scripts, skills, network with one Internet switch that starts off, desktop, memory, limits). A call is allowed or blocked at once, with a reason; nothing waits for a person. Children inherit and can only narrow.
+- Settings › Permissions: the library of profiles, where they apply (project folder, agent, cron job, ticket trigger), blocked calls of all sessions, trial run, script drafts, Folders.
+- Launchers: a Permissions picker next to the engine, with "Adjust for this session". Gemini is off while a profile is picked, with the reason.
+- Session header and rail: a Restricted badge that opens that session's own permissions (keep for it, save as a profile, update the profile, adopt a new version). The `…` menu: permissions of this session, change profile, save as profile.
+- A restricted session runs in a container, in a repo or a folder of its own; its commits come back as verified refs, and Approve / Merge work on those. A pull request it opened is proposed by the session and linked once the owner confirms it on a card.
+- A Full session is not started on a folder a restricted session wrote. The chat says who wrote it and offers: open as restricted, import a clean copy, open anyway.
+- Brain › Memory: what restricted sessions wrote is kept apart, by profile; the owner shares entries one by one.
+
+**Changed**
+- No one-shot of the host holds the host token; one that only reads text has no tools.
+- Changes, merge and delete run git in a sandbox, not on the host, in a folder a restricted session wrote.
+
+**Not yet**
+- Restricted sessions must not run in a control-plane tenant: they are not isolated from each other there.
+- Gemini does not run with a profile.

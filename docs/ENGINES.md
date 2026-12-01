@@ -228,7 +228,9 @@ nothing.
 - **Text jobs** (memory episode and learning, LADDER1 digest, voice, health ping, token verify), in an empty cwd. claude: no tools. codex: shell, web, apps and the other tool features off, `-s read-only`, an untrusted cwd; `apply_patch` stays listed and its writes are refused. **gemini is open:** agy has no proven way to run without its tools, so it keeps them, its commands and the host's files included.
 - **skills analyze** (`tools: 'read'`). claude: `Read,Grep,Glob` in the host checkout and the user skills (a user's own `Read` allow rule widens it). **codex is open:** it reads only through its shell, which is sandboxed where codex's sandbox starts (`codex-sandbox.json`) and unsandboxed elsewhere. **gemini is open**, as above.
 
-Explain/review/summary run on the session's engine; memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()`: the default engine (`defaultEngine()`, claude unless set) when it is signed in, else the first engine that is — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
+**A restricted session's one-shots** keep these rights and run in its sandbox ([SANDBOX.md](SANDBOX.md)), in its own folder (the empty cwd is the host's, and a sandbox does not have it), with its profile's policy arguments and hook. Its text jobs (episode, digest) run there too, not on the host: claude without the account's connectors; codex with the tool features off and the policy hook on. An episode uses the session's own engine; the digest is claude's. A sandbox that cannot run them leaves the mechanical digest, and no episode.
+
+Explain/review/summary run on the session's engine; memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()` (a restricted session's episode: above): the default engine (`defaultEngine()`, claude unless set) when it is signed in, else the first engine that is — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
 
 ## Accounts are per provider
 

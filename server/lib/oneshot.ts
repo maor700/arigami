@@ -37,9 +37,10 @@ function runEnv(opts: OneShotOptions): NodeJS.ProcessEnv {
   return { ...base, ...extra, ...(opts.tools === 'all' && ARIGAMI_TOKEN ? { ARIGAMI_TOKEN } : {}) };
 }
 
-// A text job runs in an empty directory (a fixed one: claude files its transcripts by cwd), emptied if anything got in.
+// A text job runs in an empty directory (a fixed one: claude files its transcripts by cwd), emptied if anything got in —
+// but a restricted session's in its own folder, the one its sandbox has.
 function runCwd(opts: OneShotOptions): string {
-  if (opts.tools) return opts.cwd || process.cwd();
+  if (opts.tools || opts.sandboxed) return opts.cwd || process.cwd();
   const dir = path.join(cfg.configDir || os.homedir(), 'oneshot-empty');
   fs.mkdirSync(dir, { recursive: true });
   for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
@@ -99,6 +100,12 @@ export interface OneShotOptions {
   // verify a pasted token before it becomes an account — onboarding.ts).
   token?: string;
   apiKey?: string;
+  // A restricted session's run (runHeadless): started inside its sandbox, under its profile's own policy.
+  sandboxed?: {
+    launch: (built: { bin: string; args: string[]; env: Record<string, string | undefined>; cwd: string }) => { bin: string; args: string[]; env: Record<string, string | undefined>; cwd: string };
+    claudeArgs: string[]; // its policy: --disallowedTools, --strict-mcp-config, the hook; a text job: no account connectors
+    codexHooks: string; // hooks.json: the same hook
+  };
   // Internal: set on the retry after a token refresh so we don't loop.
   _retried?: boolean;
 }
@@ -142,12 +149,11 @@ function runOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   if (opts.tools !== 'all') args.push('--strict-mcp-config', '--tools', opts.tools ? 'Read,Grep,Glob' : '', ...(opts.addDirs || []).flatMap((d) => ['--add-dir', d]));
   if (opts.mcpServers) args.push('--mcp-config', JSON.stringify({ mcpServers: opts.mcpServers }), '--strict-mcp-config');
   for (const d of opts.pluginDirs || []) args.push('--plugin-dir', d);
+  if (opts.sandboxed) args.push(...opts.sandboxed.claudeArgs);
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, {
-      cwd: runCwd(opts),
-      env: { ...runEnv(opts), ...accountEnv(opts) },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const built = { bin, args, env: { ...runEnv(opts), ...accountEnv(opts) }, cwd: runCwd(opts) };
+    const run = opts.sandboxed ? opts.sandboxed.launch(built) : built;
+    const child = spawn(run.bin, run.args, { cwd: run.cwd, env: run.env, stdio: ['ignore', 'pipe', 'pipe'] });
     supervise(child, opts.tag || 'oneshot');
     let out = '';
     let err = '';
@@ -196,13 +202,20 @@ const tkey = (k: string): string => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tstr(k));
 // an unknown feature is an error), and an untrusted cwd keeps a planted .codex/config.toml from starting MCP servers.
 // `apply_patch` cannot be turned off; the read-only mode refuses its writes (no OS sandbox needed for that).
 const CODEX_TOOLS = ['shell_tool', 'unified_exec', 'view_image', 'apps', 'plugins', 'hooks', 'goals', 'multi_agent', 'image_generation', 'browser_use', 'computer_use'];
+/** A restricted session: no connectors or plugins of the signed-in account — those calls would skip the MCP gateway. */
+const CODEX_CONNECTORS = ['apps', 'plugins', 'remote_plugin'];
+export const CODEX_GATEWAY_ONLY = ['[features]', ...CODEX_CONNECTORS.map((f) => `${f} = false`), ''];
 
-function codexConfig(cwd: string, servers: Record<string, any> = {}, text = false): string {
+// `gateway`: a restricted session's run. Its policy hook is ours and stays on, in a text job too.
+function codexConfig(cwd: string, servers: Record<string, any> = {}, { text = false, gateway = false } = {}): string {
+  const off = [...new Set([...(text ? CODEX_TOOLS.filter((f) => !(gateway && f === 'hooks')) : []), ...(gateway ? CODEX_CONNECTORS : [])])];
   const out = [
-    ...(text ? ['web_search = "disabled"', '[features]', ...CODEX_TOOLS.map((f) => `${f} = false`)] : []),
+    ...(text ? ['web_search = "disabled"'] : []),
+    ...(off.length ? ['[features]', ...off.map((f) => `${f} = false`)] : []),
     `[projects.${tstr(cwd)}]`, `trust_level = "${text ? 'untrusted' : 'trusted'}"`, '',
   ];
   for (const [name, sv] of Object.entries(servers)) {
+    if (gateway && typeof sv?.url === 'string') out.push(`[mcp_servers.${tkey(name)}]`, `url = ${tstr(sv.url)}`, `bearer_token_env_var = ${tstr(sv.bearerEnv)}`, '');
     if (!sv || typeof sv.command !== 'string') continue;
     out.push(`[mcp_servers.${tkey(name)}]`, `command = ${tstr(sv.command)}`, `args = [${(sv.args || []).map(tstr).join(', ')}]`, '');
     if (sv.env && typeof sv.env === 'object') {
@@ -215,8 +228,9 @@ function codexConfig(cwd: string, servers: Record<string, any> = {}, text = fals
 }
 
 // Scratch $CODEX_HOME under $ARIGAMI_DIR (codex warns about PATH aliases for a home under /tmp).
-function scratchCodexHome(tag: string): string {
-  const root = path.join(cfg.configDir || os.homedir(), 'oneshot-codex');
+function scratchCodexHome(tag: string, sandboxed = false): string {
+  // a sandbox mounts a codex home from $ARIGAMI_DIR/codex only (lib/sandbox.ts planMounts)
+  const root = path.join(cfg.configDir || os.homedir(), sandboxed ? 'codex' : 'oneshot-codex');
   fs.mkdirSync(root, { recursive: true });
   return fs.mkdtempSync(path.join(root, `${tag.replace(/[^\w-]/g, '_')}-`));
 }
@@ -225,15 +239,16 @@ async function runCodexOnce(prompt: string, opts: OneShotOptions): Promise<strin
   const authSrc = codexAuthPathFor(opts.account ?? null);
   if (!authSrc) throw new Error('codex: no Codex account is connected');
   const cwd = runCwd(opts);
-  const home = scratchCodexHome(opts.tag || 'oneshot');
+  const home = scratchCodexHome(opts.tag || 'oneshot', !!opts.sandboxed);
   try {
     fs.symlinkSync(authSrc, path.join(home, 'auth.json'));
-    fs.writeFileSync(path.join(home, 'config.toml'), codexConfig(cwd, opts.mcpServers, !opts.tools));
+    fs.writeFileSync(path.join(home, 'config.toml'), codexConfig(cwd, opts.mcpServers, { text: !opts.tools, gateway: !!opts.sandboxed }));
+    if (opts.sandboxed) fs.writeFileSync(path.join(home, 'hooks.json'), opts.sandboxed.codexHooks);
     const outFile = path.join(home, 'last-message.txt');
     // OPEN: codex reads files only through its shell, so a 'read' job keeps it — sandboxed only where codex's sandbox starts.
     const readOnly = !opts.tools || (opts.tools === 'read' && readCodexSandbox()?.available);
     const sandbox = readOnly ? ['-s', 'read-only'] : ['--dangerously-bypass-approvals-and-sandbox'];
-    const args = ['exec', '--ephemeral', '--skip-git-repo-check', ...sandbox, '-o', outFile];
+    const args = ['exec', '--ephemeral', '--skip-git-repo-check', ...sandbox, ...(opts.sandboxed ? ['--dangerously-bypass-hook-trust'] : ['-o', outFile])]; // sandboxed: the final message comes back on stdout
     if (opts.model && CODEX_MODEL_RE.test(opts.model)) args.push('-m', opts.model);
     args.push('-c', `model_reasoning_effort=${JSON.stringify(opts.effort || 'low')}`);
     if (opts.json) {
@@ -242,16 +257,15 @@ async function runCodexOnce(prompt: string, opts: OneShotOptions): Promise<strin
       args.push('--output-schema', schema);
     }
     args.push('-');
+    let out = '';
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(process.env.ARIGAMI_CODEX_BIN || 'codex', args, {
-        cwd,
-        env: { ...runEnv(opts), CODEX_HOME: home },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      const built = { bin: process.env.ARIGAMI_CODEX_BIN || 'codex', args, cwd, env: { ...runEnv(opts), CODEX_HOME: home } };
+      const run = opts.sandboxed ? opts.sandboxed.launch(built) : built;
+      const child = spawn(run.bin, run.args, { cwd: run.cwd, env: run.env, stdio: ['pipe', 'pipe', 'pipe'] });
       supervise(child, opts.tag || 'oneshot');
       let err = '';
       const keep = (d: any) => { err = (err + d).slice(-STDERR_CAP); };
-      child.stdout.on('data', keep);
+      child.stdout.on('data', opts.sandboxed ? (d) => { out += d; } : keep);
       child.stderr.on('data', keep);
       child.stdin.on('error', () => {});
       child.stdin.end(prompt); // EOF starts the turn; an open stdin hangs codex
@@ -267,6 +281,7 @@ async function runCodexOnce(prompt: string, opts: OneShotOptions): Promise<strin
         resolve();
       });
     });
+    if (opts.sandboxed) return out.trim();
     return fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

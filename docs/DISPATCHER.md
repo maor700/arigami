@@ -80,6 +80,12 @@ drift (decision 13, as amended by the emergent-master correction).
 | `cleanup`          | **host** (auto) | teardown cmds (`git worktree remove …`, kill server)|
 | `result`           | worker   | capped struct — see 3.3                              |
 
+**A restricted worker** (its master's or its own profile, [SANDBOX.md](SANDBOX.md)) has no linked worktree: the host makes it a
+repo of its own, forked from `base` onto `branch`, before its first turn. `worktree` is then that repo, `cleanup` is not set (a
+delete brings its commits back and removes it), and its branch shows in the master's repo as
+`refs/remotes/restricted/<session>/<branch>`; `merge_session` merges that ref. A restricted master's workers start only in its own folder or
+one inside it. The host reads a worker's `ORCHESTRATION.json` only from the folder it gave that worker, as a plain file.
+
 ### 3.2 `ORCHESTRATION.json` (the durable plan — decision 4)
 
 The master's **source of truth**, written to its own cwd. The master treats its

@@ -7,13 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { COMPRESS_MIN, compress, compressibleType, pickEncoding } from './lib/http-compress.js';
 import { resourceRoot } from './lib/resource-root.js';
-import { cfg, ensureConfigFile, flushState } from './state.js';
+import { cfg, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify } from './state.js';
 import * as api from './api.js';
 import * as bus from './bus.js';
 import { trackSocket } from './org-access.js';
 import * as vnc from './vnc.js';
 import * as screencast from './screencast.js';
-import { killAll, kickAutoPlayAll } from './claude.js';
+import { killAll, kickAutoPlayAll, restoreQueuedTurns, appendChat, isRunning } from './claude.js';
 // Side-effect import: server/codex.ts calls registerEngine() at module load, the
 // same way claude.js does at the bottom of its own file. It has to be imported
 // from HERE and not from claude.js — codex.ts imports claude.js, so the reverse
@@ -32,11 +32,40 @@ import * as extServe from './ext-serve.js';
 import { setDrainHandler, healthBody } from './host-control.js';
 import { validateAuthBind } from './lib/config.js';
 import { auth, requestPath } from './auth.js';
+import * as sbx from './lib/sandbox.js';
+import * as restrictedRepo from './lib/restricted-repo.js';
+import { setRoute } from './lib/written-tree.js';
+import { setSandboxRun as setGitRun } from './git.js';
+import { setSandboxRun as setMergeRun } from './merge.js';
+import { libraryOf } from './session-profile.js';
 // K2: share-token gate for cookie-less artifact links (see auth.ts ShareGate).
 auth.setShareGate(artifacts.shareGate);
 // EXT3: the same gate for an extension tab's own assets — the sandboxed page
 // has an opaque origin and cannot send the cookie (see server/ext-serve.ts).
 auth.setExtGate(extServe.shareGate);
+
+// Host-initiated git/install in a RESTRICTED session's tree must run in its sandbox, not on the host (its .git/config,
+// hooks and package.json scripts would otherwise execute as the host). Wired
+// before anything else runs, in EVERY mode (with the sandbox off, a tree a restricted session once wrote is refused), and
+// not in a promise whose failure is only logged. A cwd no restricted session wrote returns null: the host, unchanged.
+sbx.setSandboxRunDeps(() => listSessions() as unknown as import('./lib/sandbox.js').SessionLite[], (p) => untildify(p) ?? p,
+  { running: isRunning, say: (id, text) => { try { appendChat(id, { kind: 'system', text }); } catch {} } });
+setRoute((cwd, argv, opts) => sbx.routeRun(cwd, argv, opts));
+setGitRun((cwd, argv, opts) => sbx.routeRun(cwd, argv, opts));
+setMergeRun((cwd, argv, opts) => sbx.routeRun(cwd, argv, opts));
+// a restricted session works in a repo or folder of its own, made before its first turn (lib/restricted-repo.ts)
+restrictedRepo.wire({
+  getSession: (id) => getSession(id) as unknown as import('./lib/restricted-repo.js').SessionLike | null,
+  sessions: () => listSessions() as unknown as import('./lib/restricted-repo.js').SessionLike[],
+  patchSession: (id, patch) => { patchSession(id, patch, { host: true }); },
+  setCwd: (id, cwd) => { moveSessionCwd(id, cwd); },
+  routeRun: (cwd, argv, opts) => sbx.routeRun(cwd, argv, opts),
+  sidecar: cfg.sandbox?.mode === 'sidecar',
+  workRoots: cfg.sandbox?.workRoots || [],
+  untildify: (p) => untildify(p) ?? p,
+  libraryOf,
+  say: (id, text) => { try { appendChat(id, { kind: 'system', text }); } catch {} },
+});
 
 const ROOT = resourceRoot();
 const WEB_DIST = path.join(ROOT, 'web', 'dist');
@@ -455,6 +484,24 @@ server.on('error', (e: NodeJS.ErrnoException) => {
   console.error('[host] server error:', e?.message || e);
 });
 
+// Restricted sessions in containers (lib/sandbox.ts, docs/SANDBOX.md) — only with sandbox.mode 'docker'; nothing of
+// it exists otherwise. Their way back to this host is a second listener that takes a sandboxed session's own token
+// and nothing else, then hands the request to the very same handler as the main server.
+if (cfg.sandbox?.mode === 'sidecar') {
+  // The sandbox is a container of this host's own pod (Helm chart `isolation.sandbox`): no listener, no docker.
+  void import('./lib/sandbox.js').then((sbx) => sbx.startSidecar()).catch((e) => console.error('[sandbox] start failed:', (e as Error)?.message || e));
+} else if (cfg.sandbox?.mode === 'docker') {
+  void (async () => {
+    const sbx = await import('./lib/sandbox.js');
+    const st = await import('./state.js');
+    await sbx.startSandbox({
+      sessionOf: (req) => auth.sessionFromBearer(req),
+      getSession: (id) => st.getSession(id) as any,
+      handle: (req, res) => server.emit('request', req, res),
+    });
+  })().catch((e) => console.error('[sandbox] start failed:', (e as Error)?.message || e));
+}
+
 server.listen(cfg.port, cfg.bind, () => {
   console.log(
     `[host] arigami up on http://${cfg.bind}:${cfg.port} (pid ${process.pid}, auth: ${cfg.auth.mode}${cfg.publicUrl ? ', public: ' + cfg.publicUrl : ''})`
@@ -563,6 +610,28 @@ server.listen(cfg.port, cfg.bind, () => {
     .catch((e: any) => console.error('[host] memory learning scheduler failed to start:', e?.message));
   // A queue that was waiting for a turn-end the restart cancelled would sit
   // there forever otherwise — sessions come back idle, and nothing else kicks.
+  // Once the sandbox is ready: a turn needs its session's own repo, and making one fails without it. Until then they are on disk.
+  const restoreTurns = () => {
+    try {
+      const n = restoreQueuedTurns();
+      if (n) console.log(`[host] ${n} queued turn(s) of restricted sessions wait again`);
+    } catch (e) {
+      console.error('[host] queued turns not restored:', (e as Error)?.message);
+    }
+  };
+  const ready = () => !sbx.enabled() || sbx.sandboxStatus().ready;
+  if (ready()) restoreTurns();
+  else {
+    let said = false;
+    const t = setInterval(() => {
+      if (ready()) { clearInterval(t); restoreTurns(); return; }
+      const why = sbx.sandboxStatus().error;
+      if (said || !why) return;
+      said = true;
+      for (const s of listSessions({ archived: false })) if ((s.pendingPrompts || []).some((p: any) => p.turn)) try { appendChat(s.id, { kind: 'system', text: `[host] the message sent before the restart waits until the sandbox is ready: ${why}` }); } catch {}
+    }, 500);
+    t.unref?.();
+  }
   try {
     const n = kickAutoPlayAll();
     if (n) console.log(`[host] auto-play: kicked ${n} session(s) with a waiting prompt queue`);

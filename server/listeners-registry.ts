@@ -15,6 +15,7 @@
 // privileges (the documented trust model), so every call the scheduler makes
 // is wrapped in a deadline — see pollProvider().
 import type { ListenerProvider, ListenerCtx, ListenerView, PollOutcome } from './lib/ext-types.js';
+import type { OriginInfo } from './session-profile.js';
 
 export type { ListenerProvider, ListenerCtx, ListenerView, PollOutcome };
 
@@ -33,7 +34,28 @@ export interface ListenerTypeInfo {
   defaultIntervalSec?: number;
   ext?: string;
   builtin: boolean;
+  /**
+   * How this type relates to a session's origin (`metadata.origin`, kind = this type): what it is called and which
+   * target it watches — what a triggers:'own-origin' session may arm (session-profile.ts ownOriginListenerRefusal).
+   * Absent = a listener of this type can never be an own-origin listener.
+   */
+  origin?: OriginInfo & { ofParams(params: Record<string, unknown>): string | null };
 }
+
+const str = (v: unknown) => String(v ?? '').trim();
+/** Slack: the target is `<channel>/<thread ts>` — a whole channel is never an own origin. */
+const SLACK_ORIGIN: NonNullable<ListenerTypeInfo['origin']> = {
+  listener: 'Slack listener',
+  noun: 'incident thread',
+  target(a) {
+    const ch = str(a.channel_id || a.channelId);
+    if (ch) return `${ch}/${str(a.thread_ts) || '(whole channel)'}`;
+    const m = /\/archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?/.exec(str(a.url));
+    return m ? `${m[1]}/${m[2] && m[3] ? `${m[2]}.${m[3]}` : '(whole channel)'}` : null;
+  },
+  ofOrigin: (o) => (typeof o.target === 'string' && o.target ? o.target : o.channel && o.thread_ts ? `${str(o.channel)}/${str(o.thread_ts)}` : null),
+  ofParams: (p) => (p.channelId && p.threadTs ? `${str(p.channelId)}/${str(p.threadTs)}` : null),
+};
 
 /** Types the core implements inside listeners.ts — listed, never dispatched here. */
 export const BUILTIN_LISTENER_TYPES: ListenerTypeInfo[] = [
@@ -57,6 +79,7 @@ export const BUILTIN_LISTENER_TYPES: ListenerTypeInfo[] = [
     schema: { type: 'object', properties: { channel_id: { type: 'string' }, thread_ts: { type: 'string' }, url: { type: 'string' } } },
     fireOn: ['new_message', 'mention', 'reply'],
     builtin: true,
+    origin: SLACK_ORIGIN,
   },
   {
     type: 'whatsapp',
@@ -98,6 +121,12 @@ export function unregisterExt(ext: string): void {
 }
 
 export const get = (type: string): RegisteredProvider | undefined => registry.get(type);
+/** What listener type `type` says about origins — a built-in's, or an extension provider's own `origin`. */
+export function originInfoOf(type: string): ListenerTypeInfo['origin'] | null {
+  const b = BUILTIN_LISTENER_TYPES.find((t) => t.type === type);
+  if (b) return b.origin || null;
+  return ((registry.get(type)?.provider as any)?.origin as ListenerTypeInfo['origin']) || null;
+}
 export const has = (type: string): boolean => registry.has(type);
 export const size = (): number => registry.size;
 

@@ -30,6 +30,8 @@ import * as state from './state.js';
 import { worktreeInfo } from './git.js';
 import * as procs from './lib/session-procs.js';
 import * as wt from './lib/worktree-reap.js';
+import { locateRepo } from './lib/git-locate.js';
+import { isWritten, plainGit } from './lib/written-tree.js';
 import * as scratch from './lib/scratch.js';
 import { ARIGAMI_DIR } from './lib/instance.js';
 import { CHROME_SESSIONS_DIR, removeSessionProfile } from './lib/chrome.js';
@@ -52,15 +54,13 @@ export interface ReapReport {
   worktree: wt.WorktreeResult | null;
   scratch: boolean;
   transcript: boolean;
+  /** a restricted session's own repo (lib/restricted-repo.ts): removed after its commits were brought back, else kept */
+  ownRepo?: { removed: boolean; reason?: string };
 }
 
-function git(cwd: string, args: string[]): string | null {
-  try {
-    const r = Bun.spawnSync(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'ignore', timeout: 15_000 });
-    return r.success ? new TextDecoder().decode(r.stdout).trim() : null;
-  } catch {
-    return null;
-  }
+async function git(cwd: string, args: string[]): Promise<string | null> {
+  const r = await plainGit(cwd, args, 15_000);
+  return r.ok ? r.out : null;
 }
 
 const norm = (p: string) => path.resolve(p).replace(/\/+$/, '');
@@ -76,8 +76,16 @@ const inside = (child: string, parent: string) => child === parent || child.star
  */
 export async function ownedWorktree(s: any): Promise<{ dir: string; branch: string | null } | null> {
   const md = s?.metadata || {};
+  // a restricted session works in a repo or folder of its own (removeOwnRepo): a linked worktree it sits on is not its
+  if (s?.profile) return null;
   let dir: string | null = null;
-  if (md.role === 'worker') {
+  const at = (state.untildify(md.worktree || s?.cwd) as string) || '';
+  if (md.role !== 'worker' && at && isWritten(at)) {
+    // a Full session on a tree a restricted session wrote: the disk layout only, never that tree's own answers
+    const r = locateRepo(at);
+    if (!r || r.commonDir === r.gitDir) return null;
+    dir = r.top;
+  } else if (md.role === 'worker') {
     const recorded = Array.isArray(md.cleanup) && md.cleanup.length > 0;
     if (!recorded || !md.worktree) return null;
     dir = state.untildify(md.worktree) || null;
@@ -88,7 +96,8 @@ export async function ownedWorktree(s: any): Promise<{ dir: string; branch: stri
   }
   if (!dir) return null;
   // cwd may be a subdirectory of the worktree; the worktree is its toplevel.
-  const top = git(dir, ['rev-parse', '--show-toplevel']);
+  const written = isWritten(dir);
+  const top = written ? locateRepo(dir)?.top || null : await git(dir, ['rev-parse', '--show-toplevel']);
   const root = norm(top || dir);
 
   // Never take a worktree another live session is working in: a chat session
@@ -98,12 +107,20 @@ export async function ownedWorktree(s: any): Promise<{ dir: string; branch: stri
     const ow = state.untildify((o.metadata as any)?.worktree) || state.untildify(o.cwd);
     if (ow && inside(norm(ow), root)) return null;
   }
-  return { dir: root, branch: git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']) };
+  return { dir: root, branch: written ? null : await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']) };
+}
+
+/** The linked worktree a RESTRICTED session sits on: not its own (ownedWorktree), so it stays — and the host says so. */
+function notItsWorktree(s: any): { dir: string; reasons: string[] } | null {
+  const at = s?.profile ? (state.untildify(s.metadata?.worktree || s.cwd) as string) || '' : '';
+  const r = at ? locateRepo(at) : null;
+  if (!r || r.gitDir === r.commonDir) return null;
+  return { dir: r.top, reasons: ['a restricted session does not own the linked worktree it was opened on — remove it by hand if nothing else needs it'] };
 }
 
 function readKept(): KeptWorktree[] {
   try {
-    const v = JSON.parse(fs.readFileSync(KEPT_FILE, 'utf8'));
+    const v = JSON.parse(fs.readFileSync(KEPT_FILE, 'utf8')); // host-only: state dir
     return Array.isArray(v) ? v : [];
   } catch {
     return [];
@@ -112,7 +129,7 @@ function readKept(): KeptWorktree[] {
 
 function writeKept(rows: KeptWorktree[]): void {
   fs.mkdirSync(path.dirname(KEPT_FILE), { recursive: true });
-  fs.writeFileSync(KEPT_FILE, JSON.stringify(rows, null, 2));
+  fs.writeFileSync(KEPT_FILE, JSON.stringify(rows, null, 2)); // host-only: state dir
 }
 
 /** Worktrees a deletion refused to remove, still on disk. */
@@ -144,6 +161,25 @@ function chatFiles(sessionId: string): string[] {
  */
 export const ALL = { processes: true, worktree: true, ephemera: true } as const;
 
+const WRITTEN_WT = 'written by a restricted session: remove it by hand';
+/** The ticket worktree the host made for this restricted session, which it never worked in (its fork took its place). */
+async function ticketWorktree(s: any): Promise<{ dir: string; written: boolean } | null> {
+  const made = s?.profile ? s.metadata?.fork?.madeFor : null;
+  if (typeof made !== 'string' || !fs.existsSync(made)) return null;
+  if (isWritten(made)) return { dir: made, written: true };
+  const owned = await ownedWorktree({ id: s.id, cwd: made, metadata: { worktree: made } });
+  return owned && { dir: owned.dir, written: false };
+}
+
+async function reapWorktree(s: any, dir: string, report: ReapReport): Promise<void> {
+  const hints = wt.hintsFrom(s.metadata);
+  report.worktree = await wt.reap(dir, { hints });
+  if (report.worktree.outcome !== 'kept') return;
+  const rows = readKept().filter((r) => r.dir !== dir);
+  rows.push({ dir, sessionId: s.id, title: String(s.title || s.id), reasons: report.worktree.reasons || [], at: new Date().toISOString(), hints });
+  writeKept(rows);
+}
+
 export async function reapSession(
   s: any,
   { processes = false, worktree = false, ephemera = false }: { processes?: boolean; worktree?: boolean; ephemera?: boolean }
@@ -159,31 +195,35 @@ export async function reapSession(
     }
   }
 
-  if (worktree) {
+  // nothing of the session runs while what it wrote is removed: a process left there could rearrange the tree meanwhile
+  const sbx = s.profile ? await import('./lib/sandbox.js') : null;
+  const stop = async (): Promise<string | null> => {
+    if (sbx && !(await sbx.stopSessionContainers(s.id).catch(() => false))) return 'kept: its container could not be stopped';
+    await sbx?.stopWarmExec(s.id);
+    return null;
+  };
+  if (worktree && (s.metadata?.fork || s.metadata?.ownFolder)) {
+    const rr = await import('./lib/restricted-repo.js');
+    report.ownRepo = await rr.removeOwnRepo(s, stop);
+    // the ticket worktree the host made for it, which it never worked in: the same conservative rule as any other
+    const made = report.ownRepo.removed ? await ticketWorktree(s) : null;
+    if (made && !made.written) await reapWorktree(s, made.dir, report);
+    else if (made) report.worktree = { dir: made.dir, outcome: 'kept', reasons: [WRITTEN_WT] };
+  }
+  // its warm exec container (lib/sandbox.ts) goes with it
+  if (sbx) try { if (processes || ephemera) await stop(); else await sbx.stopWarmExec(s.id); } catch {}
+  if (worktree && !s.metadata?.fork) {
+    const other = notItsWorktree(s); // never on the sweep's list: it is not ours to remove later either
+    if (other) report.worktree = { ...other, outcome: 'kept' };
     const owned = await ownedWorktree(s);
-    if (owned) {
-      const hints = wt.hintsFrom(s.metadata);
-      report.worktree = await wt.reap(owned.dir, { hints });
-      if (report.worktree.outcome === 'kept') {
-        const rows = readKept().filter((r) => r.dir !== owned.dir);
-        rows.push({
-          dir: owned.dir,
-          sessionId: s.id,
-          title: String(s.title || s.id),
-          reasons: report.worktree.reasons || [],
-          at: new Date().toISOString(),
-          hints,
-        });
-        writeKept(rows);
-      }
-    }
+    if (owned) await reapWorktree(s, owned.dir, report);
   }
 
   if (ephemera) {
-    report.scratch = scratch.remove(s.id);
+    report.scratch = await scratch.remove(s.id);
     for (const f of chatFiles(s.id)) {
       try {
-        fs.rmSync(f, { force: true });
+        fs.rmSync(f, { force: true }); // host-only: the chat logs
         report.transcript = true;
       } catch {
         /* best effort — a log file is not worth failing a delete over */
@@ -201,6 +241,8 @@ export async function preview(s: any): Promise<{
 }> {
   const rows = procs.list();
   const owned = await ownedWorktree(s);
+  const other = notItsWorktree(s);
+  const made = await ticketWorktree(s);
   let scratchDir: string | null = null;
   try {
     const d = scratch.dirFor(s.id);
@@ -210,7 +252,8 @@ export async function preview(s: any): Promise<{
   }
   return {
     processes: rows ? procs.ofSession(rows, s.id, procs.HOST_MARK).map((r) => ({ pid: r.pid })) : null,
-    worktree: owned ? await wt.inspect(owned.dir, { hints: wt.hintsFrom(s?.metadata) }) : null,
+    worktree: owned ? await wt.inspect(owned.dir, { hints: wt.hintsFrom(s?.metadata) }) : other ? { ...other, action: 'keep', branch: null }
+      : made ? made.written ? { dir: made.dir, action: 'keep', branch: null, reasons: [WRITTEN_WT] } : await wt.inspect(made.dir, { hints: wt.hintsFrom(s?.metadata) }) : null,
     scratch: scratchDir,
   };
 }
@@ -238,7 +281,7 @@ export async function sweep(): Promise<SweepReport> {
     const orphans = procs.orphans(rows, live, procs.HOST_MARK);
     if (orphans.length) out.processes = (await procs.stop(orphans.map((o) => o.pid))).stopped.length;
   }
-  for (const id of scratch.ids()) if (!live.has(id) && scratch.remove(id)) out.scratch++;
+  for (const id of scratch.ids()) if (!live.has(id) && (await scratch.remove(id))) out.scratch++;
   try {
     for (const id of fs.readdirSync(CHROME_SESSIONS_DIR)) {
       if (!/^sess_[A-Za-z0-9_-]+$/.test(id) || live.has(id)) continue;
@@ -252,7 +295,7 @@ export async function sweep(): Promise<SweepReport> {
     for (const n of fs.readdirSync(state.CHAT_DIR)) {
       const id = /^(sess_[A-Za-z0-9_-]+)\./.exec(n)?.[1];
       if (!id || live.has(id)) continue;
-      fs.rmSync(path.join(state.CHAT_DIR, n), { force: true });
+      fs.rmSync(path.join(state.CHAT_DIR, n), { force: true }); // host-only: the chat logs
       out.transcripts++;
     }
   } catch {

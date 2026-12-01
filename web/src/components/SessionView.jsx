@@ -42,6 +42,8 @@ import { useSkills, skillSlashItems, agentCommandItems, resolveSubmission, menti
 import { ProcessChip, BgProcessesPanel } from './BgProcesses.jsx';
 import TermControls, { ChatDisplayItems } from './TermControls.jsx';
 import LadderBadge, { ladderText } from './LadderBadge.jsx';
+import { ProfileMenuItems, RestrictedBadge } from './permissions/ProfileBits.jsx';
+import { FolderRefused } from './permissions/Folders.jsx';
 import { ActionBar } from './ActionCard.jsx';
 import { AgentAvatar } from './AgentCard.jsx';
 import { openAgent } from './DelegatedLine.jsx';
@@ -390,6 +392,7 @@ function HeaderMenu({ session, mode, meta, onEdit, onArchive, onRestore, setAddT
             <DropdownMenuShortcut>⌘T</DropdownMenuShortcut>
           </DropdownMenuItem>
         )}
+        <ProfileMenuItems session={session} />
         {accountName && (
           <DropdownMenuItem onSelect={() => window.dispatchEvent(new CustomEvent('host:open-accounts'))}>
             <CircleUser /> <span className="min-w-0 truncate">{t('rail.runsOn', { name: accountName })}</span>
@@ -465,6 +468,7 @@ function TerminalHeader({ session, onEdit, onArchive, onRestore, setAddTabOpen }
         {isDesktop && <BornFromChip session={session} />}
         {/* LADDER1: "running on haiku · fable's quota resets at 18:50" while on a weaker rung */}
         <LadderBadge session={session} compact={!isDesktop} />
+        <RestrictedBadge session={session} compact={!isDesktop} listen />
         {session.metadata?.fromTriggerName && (
           <TriggerTag
             name={session.metadata.fromTriggerName}
@@ -1059,6 +1063,7 @@ export function AgentHomeChat({ session, events, loading, agent, onOpenSession }
         action={session.action}
         mode={chatModeOf(session, isDesktop)}
       />
+      <FolderRefused session={session} />
       <ChatThemeScope sessionId={session.id}>
         {session.archived ? <ArchivedFooter session={session} /> : <ChatFooter session={session} />}
       </ChatThemeScope>
@@ -1217,6 +1222,7 @@ export default function SessionView({ session, events, chatLoading, addTabOpen, 
                     action={session.action}
                     mode={chatModeOf(session, isDesktop)}
                   />
+                  <FolderRefused session={session} />
                   <ChatThemeScope sessionId={session.id}>
                     {session.archived ? <ArchivedFooter session={session} /> : <ChatFooter session={session} />}
                   </ChatThemeScope>

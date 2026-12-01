@@ -23,6 +23,8 @@ import { ptyArgs } from './lib/platform.js';
 import { supervise, killTree } from './lib/children.js';
 import { broadcast } from './bus.js';
 import { resourceRoot } from './lib/resource-root.js';
+import { hostCliCwd } from './lib/sandbox.js';
+import { ARIGAMI_DIR } from './lib/instance.js';
 
 const BRIDGE = path.join(resourceRoot(), 'server', 'lib', 'pty-bridge.py');
 
@@ -107,7 +109,7 @@ export async function listServers(force = false, cwd = '') {
   if (listInflight.has(key)) return listInflight.get(key);
   const p = (async () => {
     try {
-      const servers = parseList(await runClaude(['mcp', 'list'], 25_000, cwd || undefined));
+      const servers = parseList(await runClaude(['mcp', 'list'], 25_000, hostCliCwd(cwd || '') || undefined));
       if (servers.length) listCaches.set(key, { at: Date.now(), data: servers });
       return servers.length ? servers : listCaches.get(key)?.data || [];
     } finally {
@@ -190,7 +192,7 @@ export function startLogin(name, cwd, opts = {}) {
     // paste-back; a headless daemon has no browser to open anyway.
     const claudeBin = process.env.ARIGAMI_CLAUDE_BIN || 'claude';
     const [bin, ...args] = ptyArgs(BRIDGE, [claudeBin, 'mcp', 'login', name, ...(opts.browser ? [] : ['--no-browser'])]);
-    child = spawn(bin, args, { env: { ...process.env, ...(opts.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'], cwd: cwd || undefined });
+    child = spawn(bin, args, { env: { ...process.env, ...(opts.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'], cwd: hostCliCwd(cwd || '') || undefined });
     // The pty relay wraps the real `claude mcp login` — supervise the wrapper so
     // the relay AND the claude under it go together.
     supervise(child, `mcp-login:${name}`);
@@ -258,7 +260,7 @@ export function loginStatus(name, engine) {
 
 export async function logout(name, cwd) {
   if (!name) return { ok: false, error: 'no server name' };
-  const out = await runClaude(['mcp', 'logout', name], 12000, cwd);
+  const out = await runClaude(['mcp', 'logout', name], 12000, hostCliCwd(cwd || '') || undefined);
   logins.delete(name);
   invalidateLists();
   return { ok: true, output: stripAnsi(out).trim().slice(-200) };
@@ -319,6 +321,13 @@ export function cancelLogin(name, engine) {
 //           agent's session never sees the grant; the owner's sessions get it
 //           injected explicitly with --mcp-config under the same name.
 
+/** Where a `mcp add/remove/get` runs. One that writes the folder's own config (not `user` scope) is refused in a folder a restricted
+ *  session wrote: run from the home it would write the home's. The host's own agent folders are never a session's. */
+function configCwd(scope, cwd) {
+  const own = cwd && path.resolve(cwd).startsWith(path.join(ARIGAMI_DIR, 'agents') + path.sep), at = own ? cwd : hostCliCwd(cwd || '');
+  return scope === 'user' || at === (cwd || '') ? { cwd: at || undefined } : { error: `not run: a restricted session wrote ${cwd}` };
+}
+
 /**
  * `claude mcp add --transport http <name> <url>` — idempotent (re-add replaces).
  * @param {string} name @param {string} url
@@ -326,8 +335,10 @@ export function cancelLogin(name, engine) {
  */
 export async function addServer(name, url, { scope = 'user', cwd } = {}) {
   if (!name || !url) return { ok: false, error: 'name and url are required' };
-  await runClaude(['mcp', 'remove', name, '-s', scope], 10_000, cwd); // replace, never duplicate
-  const out = stripAnsi(await runClaude(['mcp', 'add', '--transport', 'http', name, url, '-s', scope], 20_000, cwd)).trim();
+  const at = configCwd(scope, cwd);
+  if (at.error) return { ok: false, error: at.error };
+  await runClaude(['mcp', 'remove', name, '-s', scope], 10_000, at.cwd); // replace, never duplicate
+  const out = stripAnsi(await runClaude(['mcp', 'add', '--transport', 'http', name, url, '-s', scope], 20_000, at.cwd)).trim();
   invalidateLists();
   return { ok: /added/i.test(out), output: out.slice(-300) };
 }
@@ -344,23 +355,27 @@ export async function addServer(name, url, { scope = 'user', cwd } = {}) {
  */
 export async function addServerWithHeader(name, url, header, token, { scope = 'user', cwd } = {}) {
   if (!name || !url || !token) return { ok: false, error: 'name, url and token are required' };
-  await runClaude(['mcp', 'remove', name, '-s', scope], 10_000, cwd);
+  const at = configCwd(scope, cwd);
+  if (at.error) return { ok: false, error: at.error };
+  await runClaude(['mcp', 'remove', name, '-s', scope], 10_000, at.cwd);
   const json = JSON.stringify({ type: 'http', url, headers: { [header || 'Authorization']: token } });
-  const out = stripAnsi(await runClaude(['mcp', 'add-json', name, json, '-s', scope], 20_000, cwd)).trim();
+  const out = stripAnsi(await runClaude(['mcp', 'add-json', name, json, '-s', scope], 20_000, at.cwd)).trim();
   invalidateLists();
   return { ok: /added/i.test(out), output: out.replace(token, '<token>').slice(-300) };
 }
 
 /** @param {string} name @param {{scope?: 'user'|'local'|'project', cwd?: string}} [opts] */
 export async function removeServer(name, { scope = 'user', cwd } = {}) {
-  const out = stripAnsi(await runClaude(['mcp', 'remove', name, '-s', scope], 12_000, cwd)).trim();
+  const at = configCwd(scope, cwd);
+  if (at.error) return { ok: false, error: at.error };
+  const out = stripAnsi(await runClaude(['mcp', 'remove', name, '-s', scope], 12_000, at.cwd)).trim();
   invalidateLists();
   return { ok: true, output: out.slice(-200) };
 }
 
 /** `claude mcp get <name>` → {name, status, url}. status: connected | needs-auth | unknown | absent. */
 export async function getServer(name, cwd) {
-  const text = stripAnsi(await runClaude(['mcp', 'get', name], 20_000, cwd));
+  const text = stripAnsi(await runClaude(['mcp', 'get', name], 20_000, configCwd('user', cwd).cwd));
   if (/no mcp server found|not found/i.test(text)) return { name, status: 'absent', url: null, output: text.trim().slice(-200) };
   const url = text.match(/^\s*URL:\s*(\S+)/m)?.[1] || null;
   const statusText = text.match(/^\s*Status:\s*(.+)$/m)?.[1]?.trim() || '';

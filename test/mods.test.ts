@@ -115,3 +115,48 @@ test('mods: an extension without mods contributes none, and a broken mod dir fai
   expect(o.ok).toBe(false);
   expect(o.errors.join('\n')).toContain('plugin.json is missing');
 });
+
+test('process, fs and env: refused in a restricted session and in a folder one wrote — with the reason, and the tool call is not let through; unchanged elsewhere', () => {
+  const dir = tmp(), ext = path.join(dir, 'user', 'extensions', 'tools', 'm');
+  for (const d of ['.claude-plugin', 'hooks']) fs.mkdirSync(path.join(ext, d), { recursive: true });
+  fs.writeFileSync(path.join(ext, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'm' }));
+  fs.writeFileSync(path.join(ext, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./register.js'] }));
+  fs.writeFileSync(path.join(ext, 'hooks', 'register.js'), `export function register(on) {
+    on('tool.call', { tool: 'Bash' }, async ($, e, next) => { await $.process.run(['true']); return next(e) });
+    on('tool.call', { tool: 'Edit' }, async ($, e, next) => { await $.fs.read('a'); return next(e) }).catch(async ($, e, next) => next(e));
+    on('tool.call', { tool: 'Glob' }, async ($, e, next) => next(e));
+    on('prompt.submit', async ($, e, next) => { await $.fs.read('a'); return next({ ...e, text: e.text + '!' }) });
+  }`);
+  fs.writeFileSync(path.join(dir, 'user', 'extensions', 'tools', 'manifest.json'), JSON.stringify({ name: 'tools', version: '0.1.0', apiVersion: 1, title: 'T', description: 'd', mods: ['m'] }));
+  const r = runInChild(`
+    const fs = require('node:fs'), path = require('node:path'), D = process.env.ARIGAMI_DIR; process.env.HOST_ONLY_VALUE = 'canary';
+    const ext = await import('./server/extensions.ts'); await ext.reload();
+    const mods = await import('./server/mods.ts'), taint = await import('./server/lib/taint.ts'), state = await import('./server/state.ts'), api = await import('./server/api.ts'), sbx = await import('./server/lib/sandbox.ts');
+    const mk = (n) => { const d = path.join(D, 'w', n); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'a'), 'A'); return d; };
+    const clean = mk('clean'), written = mk('written'), own = mk('own'); taint.record([written], 'sess_x', 'test');
+    require('node:child_process').execFileSync('mkfifo', [path.join(written, 'fifo')]); fs.symlinkSync(written, path.join(clean, 'link'));
+    const full = (cwd) => state.createSession({ title: 't', cwd }), restricted = full(own); restricted.profile = { name: 'p', layers: [], parent: null };
+    const accepted = full(written); accepted.taintAccepted = { paths: [fs.realpathSync(written)] };
+    const ask = async (s) => { const ctx = { ...api.modsCtx(s), card: () => {} }, $ = mods.makeApi(ctx, { name: 'm', dir: '' }), t = async (f) => { try { return await f(); } catch (e) { return 'NO ' + e.message; } };
+      return { run: (await t(() => $.process.run(['cat', 'a']))).stdout ?? await t(() => $.process.run(['cat', 'a'])), runAt: (await t(() => $.process.run(['true'], { cwd: written })))?.exitCode ?? 'NO', read: await t(() => $.fs.read('a')), exists: await t(() => $.fs.exists('a')), list: await t(() => $.fs.list('.')), stat: (await t(() => $.fs.stat('a'))).size ?? 'NO', write: await t(() => $.fs.write('made', 'x')), made: fs.existsSync(path.join(ctx.cwd, 'made')),
+        env: await $.env.get('HOST_ONLY_VALUE'), mine: await $.env.get('ARIGAMI_SESSION_ID') === s.id, abs: await t(() => $.fs.exists(path.join(written, 'fifo'))), link: await t(() => $.fs.read('link/a')),
+        bash: await mods.toolPre(ctx, { tool: 'Bash', input: { command: 'x' }, id: s.id + '1' }), edit: await mods.toolPre(ctx, { tool: 'Edit', input: {}, id: s.id + '2' }), glob: await mods.toolPre(ctx, { tool: 'Glob', input: {}, id: s.id + '3' }), prompt: await mods.promptSubmit(ctx, 'hi') }; };
+    emit({ clean: await ask(full(clean)), written: await ask(full(written)), restricted: await ask(restricted), accepted: await ask(accepted),
+      unwired: await (async () => { const t = async (cwd) => { try { return await mods.makeApi({ id: 's', cwd, env: {}, card() {} }, { name: 'm', dir: '' }).fs.read('a'); } catch { return 'NO'; } }; return [await t(clean), await t(written)]; })() });
+    process.exitCode = 0;
+  `, env(dir));
+  if (!r.ok) throw new Error(r.error);
+  const o = r.out[0] as any;
+  for (const k of ['clean', 'accepted']) {
+    expect([k, o[k]]).toMatchObject([k, { run: 'A', read: 'A', exists: true, stat: 1, made: true, env: 'canary', mine: true, bash: { allow: true }, edit: { allow: true }, glob: { allow: true }, prompt: { text: 'hi!' } }]);
+  }
+  // a clean folder: a path into a written one is refused, by any name
+  expect([o.clean.runAt, o.clean.abs, o.clean.link].map((x) => String(x).slice(0, 2))).toEqual(['NO', 'NO', 'NO']);
+  for (const [k, why] of [['written', /a restricted session wrote this folder/], ['restricted', /this is a restricted session/]] as const) {
+    const x = o[k];
+    for (const f of ['run', 'read', 'exists', 'list', 'write']) expect([k, f, x[f]]).toEqual([k, f, expect.stringMatching(why)]);
+    expect([k, x.runAt, x.stat, x.made, x.env, x.mine]).toEqual([k, 'NO', 'NO', false, undefined, true]);
+    expect([k, x.bash.allow, x.bash.reason, x.edit, x.glob, x.prompt]).toEqual([k, false, expect.stringMatching(why), { allow: true }, { allow: true }, { text: 'hi' }]);
+  }
+  expect(o.unwired).toEqual(['A', 'NO']);
+});

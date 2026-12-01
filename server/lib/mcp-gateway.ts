@@ -32,7 +32,16 @@ import { createHash } from 'node:crypto';
 import { cfg, getSession } from '../state.js';
 import { auth } from '../auth.js';
 import * as extensions from '../extensions.js';
-import { policyFor, isRestrictive, serverTouched, toolAllowed, checkToolCall } from '../agent-policy.js';
+import { extRemoteUrl, remoteEndpoint } from './ext-remote.js';
+import { isRestrictive, serverReachable, toolAllowed, checkToolCall } from '../agent-policy.js';
+import { policyForSession, refsOf } from '../session-profile.js';
+import { checkConnection, recordBlocked, scriptsFor, kindOf, type ToolDef, type Cause } from '../connection-policy.js';
+import { runScript } from './policy-script.js';
+import { rootOf } from './taint.js';
+import { isOutbound, isExtOutbound } from './outbound.js';
+import { ownerStdioServers } from './mcp-servers.js';
+import { composioKey } from './composio-mcp.js';
+import { HOME } from './platform.js';
 import {
   GEMINI_BRIDGE_TOOLS_NAME,
   GEMINI_BRIDGE_CALL_NAME,
@@ -105,6 +114,17 @@ async function extClient(name: string, spec: { command: string; args: string[]; 
   }
   const made = (async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    // An extension served by a sidecar (lib/ext-remote.ts): no child process here, the remote one holds the code and
+    // whatever it needs. The caller still rides in each call's _meta, exactly as with a local shared process.
+    const remote = extRemoteUrl(String(spec.env?.EXT_NAME || ''));
+    if (remote) {
+      const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+      const transport = new StreamableHTTPClientTransport(remoteEndpoint(remote, 'shared'));
+      const client = new Client({ name: 'arigami-gateway', version: '0.1.0' }, (await import('./mcp-validator.js')).mcpClientOptions());
+      transport.onclose = () => extClients.delete(key);
+      await client.connect(transport);
+      return client;
+    }
     const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
     // The host's own env minus any session identity; the caller comes per call.
     const { ARIGAMI_SESSION_ID: _s, ARIGAMI_TOKEN: _t, ...base } = process.env as Record<string, string>;
@@ -126,23 +146,182 @@ export async function closeShared(): Promise<void> {
   await Promise.all(all.map((p) => p.then((c) => c.close()).catch(() => {})));
 }
 
+/** A server's tools. Every page for a restricted session — its policy knows a tool by its definition; for a Full one the
+ *  first page, as always. */
+async function toolsOf(client: McpClient, session: any): Promise<any[]> {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  for (let cursor: string | undefined; ; ) {
+    const r = (await client.listTools(cursor ? { cursor } : undefined)) as any;
+    out.push(...(r.tools || []));
+    cursor = r.nextCursor;
+    if (!session.profile || !cursor || seen.has(cursor) || seen.size >= 50) return out;
+    seen.add(cursor);
+  }
+}
+
+// ---- the connection policy of a restricted session -----------------------------------------------------------------
+
+const TOOLS_MS = 60_000;
+const toolLists = new Map<string, { at: number; tools: ToolDef[] }>();
+const blocked = (reason: string) => ({ content: [{ type: 'text', text: `[arigami policy] blocked: ${reason}. It stays blocked for this session: do not wait or ask — continue another way, or report what you could not do.` }], isError: true });
+
+/** Puts the session's policy in front of one server's tools (connection-policy.ts). A Full session: `list` and `call`
+ *  themselves. Every server of this gateway except the host's own goes through here. */
+export function guard<R>(session: any, name: string, list: () => Promise<any[]>, call: (tool: string, args: any) => Promise<R>, asks: (tool: string) => boolean = () => false) {
+  if (!session.profile) return { list, call };
+  const full = (tool: string) => `mcp__${name}__${tool}`;
+  type No = { reason: string; cause?: Cause; profileId?: string };
+  const refusal = (t: ToolDef, args?: unknown): No | null => {
+    // the connection first: it names the profile that said no
+    const w = checkConnection(session.profile, name, t, args, asks(t.name));
+    const v = w.allow ? checkToolCall(policyForSession(session), full(t.name), args) : w;
+    return v.allow ? null : { reason: v.reason || 'not allowed', ...(w.allow ? {} : { cause: w.cause, profileId: w.profileId }) };
+  };
+  const tools = async (fresh = false): Promise<ToolDef[]> => {
+    const key = `${name} ${ownerOf(session)}`;
+    const have = toolLists.get(key);
+    if (have && !fresh && Date.now() - have.at < TOOLS_MS) return have.tools;
+    const got = await list();
+    toolLists.set(key, { at: Date.now(), tools: got });
+    return got;
+  };
+  // Every script of the tool must say allow. Its lookup reaches the READ tools of this same connection only.
+  const scripted = async (tool: string, args: any, defs: ToolDef[]): Promise<No | null> => {
+    const scripts = scriptsFor(session.profile, name, tool);
+    if (!scripts.length) return null;
+    const facts = { id: session.id, profile: session.profile.name, ...Object.fromEntries(Object.entries(await callerFacts(session)).filter(([k]) => /lineage|cwd|createdAt|origin/.test(k)).map(([k, v]) => [k.slice(8), v])) };
+    for (const s of scripts) {
+      const v = await runScript(s.code, { connection: name, tool, args }, facts, async (t, a) => {
+        const def = defs.find((d) => d.name === t);
+        if (!def || kindOf(s.policy, def) !== 'read' || isOutbound(t)) throw new Error(`lookup: ${t} is not a read tool of ${name}`);
+        const r = (await call(t, a)) as any;
+        const text = (r?.content || []).map((x: any) => x?.text || '').join('');
+        if (r?.isError) throw new Error(`lookup: ${text.slice(0, 200)}`);
+        try { return JSON.parse(text); } catch { return text; }
+      });
+      if (!v.allow) return { reason: `${v.reason} (profile ${s.profile})`, cause: 'script', profileId: s.profileId };
+    }
+    return null;
+  };
+  return {
+    list: async () => (await tools(true)).filter((t) => !refusal(t)) as any[],
+    call: async (tool: string, args: any): Promise<R | ReturnType<typeof blocked>> => {
+      let why: No | null;
+      try {
+        const defs = await tools();
+        const def = defs.find((t) => t.name === tool);
+        why = def ? refusal(def, args) || (await scripted(tool, args, defs)) : { reason: `${name} has no tool ${tool}`, cause: 'tool' };
+      } catch (e) {
+        why = { reason: `the policy could not be checked (${(e as Error).message})`, cause: 'tool' };
+      }
+      if (why === null) return call(tool, args);
+      recordBlocked(session, full(tool), why.reason, why.cause, why.profileId);
+      return blocked(why.reason);
+    },
+  };
+}
+
 async function extProxy(name: string, session: any, token: string) {
-  const specs = extensions.extServersFor(ownerOf(session)) as Record<string, { command: string; args: string[]; cwd: string; env: Record<string, string> }>;
+  const specs = extensions.extServersFor(ownerOf(session), session) as Record<string, { command: string; args: string[]; cwd: string; env: Record<string, string> }>;
   const spec = specs[name];
   if (!spec) return null;
   const client = await extClient(name, spec);
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
   const server = new Server({ name, version: '0.1.0' }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: ((await client.listTools()) as any).tools || [] }));
-  server.setRequestHandler(CallToolRequestSchema, async (req: any) =>
-    (await client.callTool({
-      name: req.params.name,
-      arguments: req.params.arguments || {},
-      _meta: { 'arigami/session': session.id, 'arigami/token': token },
-    } as any)) as any
-  );
+  // Restricted run mode: the caller's host-recorded profile rides along, so an extension that acts FOR a restricted
+  // session (a gatekeeper) decides on what the host enforces, not on anything the session says. Full sessions: unchanged.
+  const extra = session.profile ? await callerFacts(session) : null;
+  const owner = extensions.enabledExtensions().find((e) => name === `ext-${e.name}` || name.startsWith(`ext-${e.name}-`));
+  const mayRecordOrigin = !!session.profile && ((owner?.manifest as any)?.permissions || []).includes('session:origin');
+  const g = guard(session, name, () => toolsOf(client, session), async (tool, args) => {
+    const r = (await client.callTool({
+      name: tool,
+      arguments: args,
+      // the guard let a sender through only with the owner's "don't ask again": no card
+      _meta: { 'arigami/session': session.id, 'arigami/token': token, ...(extra ? { ...extra, 'arigami/noAsk': true } : {}) },
+    } as any)) as any;
+    // `session:origin`: an extension that acts for restricted sessions may record, ONCE, what a session works on
+    // (metadata.origin — host-protected, so the session itself never can). Opaque to the host: `{kind, target, …}`
+    // (plain strings); a listener type of that kind can then match it (triggers:'own-origin'). Never changes an origin
+    // that is already set.
+    const o = r?._meta?.['arigami/origin'];
+    if (r?._meta) delete r._meta['arigami/origin'];
+    const rec = mayRecordOrigin ? cleanOrigin(o) : null;
+    if (rec) {
+      const cur = getSession(session.id) as any;
+      if (cur && !cur.metadata?.origin) {
+        const { patchSession } = await import('../state.js');
+        patchSession(session.id, { metadata: { origin: { ...rec, recordedBy: name } } } as any);
+      }
+    }
+    return r;
+  }, (t) => isExtOutbound(t, (owner?.manifest as any)?.outbound));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await g.list() }));
+  server.setRequestHandler(CallToolRequestSchema, async (req: any) => g.call(req.params.name, req.params.arguments || {}));
   return server;
+}
+
+/** An origin an extension hands over: `kind` (a listener-type-like name) + `target`, and a few more plain strings. */
+function cleanOrigin(o: unknown): Record<string, string> | null {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const src = o as Record<string, unknown>;
+  if (!/^[a-z][a-z0-9-]{0,40}$/.test(String(src.kind || '')) || typeof src.target !== 'string' || !src.target || src.target.length > 300) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(src).slice(0, 8)) if (/^[A-Za-z_][\w]{0,40}$/.test(k) && k !== 'recordedBy' && typeof v === 'string' && v.length <= 300) out[k] = v;
+  return out;
+}
+
+/** What the host knows about a restricted caller: its effective profile, its ancestors (host-recorded), its cwd. */
+export async function callerFacts(session: any): Promise<Record<string, unknown>> {
+  const { describe } = await import('../session-profile.js');
+  const lineage: string[] = [];
+  const seen = new Set<string>([session.id]);
+  for (let p = session.profile?.parent as string | null; p && !seen.has(p) && lineage.length < 16; ) {
+    lineage.push(p);
+    seen.add(p);
+    p = (getSession(p) as any)?.profile?.parent ?? null;
+  }
+  // Where the session (or its nearest ancestor) was started from, as its creator recorded it: `metadata.origin` is a
+  // host-protected key (a restricted session can neither set nor change it). And what its family watches through host
+  // listeners, as `{session, kind, target}` (the listener type names the target, listeners-registry.ts) —
+  // self-registered, so an extension treats them as a claim to verify, not as authority.
+  const family = [session.id, ...lineage];
+  let origin: unknown = null;
+  for (const id of family) {
+    const o = (getSession(id) as any)?.metadata?.origin;
+    if (o && typeof o === 'object') { origin = o; break; }
+  }
+  let watching: { session: string; kind: string; target: string }[] = [];
+  try {
+    const { listListeners } = await import('../state.js');
+    const { originInfoOf } = await import('../listeners-registry.js');
+    watching = family.flatMap((id) =>
+      listListeners({ sessionId: id })
+        .filter((l: any) => l.status !== 'stopped')
+        .map((l: any) => ({ session: id, kind: String(l.type), target: originInfoOf(String(l.type))?.ofParams(l.params || {}) || '' }))
+        .filter((w) => w.target)
+    );
+  } catch {
+    /* no listeners module in this process */
+  }
+  // the folder as the host judged it just now, a real path (an extension may read or write there, as the host); '' when it
+  // leads out of what the session was given
+  const { rootNow, objectsOf } = await import('./restricted-repo.js');
+  const at = rootNow(session, String(session.cwd || ''));
+  const cwd = 'root' in at ? at.root : '';
+  return {
+    'arigami/profile': describe(session.profile),
+    'arigami/lineage': lineage,
+    'arigami/cwd': cwd,
+    // where its git data may lie: the whole folder the host recorded it in, and the objects its own repo borrows
+    'arigami/roots': cwd ? [rootOf(cwd) || cwd] : [],
+    'arigami/objects': [objectsOf(session)].filter(Boolean),
+    'arigami/createdAt': String(session.createdAt || ''),
+    'arigami/origin': origin,
+    'arigami/watching': watching,
+  };
 }
 
 /** A host-held remote grant, for a session whose owner may use it. */
@@ -150,16 +329,12 @@ async function remoteProxy(name: string, session: any) {
   const grants = await import('./mcp-grants.js');
   const g = grants.getGrant(name);
   if (!g || (g.owner !== 'global' && g.owner !== ownerOf(session))) return null;
-  const { isOutbound } = await import('./outbound.js');
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
   const server = new Server({ name, version: '0.1.0' }, { capabilities: { tools: {} } });
   const fail = (e: unknown) => ({ content: [{ type: 'text', text: `${name}: ${(e as Error).message}` }], isError: true });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (((await (await grants.clientFor(name)).listTools()) as any).tools || []) }));
-  server.setRequestHandler(CallToolRequestSchema, async (req: any) => {
-    const tool = String(req.params?.name || '');
-    const args = req.params?.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {};
-    if (isOutbound(tool)) {
+  const guarded = guard<any>(session, name, async () => toolsOf(await grants.clientFor(name), session), async (tool, args) => {
+    if (isOutbound(tool) && !session.profile) {
       if (!fileOutbound) return fail(new Error('outbound cards are not wired'));
       const r = await fileOutbound(session.id, { via: 'mcp', server: name, tool, args });
       return { content: [{ type: 'text', text: JSON.stringify(r) }] };
@@ -169,7 +344,26 @@ async function remoteProxy(name: string, session: any) {
     } catch (e) {
       return fail(e);
     }
-  });
+  }, (t) => isOutbound(t));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await guarded.list() }));
+  server.setRequestHandler(CallToolRequestSchema, async (req: any) =>
+    guarded.call(String(req.params?.name || ''), req.params?.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {})
+  );
+  return server;
+}
+
+/** The owner's own stdio servers, for a restricted session: the host runs them (one process each), so their credentials
+ *  stay on the host and every call is judged. A Full session's engine starts them itself, as always. */
+async function stdioProxy(name: string, session: any) {
+  const spec = session.profile ? ownerStdioServers()[name] : undefined;
+  if (!spec) return null;
+  const client = await extClient(`stdio:${name}`, { command: spec.command, args: (spec.args || []).map(String), cwd: HOME, env: spec.env || {} });
+  const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
+  const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+  const server = new Server({ name, version: '0.1.0' }, { capabilities: { tools: {} } });
+  const g = guard<any>(session, name, () => toolsOf(client, session), (tool, args) => client.callTool({ name: tool, arguments: args }), (t) => name !== COMPOSIO_SERVER && isOutbound(t));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await g.list() }));
+  server.setRequestHandler(CallToolRequestSchema, async (req: any) => g.call(String(req.params?.name || ''), req.params?.arguments || {}));
   return server;
 }
 
@@ -183,7 +377,44 @@ async function arigamiServer(session: any, token: string) {
     ARIGAMI_SESSION_ID: session.id,
     ...(typeof md.agent === 'string' && md.agent ? { ARIGAMI_AGENT: md.agent } : {}),
     ...(session.engine === 'codex' || session.engine === 'gemini' ? { ARIGAMI_ENGINE: session.engine } : {}),
+    // Restricted run mode: the host server asks /policy for its hidden tools (as it does for an agent).
+    ...(session.profile ? { ARIGAMI_PROFILE: String(session.profile.name || 'restricted') } : {}),
   });
+}
+
+/** The connections a profile can turn on, for its editor. */
+export function connectionNames(): { name: string; kind: 'grant' | 'extension' | 'stdio' | 'composio' }[] {
+  const { grantsFor } = require('./mcp-grants.js') as typeof import('./mcp-grants.js');
+  const out = new Map<string, 'grant' | 'extension' | 'stdio' | 'composio'>();
+  for (const n of Object.keys(ownerStdioServers())) out.set(n, 'stdio');
+  for (const n of Object.keys(extensions.extServersFor('global', { profile: true }))) out.set(n, 'extension');
+  for (const g of grantsFor('global')) out.set(g.name, 'grant');
+  if (composioKey()) out.set(COMPOSIO_SERVER, 'composio');
+  return [...out].map(([name, kind]) => ({ name, kind })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A connection's own tools and a way to call one, with no session and no policy — for an admin's editor only. */
+export async function adminConnection(name: string): Promise<{ tools: any[]; call(tool: string, args: any): Promise<any>; sends(tool: string): boolean } | null> {
+  const known = connectionNames().find((c) => c.name === name);
+  if (!known) return null;
+  if (known.kind === 'composio') {
+    const { toolsFor } = await import('./composio-mcp.js');
+    return { tools: (await toolsFor('global')).tools, call: async () => { throw new Error('not for Composio'); }, sends: () => false };
+  }
+  const all = { profile: true };
+  if (known.kind === 'grant') {
+    const grants = await import('./mcp-grants.js');
+    return { tools: await toolsOf(await grants.clientFor(name), all), call: (t, a) => grants.callTool(name, t, a), sends: (t) => isOutbound(t) };
+  }
+  const own = ownerStdioServers()[name];
+  const client = known.kind === 'stdio'
+    ? await extClient(`stdio:${name}`, { command: own.command, args: (own.args || []).map(String), cwd: HOME, env: own.env || {} })
+    : await extClient(name, (extensions.extServersFor('global', { profile: true }) as any)[name]);
+  const ext = extensions.enabledExtensions().find((e) => name === `ext-${e.name}` || name.startsWith(`ext-${e.name}-`));
+  return {
+    tools: await toolsOf(client, all), call: (tool, args) => client.callTool({ name: tool, arguments: args }),
+    sends: (t) => (known.kind === 'stdio' ? name !== COMPOSIO_SERVER && isOutbound(t) : isExtOutbound(t, (ext?.manifest as any)?.outbound)),
+  };
 }
 
 const deny = (res: ServerResponse, status: number, error: string) => {
@@ -194,13 +425,13 @@ const deny = (res: ServerResponse, status: number, error: string) => {
 /** Build the underlying MCP Server instance for one gateway server name, without Gemini bridge wrapping. */
 async function buildRawServer(name: string, session: any, token: string): Promise<any> {
   if (name === 'arigami') return arigamiServer(session, token);
-  if (name === COMPOSIO_SERVER) {
+  if (name === COMPOSIO_SERVER && (composioKey() || !session.profile || !ownerStdioServers()[name])) {
     if (!fileOutbound) throw new Error('outbound cards are not wired');
     const { createComposioServer } = await import('./composio-mcp.js');
-    return createComposioServer(session, ownerOf(session), fileOutbound);
+    return createComposioServer(session, ownerOf(session), fileOutbound, guard);
   }
   if (name.startsWith('ext-')) return extProxy(name, session, token);
-  return remoteProxy(name, session);
+  return (await remoteProxy(name, session)) || stdioProxy(name, session);
 }
 
 const slugOf = (s: any): string | null => (typeof s?.metadata?.agent === 'string' && s.metadata.agent ? s.metadata.agent : null);
@@ -209,12 +440,12 @@ const slugOf = (s: any): string | null => (typeof s?.metadata?.agent === 'string
 async function geminiSessionGatewayServers(session: any): Promise<string[]> {
   const { mcpServersFor } = await import('../claude.js');
   const servers: Record<string, any> = mcpServersFor(session, { claudeGrants: false });
-  const policy = policyFor(slugOf(session));
+  const policy = policyForSession(session);
   const out: string[] = [];
   for (const [name, sv] of Object.entries(servers || {})) {
     const url = typeof sv?.url === 'string' ? sv.url : '';
     if (!url.includes(GATEWAY_PREFIX)) continue;
-    if (isRestrictive(policy) && policy.tools !== null && !serverTouched(policy, name)) continue;
+    if (isRestrictive(policy) && !serverReachable(policy, name)) continue;
     out.push(name);
   }
   return out;
@@ -256,7 +487,7 @@ async function listSessionGatewayTools(
 ): Promise<ServerToolsEntry[]> {
   const allowedServers = await geminiSessionGatewayServers(session);
   const targets = opts.onlyServer ? allowedServers.filter((s) => s === opts.onlyServer) : allowedServers;
-  const policy = policyFor(slugOf(session));
+  const policy = policyForSession(session);
   const timeoutMs = opts.timeoutMs ?? 5000;
   return Promise.all(
     targets.map(async (server): Promise<ServerToolsEntry> => {
@@ -324,7 +555,7 @@ async function createGeminiBridgeArigamiServer(session: any, token: string) {
         return { content: [{ type: 'text', text: `error: MCP server "${targetServer}" is not available in this session` }], isError: true };
       }
       const canonical = targetServer === 'arigami' ? targetTool : `mcp__${targetServer}__${targetTool}`;
-      const verdict = checkToolCall(policyFor(slugOf(session)), canonical, targetArgs, session.id);
+      const verdict = checkToolCall(policyForSession(session), canonical, targetArgs, session.id);
       if (!verdict.allow) {
         return { content: [{ type: 'text', text: `[arigami policy] ${(verdict as any).reason || `${canonical} is not allowed for this agent`}` }], isError: true };
       }
@@ -365,6 +596,14 @@ export async function handle(req: IncomingMessage, res: ServerResponse, name: st
   if (!sessionId) return deny(res, 403, 'the MCP gateway serves sessions only — call it with a session token');
   const session = getSession(sessionId);
   if (!session) return deny(res, 404, 'no such session');
+  // Restricted run mode: a server no layer of the session's profile reaches is not served at all (the spawn did not
+  // list it either; this holds for a caller that names it anyway). Full sessions never get here.
+  if (session.profile && name !== 'arigami') {
+    if (!serverReachable(policyForSession(session as any), name)) {
+      recordBlocked(session, `mcp__${name}`, 'connection is not in its profile', 'off', refsOf(session.profile)[0]);
+      return deny(res, 403, `restricted session: MCP server ${name} is not in its profile`);
+    }
+  }
   const token = auth.tokenForSession(session.id);
   let server: any;
   try {

@@ -763,6 +763,7 @@ function appBuildSpawn(s: Session, opts: { resume: boolean; sessionId: string | 
 
 const codexAppDriver: EngineDriver = {
   id: 'codex',
+  sandbox: true,
   prepare: codexPrepare,
   buildSpawn: appBuildSpawn,
   handleEvent: appHandleEvent,

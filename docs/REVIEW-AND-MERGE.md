@@ -32,6 +32,18 @@ The session decides, not the surface that was clicked
 | Has a pull request someone else authored | `pr-review` | Sends the agent a "Publish this as a GitHub PR review (event `APPROVE`)" message. The agent posts the review with `gh` | `{state:"approved", target:"github", pr, sha:<PR head>, at, by}` |
 | Has a pull request, but GitHub couldn't be reached | `unknown` | Refuses with HTTP 502. Nothing is posted and nothing is stamped | none |
 
+A **restricted** session works in a repo of its own ([SANDBOX.md](SANDBOX.md)). Its commits come back to the repo it was made from as
+`refs/remotes/restricted/<session>/<branch>`, and the stamp's `sha` and `repo` are those of that ref: Approve covers the last commit that
+came back, and a merge first brings back what is new (a new commit makes the approval stale, as ever), then merges the
+approved commit. If it cannot be brought back, the merge is refused with the reason. A restricted session cannot set the
+pull request pointers below, on itself or on a child it creates (an error, not a silent drop). It proposes the pull request it opened
+(`propose_pull_request({url})`): the host raises a card, and asks GitHub when the owner sees it (repo, number, title, author,
+branches, whether it is open, and whether its last commit is one this session brought back). The session's answer is the same whatever
+GitHub would say. Once an admin person presses Link, that is the session's pull
+request, with the base GitHub names then. Until then it is `local`, the Merge control says that a pull request waits, and no session can
+merge that work (`merge_session` answers `pr-link-waiting`) while the card waits; another card the session raises replaces it. One that is declined is not asked about again; after five declined, or ten cards with none linked, no more. The
+owner and a Full session set the pointers as ever.
+
 A session "has a pull request" when `metadata.pr` holds a PR URL, or when it
 has both `metadata.repo` and `metadata.prNumber`. The author and the viewer
 come from `gh`: the PR's author, and the login of the host's `gh` token.
