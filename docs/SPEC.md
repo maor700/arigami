@@ -88,7 +88,12 @@ DELETE /__api/sessions/:id/tabs/:tabId
 POST   /__api/sessions/:id/activate-tab      {tabId}
 POST   /__api/sessions/:id/message           {text}        → user message into claude stdin
 POST   /__api/sessions/:id/action            {prompt, buttons} → sets action bar (request_action)
-POST   /__api/sessions/:id/action/answer     {value}       → human click: posts value as user msg, clears bar
+POST   /__api/sessions/:id/action/answer     {actionId, value, items?} → human click: posts value as user msg, clears bar
+                                              items (batch card only) = ticked item indexes; outbound cards refuse session and host tokens
+POST   /__api/sessions/:id/outbound/batch    {items:[{server, tool, args}], why?} → 202 {pending:true}: one card, up to 100 messages (send_batch)
+                                              each item under the rules of calling its tool directly (grant owner, allowlist); on Send the host makes
+                                              each ticked call once, in order, and posts one "[host] …" report; a restart mid-way reports, never resends
+                                              A card raised while another waits never drops it: `session.actionQueue` (lib/action-queue.ts); wire: `actionQueued` count
 POST   /__api/sessions/:id/permission/answer {requestId, behavior:'allow'|'deny', message?}
 POST   /__api/sessions/:id/interrupt                       → SIGINT-equivalent (stream-json interrupt)
 GET    /__api/sessions/:id/chat?since=N      → chat events tail (rehydration; live = WS)
@@ -221,6 +226,7 @@ open_tab({type:'url'|'content'|'ext', title, url?, format?, body?, badge?, ext?,
 // legacy `compare_url`/`compare` fields are gone
 update_tab({tab_id, …same fields…})   close_tab({tab_id})   activate_tab({tab_id})
 request_action({prompt, buttons:[{label,value,style?}], session_id?})
+send_batch({items:[{server, tool, args}], why?}) → {pending:true, sent:false, note}   // several outbound messages, one card
 request_screen({prompt, reason?, hint?, session_id?}) → {ok, takenOver, note?}
 // VAULT2 (docs/INSTRUCTIONS-AND-VAULT.md): the owner's named details — names and outcomes only, never a value
 vault_fields({site}) → {site, entries:[{id, title, origin, fields:[{name, type}]}]}     // GET /sessions/:id/vault/fields?site=

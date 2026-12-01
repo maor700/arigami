@@ -46,6 +46,8 @@ import { pickEngine, isEngineId } from './lib/engine-driver.js';
 import { changeSession, sweepCopies } from './profile-api.js';
 import { recordBlocked } from './connection-policy.js';
 import * as limits from './profile-limits.js';
+import * as outboundLib from './lib/outbound.js';
+import * as outboundBatchLib from './lib/outbound-batch.js';
 import * as ledger from './agent-ledger.js';
 import * as mcpCat from './mcp-catalog.js';
 import * as mcpConn from './mcp-connections.js';
@@ -1469,7 +1471,7 @@ async function signInSaved(id: string, raw: string, d: import('./lib/login-vault
     state.patchSession(id, { action });
     pushIntervention(id, 'action', action.prompt, 'waiting for your answer');
     value = await answered;
-    if ((state.getSession(id)?.action as any)?.id === action.id) state.patchSession(id, { action: null });
+    state.clearAction(id, action.id);
   }
   if (value === 'timeout') return si.blocked(site.id, `nobody answered the "${site.label} login" card in ${SIGN_IN_WAIT_MS / 60_000} minutes`);
   if (value === 'deny') return si.blocked(site.id, `the owner refused the ${site.label} login — do not sign in to ${site.label} in this turn`);
@@ -1725,27 +1727,64 @@ async function signInDone(id: string, o: { already?: boolean } = {}): Promise<Si
 // host sends it only on a person's Send.
 const OUTBOUND_KIND = 'outbound';
 
+const OUTBOUND_MAX_PENDING = 50;
+
 /** Put an outbound request up as a card on `sessionId`. The agent is told to wait. */
 async function fileOutbound(sessionId: string, exec: import('./lib/outbound.js').OutboundExec, why?: string) {
   const ob = await import('./lib/outbound.js');
+  return raiseOutbound(sessionId, { outbound: exec }, ob.cardPrompt(exec, why), 'Send', `Send a message? ${ob.describe(exec).to || ''}`.trim());
+}
+/** The same gate for several messages on one card (send_batch). */
+async function fileOutboundBatch(sessionId: string, items: import('./lib/outbound.js').BatchItem[], why?: string) {
+  const ob = await import('./lib/outbound.js');
+  return raiseOutbound(sessionId, { outboundBatch: items, ...(why ? { why } : {}) }, ob.batchPrompt(items, why), `Send all ${items.length}`, `Send ${items.length} messages?`);
+}
+function raiseOutbound(sessionId: string, payload: Record<string, unknown>, prompt: string, sendLabel: string, push: string) {
+  const waiting = state.pendingCards(state.getSession(sessionId)).filter((c) => c.kind === OUTBOUND_KIND);
+  const note = 'NOT sent. The owner sees the exact message on a card; the host sends it, unchanged, only if they press Send, and messages you "[host] …" with the outcome. Stop and wait — do not try another way to send it.';
+  const same = JSON.stringify(payload.outbound ?? payload.outboundBatch);
+  if (waiting.some((c) => JSON.stringify(c.outbound ?? c.outboundBatch) === same)) return { pending: true, sent: false, note };
+  if (waiting.length >= OUTBOUND_MAX_PENDING) return { pending: false, sent: false, error: `${waiting.length} cards already wait for the owner — nothing was filed. Put several messages on one card with send_batch.` };
   const action = {
     id: 'act_' + nano(),
     at: new Date().toISOString(),
     kind: OUTBOUND_KIND,
-    outbound: exec,
-    prompt: ob.cardPrompt(exec, why),
+    ...payload,
+    prompt,
     buttons: [
-      { label: 'Send', value: 'send', style: 'primary' },
+      { label: sendLabel, value: 'send', style: 'primary' },
       { label: "Don't send", value: 'deny', style: 'danger' },
     ],
   };
   state.patchSession(sessionId, { action });
-  pushIntervention(sessionId, 'action', `Send a message? ${ob.describe(exec).to || ''}`.trim(), 'waiting for your answer');
-  return {
-    pending: true,
-    sent: false,
-    note: 'NOT sent. The owner sees the exact message on a card; the host sends it, unchanged, only if they press Send, and messages you "[host] …" with the outcome. Stop and wait — do not try another way to send it.',
-  };
+  pushIntervention(sessionId, 'action', push, 'waiting for your answer');
+  return { pending: true, sent: false, note };
+}
+// The owner's Send: exactly what the card showed — the stored arguments, nothing re-read.
+async function performOutbound(id: string, exec: import('./lib/outbound.js').OutboundExec): Promise<{ ok: boolean; error?: string }> {
+  try {
+    if (exec.via === 'call' || exec.via === 'sms') return await placeOutbound(id, exec);
+    if (exec.via === 'whatsapp') return (await (await import('./whatsapp-proxy.js')).callWhatsapp('send_message', exec.args)) as any;
+    if (exec.via === 'mcp') {
+      const out: any = await (await import('./lib/mcp-grants.js')).callToolOnce(String(exec.server || ''), exec.tool, exec.args);
+      return out?.isError ? { ok: false, error: String((out.content || []).map((c: any) => c.text || '').join('\n') || 'tool error') } : { ok: true };
+    }
+    if (exec.via === 'composio') return await (await import('./lib/composio-mcp.js')).execute(exec.tool, exec.args, { id: String(exec.account || ''), userId: String(exec.user || 'default') });
+    return await (await import('./extensions.js')).callExtTool(String(exec.ext), exec.tool, exec.args);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+/** A batch a previous host process was sending: report what is known, send nothing again. */
+export async function reportInterruptedBatches(): Promise<void> {
+  const batch = outboundBatchLib;
+  const ob = outboundLib;
+  for (const run of batch.unfinished()) {
+    state.clearAction(run.sessionId, run.id);
+    state.flushState();
+    try { if (state.getSession(run.sessionId)) tellSession(run.sessionId, ob.batchReport(run, true)); } catch (e) { console.error('[outbound] report:', (e as Error).message); }
+    batch.finish(run.id);
+  }
 }
 // Stage 4a (voice-outbound.ts): a "[host] …" line for the session that asked — the voice home has no agent to wake.
 function tellSession(id: string, line: string): void {
@@ -1781,7 +1820,7 @@ function ensureOutboundHost(): void {
       pushIntervention(sessionId, 'action', prompt, 'a call is waiting for your answer');
       const t = setTimeout(() => {
         callQuestionWaiters.delete(action.id);
-        if ((state.getSession(sessionId)?.action as any)?.id === action.id) state.patchSession(sessionId, { action: null });
+        state.clearAction(sessionId, action.id);
         resolve(null);
       }, timeoutMs);
       callQuestionWaiters.set(action.id, (v) => { clearTimeout(t); resolve(v || null); });
@@ -3921,9 +3960,12 @@ export async function approvalContext(s: any, o: { fresh?: boolean } = {}) {
   const facts = ref ? await approval.fetchPrFacts(ref, { fresh: o.fresh }) : null;
   const mode = approval.approvalMode(md, facts);
   const sha = mode === 'pr-review' ? facts?.headSha || null : reviewedCommit(s)?.sha || null;
-  const actionAt = (s.action as any)?.kind === 'review' ? String((s.action as any).at || '') : null;
+  const actionAt = reviewCardAt(s);
   return { ref, facts, mode, sha, current: approval.approvalCurrent(md, { sha, mode, actionAt }) };
 }
+
+const reviewCard = (s: any): any => state.pendingCards(s).find((c) => c.kind === 'review') || null;
+const reviewCardAt = (s: any): string | null => { const c = reviewCard(s); return c ? String(c.at || '') : null; };
 
 export async function approveSession(
   id: string,
@@ -3934,8 +3976,8 @@ export async function approveSession(
   if (!s) return { error: 'no such session', status: 404 };
   const md: any = s.metadata || {};
   const ctx = await approvalContext(s, { fresh: true });
-  const pending = (s as any).action?.kind === 'review' ? (s as any).action : null;
-  const closeCard = () => { if (pending) { state.patchSession(id, { action: null }); claude.kickAutoPlay(id); } };
+  const pending = reviewCard(s);
+  const closeCard = () => { if (pending) { state.clearAction(id, String(pending.id)); claude.kickAutoPlay(id); } };
   if (ctx.mode === 'unknown')
     return { error: `Couldn't reach GitHub to check PR #${ctx.ref?.number} (${ctx.facts?.error || 'unknown'}). Nothing was approved — try again.`, status: 502 };
   if (ctx.current) {
@@ -4063,7 +4105,7 @@ export async function mergeStatus(s: any, me?: any) {
   }
   const out = await localMergeStatus(s);
   const ctxSha = reviewedCommit(s)?.sha || null;
-  const current = approval.approvalCurrent(md, { sha: ctxSha, mode: 'local', actionAt: (s.action as any)?.kind === 'review' ? String((s.action as any).at || '') : null });
+  const current = approval.approvalCurrent(md, { sha: ctxSha, mode: 'local', actionAt: reviewCardAt(s) });
   out.kind = 'local';
   out.mode = 'local';
   if ((s.action as any)?.kind === PR_LINK_KIND) out.prWaiting = (s.action as any).prLink?.ref || null;
@@ -8197,6 +8239,20 @@ export async function handle(
       const exec = { via, ...(via === 'ext' ? { ext: String(body.ext) } : {}), tool: String(body.tool), args: body.args && typeof body.args === 'object' ? body.args : {} } as import('./lib/outbound.js').OutboundExec;
       return json(res, await fileOutbound(id, exec, body?.why ? String(body.why) : undefined), 202);
     }
+    // send_batch: several messages on one card. Each item is resolved as if its tool had been called directly.
+    if (sub === 'outbound/batch' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (me?.kind === 'session' && me.sessionId !== id) return json(res, { error: 'a session files its own messages only' }, 403);
+      const body = (await readBody(req)) as any;
+      const p = policy.policyFor(sessionAgent(s));
+      const gw = await import('./lib/mcp-gateway.js');
+      const r = await outboundBatchLib.resolve(body?.items, gw.ownerOf(s), (tool, args) => {
+        const v = policy.checkToolCall(p, tool, args, id);
+        return v.allow ? null : v.reason || 'not allowed';
+      });
+      if ('error' in r) return badRequest(res, r.error);
+      return json(res, await fileOutboundBatch(id, r.items, body?.why ? String(body.why) : undefined), 202);
+    }
     if (sub === 'action' && m === 'POST') {
       const { prompt, buttons, kind: rawKind } = (await readBody(req)) as any;
       if (!prompt || !Array.isArray(buttons))
@@ -8278,7 +8334,8 @@ export async function handle(
       return json(res, { ok: false, pending: true, note: 'The owner has to confirm it on a card. Go on; a [host] line tells you the answer.' }, 202);
     }
     if (sub === 'action/answer' && m === 'POST') {
-      const { actionId, value, autoApprove } = (await readBody(req)) as any;
+      const body = (await readBody(req)) as any;
+      const { actionId, value, autoApprove } = body;
       if (value === undefined) return badRequest(res, 'value required');
       // A3: the human's answer goes to the agent's ledger; "auto-approve this
       // kind from now on" adds the kind to agent.json autoApprove.
@@ -8316,8 +8373,8 @@ export async function handle(
         deliverToSession(id, value === 'link' ? `[host] The owner linked ${url} to this session.` : `[host] The owner did not link ${url}. Do not propose it again.`);
         return json(res, { ok: true });
       }
-      if (([LOGIN_KIND, LOGIN_SAVE_KIND, SHARE_KIND, OUTBOUND_KIND, CALL_QUESTION_KIND, 'review'].includes(cardKind) && (req as any).auth?.kind === 'session') ||
-        (cardKind === SSO_KIND && ['session', 'host'].includes((req as any).auth?.kind)))
+      if (([LOGIN_KIND, LOGIN_SAVE_KIND, SHARE_KIND, CALL_QUESTION_KIND, 'review'].includes(cardKind) && (req as any).auth?.kind === 'session') ||
+        ([SSO_KIND, OUTBOUND_KIND].includes(cardKind) && ['session', 'host'].includes((req as any).auth?.kind)))
         return json(res, { error: 'only a person can answer this card' }, 403);
       // The review card's Approve ('verified' = cards raised before the rename)
       // is THE approve action — same path as the Changes tab's.
@@ -8329,11 +8386,22 @@ export async function handle(
         if ('error' in r) return json(res, { error: r.error }, r.status);
         const agSlug = sessionAgent(s);
         if (agSlug) ledger.appendActivity(agSlug, { kind: 'action', sessionId: id, detail: String(cur.prompt || '').slice(0, 200), actionKind: 'review', value: 'approve', auto: false, by });
-        state.patchSession(id, { action: null });
+        state.clearAction(id, cur.id);
         try { emitLocal('action.answered', { sessionId: id, actionId: cur.id, kind: 'review', value: 'approve' }); } catch {}
         return json(res, r);
       }
       if (cardKind === 'review' && value === 'request-changes') markChangesRequested(id, principalLabel((req as any).auth));
+      // A batch is claimed on disk before anything else, with the items the owner left ticked: one card, one send.
+      let batchRun: import('./lib/outbound.js').BatchRun | null = null;
+      if (cardKind === OUTBOUND_KIND && cur.outboundBatch && value === 'send') {
+        const picked = outboundLib.pickedItems(body.items, cur.outboundBatch.length);
+        if (!picked) return badRequest(res, 'items must be a non-empty list of item numbers on this card');
+        try {
+          batchRun = outboundBatchLib.claim(cur.id, id, cur.outboundBatch, picked);
+        } catch (e) {
+          return json(res, { error: (e as NodeJS.ErrnoException).code === 'EEXIST' ? 'This card was already sent.' : (e as Error).message }, (e as NodeJS.ErrnoException).code === 'EEXIST' ? 409 : 500);
+        }
+      }
       const agSlug = sessionAgent(s);
       if (agSlug && cur) {
         ledger.appendActivity(agSlug, { kind: 'action', sessionId: id, detail: String(cur.prompt || '').slice(0, 200), actionKind: cur.kind || null, value: String(value), auto: false, by: principalLabel((req as any).auth) });
@@ -8342,39 +8410,38 @@ export async function handle(
           if (a) agents.updateAgent(agSlug, { autoApprove: [...new Set([...(a.autoApprove || []), cur.kind])] });
         }
       }
-      state.patchSession(id, { action: null });
+      state.clearAction(id, cur.id);
+      if (cardKind === OUTBOUND_KIND) state.flushState(); // a restart must not bring an answered send card back
       claude.kickAutoPlay(id); // the hold is gone; if no turn starts below, the queue resumes
       try { emitLocal('action.answered', { sessionId: id, actionId: (cur as any)?.id || null, kind: cur?.kind || null, value: String(value) }); } catch {}
       // A5 (#2): the share card is the ONLY place an agent's public link is minted
       // — the answer carries the link (or the refusal) back into the session.
+      if (cardKind === OUTBOUND_KIND && cur.outboundBatch) {
+        const ob = outboundLib;
+        if (!batchRun) {
+          try {
+            tellSession(id, `[host] The owner chose NOT to send any of the ${cur.outboundBatch.length} messages. Nothing was sent. Do not send them another way.`);
+          } catch (e) {
+            return json(res, { error: (e as Error).message }, 500);
+          }
+          return json(res, { ok: true });
+        }
+        const sending = batchRun.states.filter((x) => x === 'queued').length;
+        claude.appendChat(id, { kind: 'system', text: `Sending ${sending} of ${cur.outboundBatch.length} messages…` });
+        const batch = outboundBatchLib;
+        batch.run(batchRun, (exec) => performOutbound(id, exec)).then((done) => {
+          try { if (state.getSession(id)) tellSession(id, ob.batchReport(done)); } catch (e) { console.error('[outbound] report:', (e as Error).message); }
+          batch.finish(done.id);
+        }).catch((e) => console.error('[outbound] batch:', (e as Error).message));
+        return json(res, { ok: true, sending }, 202);
+      }
       if (cardKind === OUTBOUND_KIND && (cur as any).outbound) {
         const exec = (cur as any).outbound as import('./lib/outbound.js').OutboundExec;
         const ob = await import('./lib/outbound.js');
         const d = ob.describe(exec);
         let line: string;
         if (String(value) === 'send') {
-          // Exactly what the card showed — the stored arguments, nothing re-read.
-          let r: any;
-          try {
-            if (exec.via === 'call' || exec.via === 'sms') {
-              r = await placeOutbound(id, exec);
-            } else if (exec.via === 'whatsapp') {
-              const wp = await import('./whatsapp-proxy.js');
-              r = await wp.callWhatsapp('send_message', exec.args);
-            } else if (exec.via === 'mcp') {
-              const gr = await import('./lib/mcp-grants.js');
-              const out: any = await gr.callTool(String(exec.server || ''), exec.tool, exec.args);
-              r = out?.isError ? { ok: false, error: String((out.content || []).map((c: any) => c.text || '').join('\n') || 'tool error') } : { ok: true, result: out };
-            } else if (exec.via === 'composio') {
-              const cm = await import('./lib/composio-mcp.js');
-              r = await cm.execute(exec.tool, exec.args, { id: String(exec.account || ''), userId: String(exec.user || 'default') });
-            } else {
-              const ext = await import('./extensions.js');
-              r = await ext.callExtTool(String(exec.ext), exec.tool, exec.args);
-            }
-          } catch (e) {
-            r = { ok: false, error: (e as Error).message };
-          }
+          const r = await performOutbound(id, exec);
           line = r?.ok
             ? exec.via === 'call'
               ? `[host] The owner pressed Send: calling ${d.to} now, exactly as the card showed. The outcome, summary and transcript arrive as a card and a "[host] The call … ended" message.`
@@ -8413,7 +8480,6 @@ export async function handle(
         } else {
           line = `[host] The owner does NOT want the SSO sign-in to ${label} in My browser. Use sign_in({site:"${site}"}) instead, or ask them.`;
         }
-        state.patchSession(id, { action: null });
         try { claude.sendMessage(id, line); } catch (e) { return json(res, { error: (e as Error).message }, 500); }
         return json(res, { ok: true });
       }
@@ -8518,7 +8584,7 @@ export async function handle(
       const { actionId } = (await readBody(req)) as any;
       if (!actionId || (state.getSession(id)?.action as any)?.id !== actionId)
         return json(res, { error: 'This request has expired. Use the current action card.' }, 409);
-      state.patchSession(id, { action: null });
+      state.clearAction(id, actionId);
       claude.kickAutoPlay(id); // dismissing the card releases a held queue
       return json(res, { ok: true });
     }

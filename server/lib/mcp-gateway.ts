@@ -88,7 +88,7 @@ export function codexEntry(name: string): Record<string, unknown> {
   return { url: gatewayUrl(name), bearerEnv: 'ARIGAMI_TOKEN' };
 }
 
-const ownerOf = (s: any): string => {
+export const ownerOf = (s: any): string => {
   const slug = typeof s?.metadata?.agent === 'string' && s.metadata.agent ? s.metadata.agent : null;
   return slug ? `agent:${slug}` : 'global';
 };

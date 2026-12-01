@@ -53,6 +53,35 @@ function PrLinkFacts({ t, sessionId, pr }) {
   );
 }
 
+// send_batch: every message verbatim in one scrollable list, each with its own tick.
+function BatchList({ items, off, setOff, busy }) {
+  const t = useT();
+  const toggle = (i) => setOff((o) => (o.includes(i) ? o.filter((x) => x !== i) : [...o, i]));
+  return (
+    <div className="mt-2">
+      <button type="button" disabled={busy} data-batch-all onClick={() => setOff(off.length ? [] : items.map((_, i) => i))} className={`cursor-pointer py-1 text-xs underline coarse:min-h-11 ${ACCENT.dim}`}>
+        {off.length ? t('chat.batchAll') : t('chat.batchNone')}
+      </button>
+      <ol data-batch-list className="max-h-[50dvh] divide-y divide-[var(--term-border)] overflow-y-auto rounded-md border border-[var(--term-border)]">
+        {items.map((it, i) => (
+          <li key={i} data-batch-item={i}>
+            <label className={`flex cursor-pointer items-start gap-2.5 px-2.5 py-2 coarse:min-h-11 ${off.includes(i) ? 'opacity-50' : ''}`}>
+              <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={!off.includes(i)} disabled={busy} onChange={() => toggle(i)} />
+              <span className="min-w-0 flex-1">
+                <span dir="auto" className={`block text-xs break-words [overflow-wrap:anywhere] ${ACCENT.dim}`}>{i + 1}. {it.channel}{it.to ? ` → ${it.to}` : ''}</span>
+                <span dir="auto" className={`block text-sm leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${ACCENT.fg}`}>{it.text ?? t('chat.batchNoText')}</span>
+                {Object.keys(it.rest || {}).length > 0 && (
+                  <span dir="ltr" className={`block font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${ACCENT.dim}`}>{JSON.stringify(it.rest)}</span>
+                )}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 // The transcript card — rendered inline (not pinned under the input). Buttons
 // are human-click-only; the answer is delivered as a message.
 // OPENUI phase 2: a host library component (define.js) built from the shared
@@ -60,6 +89,11 @@ function PrLinkFacts({ t, sessionId, pr }) {
 function ActionCardView({ props: { sessionId, action } }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
+  // Keyed by the card: a tick taken off one card never carries over to the next one.
+  const [offBy, setOffBy] = useState({ id: null, off: [] });
+  const off = offBy.id === action?.id ? offBy.off : [];
+  const setOff = (f) => setOffBy({ id: action.id, off: typeof f === 'function' ? f(off) : f });
+  const queued = useStore().sessions.find((s) => s.id === sessionId)?.actionQueued || 0;
   // A3: "auto-approve this kind from now on" — only meaningful for an action
   // raised by an agent session WITH a kind (stored in agent.json autoApprove).
   const [auto, setAuto] = useState(false);
@@ -69,11 +103,13 @@ function ActionCardView({ props: { sessionId, action } }) {
   const review = useReviewState(sessionId, action);
   if (!action || !Array.isArray(action.buttons)) return null;
   const canAuto = !!(action.agent && action.kind && action.kind !== 'review');
+  const batch = action.kind === 'outbound' && Array.isArray(action.outboundBatch) ? action.outboundBatch : null;
+  const ticked = batch ? batch.map((_, i) => i).filter((i) => !off.includes(i)) : null;
   const answer = async (value) => {
     setBusy(true);
     setErr(null);
     try {
-      await api.post(`/sessions/${sessionId}/action/answer`, { actionId: action.id, value, ...(canAuto && auto ? { autoApprove: true } : {}) });
+      await api.post(`/sessions/${sessionId}/action/answer`, { actionId: action.id, value, ...(batch && value === 'send' ? { items: ticked } : {}), ...(canAuto && auto ? { autoApprove: true } : {}) });
     } catch (e) {
       setErr(String(e?.message || e).replace(/^HTTP \d+ — /, ''));
       setBusy(false);
@@ -120,17 +156,28 @@ function ActionCardView({ props: { sessionId, action } }) {
         </button>
       }
     >
-      {action.prLink ? <PrLinkFacts t={t} sessionId={sessionId} pr={action.prLink} /> : <Prose className="mt-2">{action.prompt}</Prose>}
+      {action.prLink ? (
+        <PrLinkFacts t={t} sessionId={sessionId} pr={action.prLink} />
+      ) : batch ? (
+        <>
+          <Prose className="mt-2">{t('chat.batchTitle', { n: batch.length })}</Prose>
+          {action.why && <Prose dim className="mt-1">{action.why}</Prose>}
+          <BatchList items={batch} off={off} setOff={setOff} busy={busy} />
+        </>
+      ) : (
+        <Prose className="mt-2">{action.prompt}</Prose>
+      )}
       <div className="mt-2.5 flex flex-wrap gap-2">
         {action.buttons.map((b, i) => {
           const done = !!review?.approved && isApproveValue(b.value);
           return (
-            <Btn key={i} variant={variant(b.style)} disabled={busy || done} data-approve={review && isApproveValue(b.value) ? (done ? 'approved' : '') : undefined} onClick={() => answer(b.value)}>
-              {review && isApproveValue(b.value) && <Icon icon={faCheck} />} {action.prLink ? t(b.value === 'link' ? 'chat.prLinkYes' : 'chat.prLinkNo') : buttonLabel(t, review, b)}
+            <Btn key={i} variant={variant(b.style)} disabled={busy || done || (batch && b.value === 'send' && !ticked.length)} data-approve={review && isApproveValue(b.value) ? (done ? 'approved' : '') : undefined} onClick={() => answer(b.value)}>
+              {review && isApproveValue(b.value) && <Icon icon={faCheck} />} {action.prLink ? t(b.value === 'link' ? 'chat.prLinkYes' : 'chat.prLinkNo') : batch && b.value === 'send' ? t('chat.batchSend', { n: ticked.length }) : buttonLabel(t, review, b)}
             </Btn>
           );
         })}
       </div>
+      {queued > 0 && <div data-action-queued dir="auto" className={`mt-1.5 text-xs ${ACCENT.dim}`}>{t('chat.actionQueued', { n: queued })}</div>}
       {review && <div data-approve-effect="" dir="auto" className={`mt-1.5 text-xs ${ACCENT.dim}`}>{t(...review.effect)}</div>}
       {canAuto && (
         <label data-action-auto className={`mt-2.5 flex cursor-pointer items-center gap-1.5 text-xs ${ACCENT.fg}`}>

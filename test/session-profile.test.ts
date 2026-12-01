@@ -201,7 +201,7 @@ describe('per-session API scope', () => {
   test('its own session: plumbing yes, what the profile lacks no, unknown sub-routes no', () => {
     for (const [m, p] of [['GET', '/__api/sessions/me'], ['PATCH', '/__api/sessions/me'], ['POST', '/__api/sessions/me/policy/check'], ['GET', '/__api/sessions/me/policy'], ['POST', '/__api/sessions/me/report'], ['POST', '/__api/sessions/me/action'], ['POST', '/__api/sessions/me/artifacts'], ['POST', '/__api/sessions/me/desktop/act'], ['POST', '/__api/sessions/me/browser/open'], ['GET', '/__api/sessions/me/listeners']])
       expect(scope('me', m, p)).toBeNull();
-    for (const [m, p] of [['DELETE', '/__api/sessions/me'], ['POST', '/__api/sessions/me/listeners'], ['POST', '/__api/sessions/me/shared-desktop/acquire'], ['POST', '/__api/sessions/me/sign-in'], ['POST', '/__api/sessions/me/vault/fill'], ['POST', '/__api/sessions/me/adopt-agent'], ['POST', '/__api/sessions/me/action/answer'], ['POST', '/__api/sessions/me/delegate'], ['POST', '/__api/sessions/me/permission/answer'], ['POST', '/__api/sessions/me/merge']])
+    for (const [m, p] of [['DELETE', '/__api/sessions/me'], ['POST', '/__api/sessions/me/listeners'], ['POST', '/__api/sessions/me/shared-desktop/acquire'], ['POST', '/__api/sessions/me/sign-in'], ['POST', '/__api/sessions/me/vault/fill'], ['POST', '/__api/sessions/me/adopt-agent'], ['POST', '/__api/sessions/me/action/answer'], ['POST', '/__api/sessions/me/delegate'], ['POST', '/__api/sessions/me/permission/answer'], ['POST', '/__api/sessions/me/merge'], ['POST', '/__api/sessions/me/outbound/batch']])
       expect(scope('me', m, p)).toContain('restricted session');
   });
   test('other sessions: its parent (send only), its children (lifecycle + task/send), nobody else', () => {

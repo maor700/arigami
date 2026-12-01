@@ -12,6 +12,8 @@ import { providerForEngine, PROVIDER_IDS, PROVIDERS } from './lib/providers.js';
 import { isEngineId } from './lib/engine-driver.js';
 import type { EngineId } from './lib/engine-driver.js';
 import * as funnel from './funnel.js';
+import { raiseCard, dropCard } from './lib/action-queue.js';
+import type { Card, Cards } from './lib/action-queue.js';
 
 export { cfg, ensureConfigFile };
 
@@ -332,6 +334,8 @@ export interface Session {
   metadata: Record<string, unknown>;
   progress: unknown;
   action: unknown;
+  actionQueue?: unknown[]; // cards waiting behind `action` (lib/action-queue.ts); the wire carries actionQueued instead
+  actionQueued?: number; // wire-only (toWireSession)
   // VAULT1: an open sign-in card (lib/credentials.ts) — which fields, which origin; never a value.
   credentialRequest?: import('./lib/credentials.js').CredentialRequest | null;
   tabs: Tab[];
@@ -609,6 +613,10 @@ export function toWireSession(s: Session): Session {
   const hold = autoPlayHold(s);
   if (hold === 'action') out = { ...out, autoPlayHold: 'action' };
   else if (s.promptAutoPlay && playablePrompts(s).length) out = { ...out, autoPlayHold: null };
+  if (s.actionQueue) {
+    const { actionQueue, ...rest } = out;
+    out = { ...rest, actionQueued: actionQueue!.length };
+  }
   const result = s.metadata?.result as { state?: string; summary?: unknown } | undefined;
   if (
     result &&
@@ -816,6 +824,29 @@ const PATCHABLE = new Set([
   'folderId',
 ]);
 
+const cardsOf = (s: Session): Cards => ({ action: (s.action as Card) || null, queue: (s.actionQueue as Card[]) || [] });
+function setCards(s: Session, c: Cards): void {
+  s.action = c.action;
+  if (c.queue.length || s.actionQueue) s.actionQueue = c.queue;
+}
+
+/** Every pending card of a session, the shown one first. */
+export function pendingCards(s: Session | null): Card[] {
+  const c = s ? cardsOf(s) : { action: null, queue: [] };
+  return c.action ? [c.action, ...c.queue] : [];
+}
+
+/** Take one card down by id, shown or still waiting — never another card that came up meanwhile. */
+export function clearAction(id: string, actionId: string): void {
+  const s = getSession(id);
+  if (!s) return;
+  const before = s.action;
+  setCards(s, dropCard(cardsOf(s), actionId));
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+  if (s.action !== before) broadcast({ type: `action:${id}`, action: s.action });
+}
+
 export function patchSession(
   id: string,
   patch: Record<string, unknown> = {},
@@ -827,6 +858,7 @@ export function patchSession(
     if (!PATCHABLE.has(k)) continue;
     if (k === 'metadata')
       s.metadata = { ...s.metadata, ...(host ? (v as Record<string, unknown> || {}) : withoutHost(v && typeof v === 'object' ? v as Record<string, unknown> : {})) };
+    else if (k === 'action') setCards(s, v ? raiseCard(cardsOf(s), v as Card) : dropCard(cardsOf(s)));
     else (s as any)[k] = v;
   }
   // An archived controller can't manage anyone — demote its project folder.

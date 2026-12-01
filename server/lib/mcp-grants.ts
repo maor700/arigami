@@ -383,6 +383,12 @@ export async function callTool(name: string, tool: string, args: Record<string, 
   }
 }
 
+/** An approved send: the connection is checked first, then the call is made exactly ONCE — a retry after a timeout could send twice. */
+export async function callToolOnce(name: string, tool: string, args: Record<string, unknown>): Promise<any> {
+  await (await clientFor(name)).ping({ timeout: 10_000 }).catch(() => dropClient(name));
+  return await (await clientFor(name)).callTool({ name: tool, arguments: args || {} });
+}
+
 /** Close every client (host shutdown, tests). */
 export async function closeAll(): Promise<void> {
   const all = [...clients.values()];
