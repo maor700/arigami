@@ -66,6 +66,9 @@ actually finish. The real drain-and-wait (`cfg.host.drainTimeoutMs`, default
 So today, a raw external SIGTERM (a pod eviction, a rollout, `kubectl delete
 pod`, a node drain) does **not** wait for an in-flight turn — it kills it
 within about a second, same as it always has under systemd/launchd/pm2/Docker.
+The `sandbox` container's agent (`isolation.sandbox`) is different: told to stop, it ends the engines it started first, which
+takes up to about 8.5 s in the worst case (an engine that ignores SIGTERM: 5.5 s, then up to 3 s for what its session started
+elsewhere). Keep `terminationGracePeriodSeconds` above that; below it the container's end takes them.
 The chart still sets `terminationGracePeriodSeconds: 30` (some headroom past
 `drainTimeoutMs` for slower network-attached PVC I/O), but that number buys
 almost nothing today — it is not a substitute for wiring the cockpit's drain
@@ -496,3 +499,32 @@ reconcile/upgrades/backups — see `docs/CONTROL-PLANE.md` for those, and
    check the class's `reclaimPolicy` (Delete = "delete namespace deletes
    data", the intended tenant-delete semantics; Retain if you want an undo)
    and `allowVolumeExpansion` (local-path has none — size up front).
+
+## Isolation for restricted sessions (`isolation`, off by default)
+
+> **Do not run restricted sessions in a tenant yet.** `isolation.sandbox` puts all of a tenant's restricted sessions in one
+> container under one uid. They are kept from the host's files and secrets, but **not from each other**: one can read
+> another's work, home and process environment (engine credential, proxy credential, Arigami token) and act as it. The host refuses to start a
+> restricted session in this mode until each session is isolated on its own (docs/SANDBOX.md § Kubernetes).
+> Opt-in, per host, default off: `ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER=1` (chart: `extraEnv`).
+
+The tenant chart's `isolation` block hardens one tenant for restricted sessions (extensions/gatekeeper). With it off
+the chart renders exactly what it rendered before (checked with `helm template` against the previous chart). On, it
+applies to the whole tenant, Full sessions in it included:
+
+| piece | what it renders | what it closes |
+|---|---|---|
+| `gatekeeper` | a second container in the pod running `mcp/ext-serve.ts` with the gatekeeper's tools; its identities from a Secret you create out of band (`identitiesSecret`, key `identities.json`), its scope from a ConfigMap (`config`), its state on its own 1Gi claim; `ARIGAMI_EXT_REMOTE` on the host container | the bot credentials never exist in the host container (no file, no env), so no session can read them |
+| `noSudo` | `allowPrivilegeEscalation: false`, all capabilities dropped on the host container | the image's passwordless sudo (`sudo -n true` fails; the entrypoint already copes) |
+| `egressProxy` | the pod's NetworkPolicy allows only cluster DNS and this tenant's own squid; the squid (Deployment, Service, ConfigMap, Secret, NetworkPolicy named `arigami-egress-<id>`) runs in `egressProxy.namespace` and belongs to the release | outbound traffic is CONNECT to 443 on `sessionDomains`, plus `gatekeeperDomains` for the sidecar only (it authenticates to the proxy); IP literals, private ranges and the metadata endpoint are refused; the access log on the proxy's stdout is the evidence |
+| `sandbox` | restricted sessions' engines in a `sandbox` container (no secrets, no sudo, only the work roots of the disk, a packet filter that allows the host's API and the egress container on loopback and nothing else) and the egress proxy in an `egress` container — docs/SANDBOX.md § Kubernetes | the host container and Full sessions keep sudo and the pod's usual egress (use it with `noSudo: false` and `egressProxy.enabled: false`); restricted sessions can no longer read the host's files, use sudo or reach anything but their profile's egress. **Not** closed: one restricted session from another |
+
+Notes an operator should know:
+
+- `kubectl exec` / `kubectl cp` without `-c` still land in the host container (`kubectl.kubernetes.io/default-container`),
+  so the control plane's busy probe and backups are unchanged.
+- The proxy namespace must be one the installer may write to. The proxy's own NetworkPolicy matters there: every tenant
+  admits ingress from the edge namespace, so it lets only this tenant in and only public 443 out.
+- DNS stays allowed (the proxy and Kubernetes names need it), so DNS-tunnel exfiltration is not closed by this.
+- Turning it on for an existing tenant is a `helm upgrade` of that release (the pod restarts; the data volume is
+  untouched). Turning it off again is the same, and removes the proxy objects and the gatekeeper claim.

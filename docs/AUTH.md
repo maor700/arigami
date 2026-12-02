@@ -11,7 +11,7 @@ before is now reachable *by you only*.
 |---|---|---|
 | A browser | cookie `arigami_sid` (HttpOnly, SameSite=Lax, `Secure` when `ARIGAMI_PUBLIC_URL` is https, 30 days) | pairing code or OIDC login |
 | A `claude` or `codex` session the host spawned (MCP tools, `curl` from a skill, the review prompt) | `Authorization: Bearer $ARIGAMI_TOKEN` | injected by the host per session; dies with the session |
-| A host one-shot (skills analyze, memory, ladder digest, voice, health) | none — it never calls the host | `server/lib/oneshot.ts` |
+| A host one-shot (skills analyze, memory, ladder digest, voice, health) | none — it never calls the host (a restricted session's own summaries run in its sandbox, also with none) | `server/lib/oneshot.ts` |
 | A session's own one-shot (explain, review, summary, inbox drafts) | `Bearer $ARIGAMI_TOKEN` (the session's) | `runHeadless` in `server/claude.js` |
 | A CLI or script you write | `Bearer arigami_pat_…` | Settings → Users & access → API tokens (admin) |
 

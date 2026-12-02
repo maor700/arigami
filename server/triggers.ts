@@ -19,6 +19,7 @@ import path from 'node:path';
 import { broadcast } from './bus.js';
 import { cfg, nano } from './state.js';
 import * as state from './state.js';
+import { attachedProfile } from './session-profile.js';
 import * as cronSchedule from './cron-schedule.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { TRIGGERS_SCHEMA } from './lib/state-schemas.js';
@@ -91,6 +92,7 @@ export interface CronTrigger {
   engine?: string; // 'claude' | 'codex' | '' (= the agent's engine, else cfg.defaultEngine) — isolated runs only
   createdAt: string;
   createdBySessionId?: string | null; // provenance; also what the create-guard checks upstream
+  restricted?: true; // created by a restricted session: its runs need the binding taken then (session-profiles.json trigger:<id>)
   lastRun: number | null; // ms epoch of the last fire attempt
   lastError?: string | null;
   runs: CronRun[]; // bounded run history (see MAX_CRON_RUNS)
@@ -115,6 +117,8 @@ export interface PendingItem {
   folderId?: string | null;
   folderName?: string | null;
   engine?: string; // 'claude' (default) | 'codex' — which CLI the started session runs on
+  profile?: string; // the permissions profile it starts with (session-profile.ts); unset = Full
+  adjust?: import('./session-profile.js').ProfileSpec; // …as adjusted for it alone
 }
 
 interface QueueSettings {
@@ -391,7 +395,7 @@ export function deferTicket(
   ticket: string,
   title?: string,
   prompt?: string,
-  opts?: { skill?: string; model?: string; effort?: string; engine?: string; folderId?: string | null; folderName?: string | null; permissionMode?: string }
+  opts?: { skill?: string; model?: string; effort?: string; engine?: string; folderId?: string | null; folderName?: string | null; permissionMode?: string; profile?: string; adjust?: PendingItem['adjust'] }
 ): PendingItem | null {
   const up = String(ticket || '').toUpperCase();
   if (!up) return null;
@@ -410,6 +414,8 @@ export function deferTicket(
     folderId: opts?.folderId,
     folderName: opts?.folderName,
     ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+    ...(opts?.profile ? { profile: opts.profile } : {}),
+    ...(opts?.adjust ? { adjust: opts.adjust } : {}),
   });
   persist();
   emitPending();
@@ -429,6 +435,8 @@ export function deferEmpty(opts: {
   folderId?: string | null;
   folderName?: string | null;
   engine?: string;
+  profile?: string;
+  adjust?: PendingItem['adjust'];
 }): PendingItem {
   enqueue({
     kind: 'empty',
@@ -442,6 +450,8 @@ export function deferEmpty(opts: {
     engine: opts.engine,
     folderId: opts.folderId,
     folderName: opts.folderName,
+    ...(opts.profile ? { profile: opts.profile } : {}),
+    ...(opts.adjust ? { adjust: opts.adjust } : {}),
     triggerId: null,
     triggerName: 'Manual',
   });
@@ -472,6 +482,8 @@ export async function startPending(
       engine: item.engine,
       folderId: item.folderId,
       folderName: item.folderName,
+      profile: item.profile,
+      adjust: item.adjust,
       metadata: { fromQueue: true },
     });
     db.pending = db.pending.filter((p) => p.id !== id);
@@ -511,6 +523,8 @@ export async function startPending(
     permissionMode: item.permissionMode,
     folderId: folder?.folderId,
     folderName: folder?.folderName,
+    profile: item.profile,
+    adjust: item.adjust,
     metadata: {
       fromQueue: true,
       ...(item.triggerId
@@ -586,6 +600,7 @@ export async function createTrigger(input: {
   folderId?: string | null;
   folderName?: string | null;
   engine?: string;
+  attach?: (id: string) => void;
 }): Promise<LinearFilterTrigger> {
   const t: LinearFilterTrigger = {
     id: 'trig_' + nano(),
@@ -618,6 +633,7 @@ export async function createTrigger(input: {
     // Couldn't reach Linear yet — leave unprimed; the first good poll primes it.
     t.lastError = (e as Error).message;
   }
+  input.attach?.(t.id);
   db.triggers.set(t.id, t);
   tlog(
     t.id,
@@ -780,6 +796,9 @@ async function fireCron(
     const api = await import('./api.js');
 
     if (t.sessionMode === 'isolated') {
+      // never Full in its place: the binding is the owner's to give back
+      if ((t.restricted || (t.createdBySessionId && (state.getSession(t.createdBySessionId) as any)?.profile)) && !attachedProfile(`trigger:${t.id}`))
+        throw new Error('a restricted session created this trigger and its permissions are no longer bound to it — bind a profile to it (Settings › Permissions), or delete it');
       // No explicit memory-bootstrap call here: claude.js's writeUserMessage
       // already prepends the USER.md/MEMORY.md snapshot to a fresh (non-resumed)
       // session's first message unconditionally (M1.3) — startEmptySession below
@@ -882,6 +901,7 @@ export async function createCronTrigger(input: {
   folderName?: string | null;
   engine?: string;
   createdBySessionId?: string;
+  attach?: (id: string) => void;
 }): Promise<CronTrigger> {
   // Guard against runaway scheduling loops (lesson from OpenClaw #21775 /
   // Hermes allow_agent_scheduling:false): a session spawned BY a cron fire
@@ -941,10 +961,12 @@ export async function createCronTrigger(input: {
     folderName: input.folderName,
     createdAt,
     createdBySessionId: input.createdBySessionId || null,
+    ...(input.createdBySessionId && (state.getSession(input.createdBySessionId) as any)?.profile ? { restricted: true as const } : {}),
     lastRun: null,
     lastError: null,
     runs: [],
   };
+  input.attach?.(t.id);
   db.triggers.set(t.id, t);
   tlog(t.id, 'info', `armed — next run ${new Date(nextRun).toISOString()}`);
   persist();

@@ -23,6 +23,10 @@ export function isOutbound(tool: string, declared: string[] = []): boolean {
   return declared.includes(tool) || OUTBOUND_RE.test(tool);
 }
 
+/** The rule mcp/ext-mcp.js applies to an extension's tools. */
+export const isExtOutbound = (tool: string, declared: unknown): boolean =>
+  (Array.isArray(declared) && declared.map(String).includes(tool)) || /(^|_)(send|post|reply|comment|publish|tweet|email|dm|notify)(_|$)/i.test(tool);
+
 export interface OutboundExec {
   /** How the host performs the send once approved. */
   via: 'whatsapp' | 'ext' | 'composio' | 'mcp' | 'call' | 'sms'; // call/sms: stage 4a, server/voice-outbound.ts

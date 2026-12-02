@@ -1,0 +1,26 @@
+{
+  "npm": [
+    "registry.npmjs.org",
+    "registry.yarnpkg.com"
+  ],
+  "pypi": [
+    "pypi.org",
+    "files.pythonhosted.org"
+  ],
+  "github": [
+    "github.com",
+    "api.github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "raw.githubusercontent.com"
+  ],
+  "crates": [
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io"
+  ],
+  "go": [
+    "proxy.golang.org",
+    "sum.golang.org"
+  ]
+}

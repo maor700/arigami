@@ -33,6 +33,8 @@
 // answer: keep.
 import fs from 'node:fs';
 import path from 'node:path';
+import { locateRepo } from './git-locate.js';
+import { hostArgs, isWritten, plainGit, routeWritten } from './written-tree.js';
 
 export type WorktreeVerdict =
   | { action: 'remove'; dir: string; branch: string | null; main: string }
@@ -80,17 +82,11 @@ export interface InspectOptions {
   github?: GitHubProbe | null;
 }
 
-function git(cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
-  try {
-    const r = Bun.spawnSync(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
-    return {
-      ok: r.success,
-      out: new TextDecoder().decode(r.stdout).trim(),
-      err: new TextDecoder().decode(r.stderr).trim(),
-    };
-  } catch (e) {
-    return { ok: false, out: '', err: (e as Error).message };
-  }
+// In a tree a restricted session wrote, git runs in a sandbox or not at all (lib/written-tree.ts) — never on the host.
+async function git(cwd: string, args: string[], extraRw?: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+  const routed = await routeWritten(cwd, ['git', ...args], { timeoutMs: 30_000, ...(extraRw ? { extraRw } : {}) });
+  if (routed) return { ok: routed.code === 0, out: routed.out.trim(), err: routed.err.trim() };
+  return plainGit(cwd, await hostArgs(cwd, args), 30_000);
 }
 
 /** Session metadata → hints. Tolerates anything. */
@@ -164,9 +160,9 @@ export const ghProbe: GitHubProbe = async ({ slug, sha, prNumber }) => {
 /** true when GitHub has HEAD in a PR; otherwise why not (null = not asked). */
 async function onGitHub(dir: string, hints: ReapHints, probe: GitHubProbe | null): Promise<true | string | null> {
   if (!probe) return null;
-  const sha = git(dir, ['rev-parse', 'HEAD']).out;
+  const sha = (await git(dir, ['rev-parse', 'HEAD'])).out;
   if (!/^[0-9a-f]{40,64}$/.test(sha)) return null;
-  const slug = hints.repo || githubSlug(git(dir, ['remote', 'get-url', 'origin']).out);
+  const slug = hints.repo || githubSlug((await git(dir, ['remote', 'get-url', 'origin'])).out);
   if (!slug) return null;
   const r = await probe({ slug, sha, prNumber: hints.prNumber || null });
   if (!r.ok) return `GitHub could not confirm: ${r.err}`;
@@ -187,16 +183,27 @@ export async function inspect(dir: string, opts: InspectOptions = {}): Promise<W
   }
   if (!isLinked) return { action: 'not-a-worktree', dir };
 
-  const common = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (!common.ok || !common.out) return { action: 'not-a-worktree', dir };
-  const main = path.dirname(common.out);
+  // A written tree's answers are its session's: its main repo is read from the disk layout (no git), and it must be
+  // written too — else a pointer could aim `worktree remove` / `branch -D` at a repo no restricted session touched.
+  const written = isWritten(dir);
+  let main: string;
+  if (written) {
+    const r = locateRepo(dir);
+    if (!r || r.commonDir === r.gitDir) return { action: 'not-a-worktree', dir };
+    main = path.dirname(r.commonDir);
+    if (!isWritten(main)) return { action: 'keep', dir, branch: null, reasons: ['written by a restricted session, with its git data in another repo: remove it by hand'] };
+  } else {
+    const common = await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    if (!common.ok || !common.out) return { action: 'not-a-worktree', dir };
+    main = path.dirname(common.out);
+  }
 
-  const branchR = git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const branch = branchR.ok && branchR.out ? branchR.out : null;
+  const branchR = await git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = branchR.ok && branchR.out && !branchR.out.startsWith('-') ? branchR.out : null;
   const hints = opts.hints || {};
 
   const reasons: string[] = [];
-  const st = git(dir, ['status', '--porcelain']);
+  const st = await git(dir, ['status', '--porcelain']);
   if (!st.ok) reasons.push(`git status failed: ${st.err || 'unknown error'}`);
   else if (st.out) {
     const n = st.out.split('\n').length;
@@ -207,10 +214,10 @@ export async function inspect(dir: string, opts: InspectOptions = {}): Promise<W
   // must not vouch for its own commits.
   const refs = ['--remotes', '--tags', '--glob=refs/pull/*', ...(branch ? [`--exclude=${branch}`] : []), '--branches'];
   if (hints.prNumber && hints.reviewedSha) {
-    const v = git(dir, ['rev-parse', '--verify', '--quiet', `${hints.reviewedSha}^{commit}`]);
+    const v = await git(dir, ['rev-parse', '--verify', '--quiet', `${hints.reviewedSha}^{commit}`]);
     if (v.ok && v.out) refs.push(v.out);
   }
-  const uniq = git(dir, ['rev-list', '--count', 'HEAD', '--not', ...refs]);
+  const uniq = await git(dir, ['rev-list', '--count', 'HEAD', '--not', ...refs]);
   if (!uniq.ok) reasons.push(`could not tell whether HEAD is pushed: ${uniq.err || 'unknown error'}`);
   else if (Number(uniq.out) > 0) {
     const n = Number(uniq.out);
@@ -230,17 +237,19 @@ export async function reap(dir: string, opts: InspectOptions = {}): Promise<Work
   if (v.action === 'not-a-worktree') return { dir, outcome: 'not-a-worktree' };
   if (v.action === 'keep') return { dir, outcome: 'kept', reasons: v.reasons };
 
-  const rm = git(v.main, ['worktree', 'remove', '--force', dir]);
+  const rm = await git(v.main, ['worktree', 'remove', '--force', dir], [dir]);
+  // a written tree is removed by its sandbox or stays: the host deletes no path in a place a session can rearrange
+  if (!rm.ok && isWritten(v.main)) return { dir, outcome: 'failed', error: rm.err };
   if (!rm.ok) {
     // git refuses on a locked or half-registered worktree. Only fall back to a
     // plain delete once inspect() has already proven there is nothing unique.
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      await fs.promises.rm(dir, { recursive: true, force: true });
     } catch (e) {
       return { dir, outcome: 'failed', error: `${rm.err}; rm: ${(e as Error).message}` };
     }
   }
-  git(v.main, ['worktree', 'prune']);
+  await git(v.main, ['worktree', 'prune']);
 
   let branchDeleted = false;
   if (v.branch) {
@@ -248,7 +257,7 @@ export async function reap(dir: string, opts: InspectOptions = {}): Promise<Work
     // (or is in a PR on GitHub). -D rather than -d because "merged" to git
     // means merged into the MAIN checkout's HEAD, which says nothing about a
     // pushed feature branch.
-    branchDeleted = git(v.main, ['branch', '-D', v.branch]).ok;
+    branchDeleted = (await git(v.main, ['branch', '-D', v.branch])).ok;
   }
   return { dir, outcome: 'removed', branchDeleted };
 }

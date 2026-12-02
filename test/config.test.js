@@ -82,3 +82,18 @@ test('ARIGAMI_SCREEN_ENABLED=0 still forces screen off on linux', () => {
   expect(r.ok).toBe(true);
   expect(r.out[0].enabled).toBe(false);
 });
+
+// PR #12 review: every ARIGAMI_SANDBOX_* knob on its own leaves the rest of the file's sandbox block as it is.
+test('a sandbox env knob keeps the mode the config file set; without one the default holds, and the env mode wins', () => {
+  const load = (sandbox, env) => {
+    const dir = tmpDir('arigami-cfg-');
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(sandbox ? { sandbox } : {}));
+    const r = runInChild("const {cfg}=await import('./server/lib/config.js');emit(cfg.sandbox);", { ARIGAMI_DIR: dir, ...env });
+    expect(r.ok).toBe(true);
+    return r.out[0];
+  };
+  const knobs = { ARIGAMI_SANDBOX_AGENT: '127.0.0.1:1', ARIGAMI_SANDBOX_EGRESS: 'x:1', ARIGAMI_SANDBOX_SERVER_PORTS: '5000-5010', ARIGAMI_SANDBOX_WORK_ROOTS: '/w', ARIGAMI_SANDBOX_DOCKER: '/usr/bin/docker', ARIGAMI_SANDBOX_IMAGE: 'i', ARIGAMI_SANDBOX_HOST_LISTEN: 'h', ARIGAMI_SANDBOX_HOST_TARGET: 't', ARIGAMI_SANDBOX_OUTSIDE_NETWORK: 'n', ARIGAMI_SANDBOX_SUBNET: 's', ARIGAMI_SANDBOX_DNS: '1.1.1.1', ARIGAMI_SANDBOX_PATH_MAP: '/a=/b', ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER: '1' };
+  for (const [k, v] of Object.entries(knobs)) expect([k, load({ mode: 'docker', memory: '9g' }, { [k]: v })]).toMatchObject([k, { mode: 'docker', memory: '9g' }]);
+  expect(load(null, { ARIGAMI_SANDBOX_IMAGE: 'i' })).toMatchObject({ mode: 'off', image: 'i' });
+  expect(load({ mode: 'docker', image: 'f' }, { ARIGAMI_SANDBOX: 'off', ARIGAMI_SANDBOX_IMAGE: 'e' })).toMatchObject({ mode: 'off', image: 'e' });
+}, 60_000);

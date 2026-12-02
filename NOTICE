@@ -14,6 +14,13 @@ This product includes or is derived from the following third-party work:
   Mozilla Public License 2.0. noVNC is not modified; it is consumed as a
   dependency.
 
+- QuickJS (https://bellard.org/quickjs, MIT) with the quickjs-emscripten wrapper
+  (https://github.com/justjake/quickjs-emscripten, MIT), used as npm packages to
+  run permission scripts. The WebAssembly also contains parts of musl (MIT),
+  dlmalloc (public domain) and LLVM compiler-rt (Apache-2.0 with LLVM
+  exceptions), linked in by Emscripten (MIT / University of Illinois).
+  scripts/quickjs-wasm.sh builds the same bytes from source.
+
 - whatsapp-mcp (https://github.com/lharries/whatsapp-mcp) — an optional,
   separately installed MCP server that Arigami can connect to. It is not
   bundled with this repository. Licensed under the MIT License.

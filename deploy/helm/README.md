@@ -48,7 +48,7 @@ storage class's reclaim policy if that's not what you want).
 | `podSecurityContext` | non-root, `fsGroup: 1000` | **0.2.0 default.** The pod no longer starts as root: `fsGroup` hands the volume over already owned, so the pod starts unprivileged. `{}` restores the root-then-gosu start. |
 | `containerSecurityContext` | `allowPrivilegeEscalation: true`, drop ALL + add SETUID/SETGID/CHOWN/FOWNER/DAC_OVERRIDE | The workspace owner has passwordless `sudo` in the image (so `sudo apt-get install` works). Those capabilities sit in the bounding set only — uid 1000 has none effective until it goes through sudo. `baseline` Pod Security Standard. `allowPrivilegeEscalation: false` + `drop: [ALL]` disables sudo for a locked-down tenant. |
 | `replicaCount` | `1` | **never raise this.** 1 = running, 0 = scaled-to-zero/dormant (K8S-3). Arigami is a stateful singleton (`server/state.ts`) |
-| `terminationGracePeriodSeconds` | `30` | see docs/K8S.md "Graceful shutdown, honestly" — today's SIGTERM handler exits in ~1s regardless, this is headroom not a guarantee |
+| `terminationGracePeriodSeconds` | `30` | see docs/K8S.md "Graceful shutdown, honestly" — today's SIGTERM handler of the host exits in ~1s regardless, this is headroom not a guarantee. With `isolation.sandbox` the sandbox agent takes up to about 8.5s to end its engines: keep this above that |
 | `resources.requests` / `.limits` | `1CPU/2Gi` / `4CPU/8Gi` | measured on the live host 2026-09-01 (PRD §2): idle ≈150MB, one session ≈1-1.3GB, a heavy user 2.5-3.5GB. OOMKill mid-task is the #1 K8s-only failure mode (docs/DOCKER.md) |
 | `persistence.enabled` | `true` | `false` only for a throwaway/CI pod — no PVC, `emptyDir` instead, **all state lost on pod delete** |
 | `persistence.accessModes` | `[ReadWriteOnce]` | never RWX — one writer (SQLite, worktrees) |
@@ -69,6 +69,7 @@ storage class's reclaim policy if that's not what you want).
 | `orgHost` | `false` | renders `ARIGAMI_ORG_HOST=1`: this tenant registers the profile's `scope: org` cron jobs. One org host per organisation, or every org job runs once per org host |
 | `secretEnv` / `existingSecret` | `{}` / `""` | `secretEnv` has the chart create a `Secret` from plain values (fine for a throwaway tenant, avoid for real ones — it goes through `--set`/shell history); `existingSecret` points at one your provisioner/external-secrets already created |
 | `podSecurityContext` | `{}` | left to the image's own entrypoint — `docker/entrypoint.sh` starts as root ON PURPOSE (first-boot PVC chown) then drops to `node` itself via `gosu`. Forcing `runAsNonRoot: true` here breaks that on a fresh PVC. `ci/stub-values.yaml` sets it for the (unprivileged) stub image, since that one has no such constraint |
+| `isolation.*` | `enabled: false` | hardening for restricted sessions, the whole tenant: the gatekeeper as a sidecar (`gatekeeper.identitiesSecret` required — a Secret with `identities.json`, created out of band), no sudo (`noSudo`), and an egress allowlist through a per-tenant squid in `egressProxy.namespace` (`sessionDomains`, `gatekeeperDomains`). Off = the render is unchanged. See docs/K8S.md "Isolation for restricted sessions" |
 
 ## `ci/stub-values.yaml`
 

@@ -7,6 +7,8 @@ import { api } from '../lib/api.js';
 import { useStore, changesExplanationsOf, ensureChangesExplanations } from '../lib/store.js';
 import { explanationsKey } from '../lib/resume.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { openInEditor } from '../lib/openEditor.js';
 import { defaultChangesMode, explanationSwitchOffer, newestExplanation, changesQuery, loadDefaultBase, saveDefaultBase, filterBaseRefs } from '../lib/changesMode.js';
 import { Truncate } from './Truncate.jsx';
 import { DiffView } from './DiffView.jsx';
@@ -444,12 +446,21 @@ export default function ChangesTab({ session, active }) {
   };
   // Open the session's worktree in the local desktop editor (VS Code).
   const [opening, setOpening] = useState(false);
-  const openEditor = () => {
+  const openEditor = async () => {
     setOpening(true);
-    api.post(`/sessions/${session.id}/open-editor`, {})
-      .then((r) => { if (r?.error) toastError(t('chat.couldntOpenEditor', { err: r.error })); })
-      .catch((e) => toastError(t('chat.couldntOpenEditor', { err: e?.message || e })))
-      .finally(() => setTimeout(() => setOpening(false), 1200));
+    const confirm = (dir) => confirmDialog({
+      title: t('chat.editorWrittenTitle'), body: t('chat.editorWrittenBody', { dir }),
+      confirmLabel: t('chat.editorWrittenOpen'), cancelLabel: t('chat.cancel'), danger: true,
+    });
+    try {
+      const r = await openInEditor({ post: api.post, confirm, sessionId: session.id });
+      if (r.told) toastError(t('chat.editorWrittenOwnerOnly'));
+      else if (r.error) toastError(t('chat.couldntOpenEditor', { err: r.error }));
+    } catch (e) {
+      toastError(t('chat.couldntOpenEditor', { err: e?.message || e }));
+    } finally {
+      setTimeout(() => setOpening(false), 1200);
+    }
   };
 
   // Always explicit — the server's default-mode guess (session has a

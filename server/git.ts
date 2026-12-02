@@ -1,12 +1,25 @@
 import fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { HOME } from './lib/platform.js';
+import { hostArgs, routeWritten } from './lib/written-tree.js';
 
 // Local copy of state.ts's untildify — kept here so git helpers don't import the
 // state singleton (and so test files can import git.js without racing the
 // ARIGAMI_STATE_FILE binding, per the convention in test/listeners.test.js).
 const untildify = (p: string | null | undefined): string | null | undefined =>
   p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p;
+
+// A restricted session's git/install must run in ITS sandbox, never on the host (its .git/config, hooks, filters and
+// package.json scripts would execute as the host — a sandbox escape). This
+// hook is wired at boot (server/index.ts → lib/sandbox.ts routeRun); it returns null for a Full/unsandboxed cwd, so
+// the host path below is byte-identical for them. Kept as a hook so git.ts imports no state/sandbox module (the
+// default needs only the registry, lib/taint.ts).
+export interface SandboxRunResult { code: number; out: string; err: string; unavailable?: string }
+type SandboxRun = (cwd: string, argv: string[], opts?: { timeoutMs?: number; extraRw?: string[]; needsNet?: boolean }) => Promise<SandboxRunResult | null>;
+// Not wired (or wired to nothing): lib/written-tree.ts decides — refused in a tree a restricted session wrote.
+let sandboxRun: SandboxRun = routeWritten;
+export const setSandboxRun = (fn: SandboxRun | null): void => { sandboxRun = fn || routeWritten; };
 
 // ---- Type Definitions ----
 
@@ -91,8 +104,24 @@ interface Session {
 
 // ---- Git Helper ----
 
+/**
+ * In what the owner reads (Changes, the diff, the PR status), git that could NOT be run — a written folder with no sandbox, the
+ * sandbox down, a timeout — is an error with its reason, not "no repository", "clean" or an empty diff. Every other caller gets
+ * a failed call, as ever.
+ */
+const telling = new AsyncLocalStorage<boolean>();
+
 async function git(cwd: string, args: string[]): Promise<GitResult> {
-  const proc = Bun.spawn(['git', '-C', cwd, ...args], {
+  {
+    // A restricted session's tree: run git in its sandbox. stdout is what every caller reads (as on the host path).
+    // For `worktree add/remove`, the target dir is a sibling path — name the absolute args as extra mounts (docker;
+    // a sidecar already shares the whole work root).
+    const extraRw = args[0] === 'worktree' ? args.filter((a) => path.isAbsolute(a)) : undefined;
+    const r = await sandboxRun(cwd, ['git', ...args], extraRw ? { extraRw } : undefined);
+    if (r?.unavailable && telling.getStore()) throw new Error(r.unavailable);
+    if (r) return { out: r.out, code: r.code };
+  }
+  const proc = Bun.spawn(['git', '-C', cwd, ...(await hostArgs(cwd, args))], {
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -141,6 +170,11 @@ interface WorktreeAddResult {
 // dependencies is still handed back usable.
 async function installDeps(dir: string): Promise<DepInstallResult> {
   if (!fs.existsSync(path.join(dir, 'package.json'))) return { ran: false, ok: true };
+  {
+    // A restricted session's worktree: install in its sandbox, so package.json install scripts never run as the host.
+    const r = await sandboxRun(dir, ['bun', 'install', '--frozen-lockfile'], { timeoutMs: 300_000, needsNet: true });
+    if (r) return r.code === 0 ? { ran: true, ok: true } : { ran: true, ok: false, error: r.err.trim() || `bun install failed (${r.code})` };
+  }
   const proc = Bun.spawn(['bun', 'install', '--frozen-lockfile'], {
     cwd: dir,
     stdout: 'pipe',
@@ -166,6 +200,9 @@ export async function repoCommonRoot(dir: string): Promise<string | null> {
   const toplevel = await git(dir, ['rev-parse', '--show-toplevel']);
   return toplevel.code === 0 ? toplevel.out.trim() || null : null;
 }
+
+/** The same; git that could not be run there throws its reason (`telling`). */
+export const repoCommonRootTold = (dir: string): Promise<string | null> => telling.run(true, () => repoCommonRoot(dir));
 
 // `git worktree add` a fresh branch off `base`, used to isolate a mutating worker.
 // Returns the absolute worktree dir + the branch name. Idempotent-ish: if the
@@ -414,7 +451,13 @@ async function resolveSessionBase(
 
 // ---- PR & Changes ----
 
-export async function prStatus(
+export function prStatus(
+  s: Session,
+  baseOverride?: string | null
+): Promise<PRStatusResult> {
+  return telling.run(true, () => prStatusOf(s, baseOverride));
+}
+async function prStatusOf(
   s: Session,
   baseOverride?: string | null
 ): Promise<PRStatusResult> {
@@ -554,7 +597,14 @@ function sumOrNull(a: number | null, b: number | null): number | null {
   return a + b;
 }
 
-export async function changesFor(
+export function changesFor(
+  s: Session,
+  mode: string | null | undefined,
+  baseOverride?: string | null
+): Promise<ChangesForResult> {
+  return telling.run(true, () => changesForOf(s, mode, baseOverride));
+}
+async function changesForOf(
   s: Session,
   mode: string | null | undefined,
   baseOverride?: string | null
@@ -726,7 +776,15 @@ export async function changeIdentity(
   return (await changesFor(s, mode, baseOverride)).identity || null;
 }
 
-export async function changeDiff(
+export function changeDiff(
+  s: Session,
+  relPath: string | null | undefined,
+  mode: string | null | undefined,
+  baseOverride?: string | null
+): Promise<ChangeDiffResult> {
+  return telling.run(true, () => changeDiffOf(s, relPath, mode, baseOverride));
+}
+async function changeDiffOf(
   s: Session,
   relPath: string | null | undefined,
   mode: string | null | undefined,

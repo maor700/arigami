@@ -711,6 +711,13 @@ export async function createArigamiServer(env = process.env) {
       },
     },
     {
+      name: 'propose_pull_request',
+      restrictedOnly: true,
+      description: 'Tell the owner which pull request you opened for this session\'s work: pass its GitHub url. The owner confirms it once on a card; from then on it is this session\'s pull request (Changes, Approve, Merge on GitHub). Go on working: a [host] line tells you the answer. The host does not check the url for you: propose one that is open, and only your own.',
+      inputSchema: obj({ url: { type: 'string', description: 'https://github.com/<owner>/<repo>/pull/<number>' }, ...SID_PROP }, ['url']),
+      run: (a) => api('POST', `/__api/sessions/${sid(a)}/pull-request`, { url: a.url }),
+    },
+    {
       name: 'register_listener',
       description:
         'Arm a deterministic poller for an external event this session is waiting on, so you can stop working and be woken when something happens — instead of polling yourself. ' +
@@ -1335,6 +1342,22 @@ export async function createArigamiServer(env = process.env) {
       run: (a) => api('GET', `/__api/memory/get?path=${encodeURIComponent(a.path)}`),
     },
     {
+      name: 'propose_permission_script',
+      description:
+        'Hand in a DRAFT of a permission script for one tool of a connection, when argument rules cannot say it. It is not active: the owner ' +
+        'reviews, tries and activates it under Settings › Permissions. code: ONE function (call, session, lookup) => ({ allow, reason }) — ' +
+        'call = {connection, tool, args}; lookup(tool, args) reaches READ tools of that connection only; no imports, network or files. ' +
+        'samples: calls for the owner to try it on.',
+      inputSchema: obj({
+        connection: { type: 'string', description: 'The MCP server name, e.g. "linear"' },
+        tool: { type: 'string' },
+        code: { type: 'string' },
+        note: { type: 'string', description: 'What it enforces, in one line' },
+        samples: { type: 'array', items: { type: 'object', properties: { args: { type: 'object' }, expect: { type: 'string', enum: ['allow', 'block'] } }, required: ['args'] } },
+      }, ['connection', 'tool', 'code']),
+      run: (a) => api('POST', '/__api/session-profiles/drafts', { connection: a.connection, tool: a.tool, code: a.code, note: a.note, samples: a.samples }),
+    },
+    {
       name: 'skill_propose',
       description:
         'Propose a change to a skill (or a brand-new one) for HUMAN review — writes ONLY to a staging area ' +
@@ -1500,7 +1523,7 @@ export async function createArigamiServer(env = process.env) {
   }
   async function refreshHidden() {
     const id = env.ARIGAMI_SESSION_ID;
-    if (!env.ARIGAMI_AGENT || !id) return (hiddenTools = null);
+    if ((!env.ARIGAMI_AGENT && !env.ARIGAMI_PROFILE) || !id) return (hiddenTools = null);
     try {
       const r = await api('GET', `/__api/sessions/${id}/policy?names=${encodeURIComponent(TOOLS.map((t) => t.name).join(','))}`);
       hiddenTools = Array.isArray(r.hidden) && r.hidden.length ? new Set(r.hidden) : null;
@@ -1513,7 +1536,7 @@ export async function createArigamiServer(env = process.env) {
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     await refreshHidden();
     return {
-      tools: TOOLS.filter((t) => !isHidden(t.name)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      tools: TOOLS.filter((t) => !isHidden(t.name) && (!t.restrictedOnly || env.ARIGAMI_PROFILE)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     };
   });
 
@@ -1524,7 +1547,7 @@ export async function createArigamiServer(env = process.env) {
     if (LOGIN_INTERNAL.has(tool.name))
       return { content: [{ type: 'text', text: `error: "${tool.name}" is internal to sign_in now — call sign_in({site, reason}) and follow its answer` }], isError: true };
     if (hiddenTools?.has(tool.name))
-      return { content: [{ type: 'text', text: `error: tool "${tool.name}" is not in this agent's allowlist (ask the human with request_action)` }], isError: true };
+      return { content: [{ type: 'text', text: `error: tool "${tool.name}" is not in this ${env.ARIGAMI_PROFILE ? "session's profile. It stays blocked: do not wait or ask — continue another way, or report what you could not do" : "agent's allowlist (ask the human with request_action)"}` }], isError: true };
     try {
       const result = await tool.run(req.params.arguments || {});
       return { content: toMcpContent(result) };

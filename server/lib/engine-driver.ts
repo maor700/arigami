@@ -27,6 +27,8 @@ export type EnginePermissions =
 
 export interface EngineDriver {
   readonly id: EngineId;
+  /** Declares that this engine runs inside the sandbox (lib/sandbox.ts). Absent = a restricted session on it is refused. */
+  readonly sandbox?: true;
   /** Runs synchronously before spawn (codex writes $CODEX_HOME/config.toml here); claude's is a no-op. */
   prepare(session: Session, opts: { resume: boolean }): void;
   /** sessionId is already resolved by the caller; this only arranges it into argv. */

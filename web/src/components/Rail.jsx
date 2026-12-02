@@ -56,6 +56,7 @@ import {
 import { Truncate } from './Truncate.jsx';
 import { AgentAvatar } from './AgentCard.jsx';
 import LadderBadge from './LadderBadge.jsx';
+import { RestrictedBadge } from './permissions/ProfileBits.jsx';
 import { openAgent, deleteAgentConfirmed } from './DelegatedLine.jsx';
 import { untilTime, nextCronFor } from './RoutineList.jsx';
 import { UsageMini } from './Usage.jsx';
@@ -481,6 +482,7 @@ function Row({ session, selected, onSelect, onArchive, onRestore, onRestart, onD
                 )}
                 {/* LADDER1: quietly says the session is on a weaker rung (server-derived claude.ladder). */}
                 <LadderBadge session={session} compact />
+                <RestrictedBadge session={session} compact />
                 {/* One indicator, by priority: needs you (pill) › waiting (badge) › working (spinner, on the meta line) › status word. */}
                 {screenReq ? (
                   <NeedsYouPill title={t('rail.screenNeedsYou')} icon={Monitor}>{t('rail.screenNeedsYouShort')}</NeedsYouPill>
