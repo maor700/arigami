@@ -892,6 +892,22 @@ export async function createArigamiServer(env = process.env) {
       run: (a) => api('POST', '/__api/whatsapp/tool', { tool: a.tool, args: a.args || {}, why: a.why }),
     },
     {
+      name: 'send_batch',
+      description:
+        'Put SEVERAL messages to people on ONE approval card (comments, WhatsApp, Slack, email — up to 100). The owner sees every item verbatim, can untick any, and presses Send once; only then does the host make each call, in order, with exactly the args you gave. ' +
+        'Nothing is sent by this call: on {pending:true} stop and wait for one "[host] …" message with a result per item. ' +
+        'server + tool = the same tool you would call directly: mcp__linear__save_comment → {server:"linear", tool:"save_comment", args}; mcp__composio-mcp__GMAIL_SEND_EMAIL → server "composio-mcp"; an extension → "ext-<name>"; WhatsApp → {server:"whatsapp", tool:"send_message", args:{recipient, message}}. ' +
+        'If any item is invalid no card is filed and the error names it.',
+      inputSchema: obj({
+        items: {
+          type: 'array',
+          items: obj({ server: { type: 'string' }, tool: { type: 'string' }, args: { type: 'object', additionalProperties: true, description: 'Exactly the tool\'s arguments, as they should go out' } }, ['server', 'tool', 'args']),
+        },
+        why: { type: 'string', description: 'Shown on the card' },
+      }, ['items']),
+      run: (a) => api('POST', `/__api/sessions/${sid(a)}/outbound/batch`, { items: a.items, why: a.why }),
+    },
+    {
       name: 'call_contact',
       description:
         'Phone ANOTHER person for the owner (stage 4a): files a card with the recipient, goal, the brief the voice caller will follow, caller ID and cost — NOTHING dials until the owner presses Send. ' +

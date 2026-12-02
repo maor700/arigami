@@ -638,6 +638,9 @@ server.listen(cfg.port, cfg.bind, () => {
   } catch (e) {
     console.error('[host] auto-play boot kick failed:', (e as Error)?.message);
   }
+  import('./api.js')
+    .then((m: any) => m.reportInterruptedBatches())
+    .catch((e: any) => console.error('[host] interrupted outbound batches:', e?.message));
   // Shared :99 desktop (spec §7.3): default instance only, no-op when the
   // display is already up (legacy unit) or Xvfb/x11vnc are missing.
   import('./lib/desktops.js')
