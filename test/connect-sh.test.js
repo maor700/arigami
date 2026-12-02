@@ -24,9 +24,9 @@ const SH = path.join(ROOT, 'skills/_lib/connect.sh');
 // rewrites RESP between calls to script different responses.
 const SERVER_SCRIPT = `
 const fs = require('node:fs');
-const log = process.argv[1], respFile = process.argv[2], port = Number(process.argv[3]);
-Bun.serve({
-  port,
+const log = process.argv[1], respFile = process.argv[2];
+const server = Bun.serve({
+  port: 0,
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === '/__health') return new Response('ok');
@@ -36,6 +36,7 @@ Bun.serve({
     return Response.json(cfg.body, { status: cfg.status || 200 });
   },
 });
+console.log(server.port);
 `;
 
 let proc = null;
@@ -49,8 +50,17 @@ async function fakeHost(initial = { status: 200, body: { ok: true } }) {
   const log = path.join(dir, 'calls.log');
   const respFile = path.join(dir, 'resp.json');
   fs.writeFileSync(respFile, JSON.stringify(initial));
-  const port = 49500 + Math.floor(Math.random() * 5000);
-  proc = Bun.spawn(['bun', '-e', SERVER_SCRIPT, log, respFile, String(port)], { stdout: 'ignore', stderr: 'ignore' });
+  // Port 0: a random fixed port can already be taken (it sits in the kernel's ephemeral range), killing the fake host.
+  proc = Bun.spawn(['bun', '-e', SERVER_SCRIPT, log, respFile], { stdout: 'pipe', stderr: 'ignore' });
+  const reader = proc.stdout.getReader();
+  let out = '';
+  while (!out.includes('\n')) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    out += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+  const port = Number(out.trim());
   let up = false;
   for (let i = 0; i < 50 && !up; i++) {
     up = await fetch(`http://127.0.0.1:${port}/__health`).then((r) => r.ok).catch(() => false);
