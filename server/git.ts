@@ -203,10 +203,9 @@ export async function addWorktree(
   const r = await git(root, args);
   if (r.code !== 0) return fail(r.out.trim() || `git worktree add failed (${r.code})`);
   if (!worktreeInstallEnabled()) return { ok: true, dir, branch, base: baseRef };
-  const [rootInstall, webInstall] = await Promise.all([
-    installDeps(dir),
-    installDeps(path.join(dir, 'web')),
-  ]);
+  // In order: a root postinstall may install web/ itself, and two bun installs into one node_modules collide.
+  const rootInstall = await installDeps(dir);
+  const webInstall = await installDeps(path.join(dir, 'web'));
   const install: WorktreeAddResult['install'] = {};
   if (rootInstall.ran) install.root = rootInstall;
   if (webInstall.ran) install.web = webInstall;
