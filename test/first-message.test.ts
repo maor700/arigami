@@ -10,6 +10,7 @@ import path from 'node:path';
 import { hostDiag } from './_host-diag.js';
 import { runInChild } from './_child.js';
 import { tmpDir } from './_tmp.js';
+import { startHost, stopHost } from './_host-port.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -34,11 +35,10 @@ else console.log(a[0]==='ps'?'':'true');
   execFileSync('git', ['init', '-q', '-b', 'main', owner]);
   const g = (...a: string[]) => execFileSync('git', ['-C', owner, '-c', 'user.email=a@b', '-c', 'user.name=x', ...a], { stdio: 'ignore' });
   fs.writeFileSync(path.join(owner, 'f'), 'x'); g('add', '-A'); g('commit', '-qm', 'i'); g('worktree', 'add', '-q', '-b', 'feat', wt);
-  const port = await new Promise<number>((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as any).port; s.close(() => res(p)); }); });
   const claude = path.join(dir, 'claude.js');
   fs.writeFileSync(claude, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
+  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SANDBOX_EXEC_WARM: '0' } }));
   const base = `http://127.0.0.1:${port}`;
-  const host = spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: 'ignore', env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SANDBOX_EXEC_WARM: '0' } });
   try {
     for (let i = 0; i < 300 && !(await fetch(base + '/__health').catch(() => null))?.ok; i++) await Bun.sleep(100);
     for (let i = 0; i < 100 && !fs.existsSync(path.join(dir, 'run', 'pairing-code')); i++) await Bun.sleep(100);
@@ -65,9 +65,7 @@ else console.log(a[0]==='ps'?'':'true');
       expect([r.what, sent(r.id).split(`hello-${r.id}`).length - 1, sent(r.id).split('START').length - 1, chat.filter((e) => e.kind === 'error').map((e) => e.text), chat.filter((e) => e.kind === 'user').length]).toEqual([r.what.replace(/\d+$/, '200'), 1, 1, [], 1]);
     }
   } finally {
-    const gone = new Promise((res) => host.once('exit', res));
-    host.kill('SIGTERM');
-    await Promise.race([gone, Bun.sleep(8000).then(() => host.kill('SIGKILL'))]);
+    await stopHost(host, 8000);
   }
 }, 120_000);
 

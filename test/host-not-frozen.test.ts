@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { runInChild } from './_child.js';
+import { startHost, stopHost } from './_host-port.ts';
 import { tmpDir } from './_tmp.js';
 
 // what git (or the host's own reading of a repo's layout) opens: the tree is its session's, so each can be a fifo
@@ -45,11 +46,10 @@ async function withHost(env: Record<string, string>, boot: string, body: (h: {
   const r = runInChild(SETUP + 'emit(tree); emit(await restricted()); emit(await full());', { ARIGAMI_DIR: dir, HOME: home }, { timeout: 30_000 });
   if (!r.ok) throw new Error(r.error);
   fs.writeFileSync(path.join(dir, 'mode'), boot);
-  const port = await new Promise<number>((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as any).port; s.close(() => res(p)); }); });
   const claude = path.join(dir, 'claude.js');
   fs.writeFileSync(claude, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
+  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ...env } }));
   const base = `http://127.0.0.1:${port}`, ctl = new AbortController();
-  const host = spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: 'ignore', env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ...env } });
   const up = async () => (await fetch(base + '/__health', { signal: AbortSignal.timeout(20_000) }).catch(() => null))?.ok;
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   try {
@@ -72,9 +72,7 @@ async function withHost(env: Record<string, string>, boot: string, body: (h: {
   } finally {
     fs.writeFileSync(path.join(dir, 'mode'), ''); // what it removes on its way out does not hang
     ctl.abort();
-    const gone = new Promise((res) => host.once('exit', res));
-    host.kill('SIGTERM');
-    await Promise.race([gone, Bun.sleep(25_000).then(() => host.kill('SIGKILL'))]);
+    await stopHost(host);
   }
 }
 const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(50); return f(); };
@@ -159,7 +157,7 @@ test('the egress check every minute — docker hangs, the host answers', async (
 
 test('boot with a docker that hangs — the host answers', async () => {
   await withHost({}, 'all', async (h) => {
-    while (!(await h.listens())) await Bun.sleep(20); // from the moment it takes connections, not from its first answer
+    expect(await h.listens()).toBe(true); // from the moment it takes connections (its own word, startHost), not from its first answer
     const ms = await h.slowest(4000);
     expect([h.hung((c) => c.a[0] === 'version'), ms < 1000 || ms]).toEqual([1, true]);
   });

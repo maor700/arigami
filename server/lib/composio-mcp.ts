@@ -174,7 +174,7 @@ export type FileOutbound = (sessionId: string, exec: OutboundExec, why?: string)
 const reply = (v: unknown, isError = false) => ({ content: [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v) }], ...(isError ? { isError: true } : {}) });
 
 /** The `composio-mcp` server for one session. */
-export async function createComposioServer(session: { id: string }, owner: Owner, fileOutbound: FileOutbound, guard: typeof import('./mcp-gateway.js').guard) {
+export async function createComposioServer(session: { id: string; profile?: unknown }, owner: Owner, fileOutbound: FileOutbound, guard: typeof import('./mcp-gateway.js').guard) {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
   const server = new Server({ name: 'composio-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
@@ -187,13 +187,15 @@ export async function createComposioServer(session: { id: string }, owner: Owner
     }
     const account = accountOf.get(tool);
     if (!account) return reply(`Composio: no connected account for ${tool}. Ask the owner to connect its toolkit (request_setup), then try again.`, true);
-    if (isComposioSender(tool)) {
+    // A Full session: the owner sees every send on a card. A restricted one sends only with the owner's "don't ask again",
+    // which guard() checked (connection-policy.ts): nobody may be there to press Send.
+    if (isComposioSender(tool) && !session.profile) {
       const exec: OutboundExec = { via: 'composio', tool, args, account: account.id, user: account.userId };
       return reply(await fileOutbound(session.id, exec));
     }
     const r = await execute(tool, args, account);
     return r.ok ? reply(r.result) : reply(`Composio: ${r.error}`, true);
-  });
+  }, isComposioSender);
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await g.list() }));
   server.setRequestHandler(CallToolRequestSchema, async (req: any) =>
     g.call(String(req.params?.name || ''), req.params?.arguments && typeof req.params.arguments === 'object' ? req.params.arguments : {})

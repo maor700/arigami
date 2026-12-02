@@ -4,6 +4,7 @@
 import { test, expect } from 'bun:test';
 import { runInChild } from './_child.js';
 import { tmpDir } from './_tmp.js';
+import { startHost, stopHost } from './_host-port.ts';
 
 const PRE = `
   const fs = require('node:fs'), path = require('node:path'), { execFileSync } = require('node:child_process');
@@ -71,11 +72,10 @@ test('a booted host with the sandbox OFF: the Changes tab of a session on a writ
   const ROOT = path.resolve(import.meta.dir, '..'), dir = tmpDir('unw-boot-'), home = tmpDir('unw-boot-home-'), marker = path.join(dir, 'marker');
   const r = runInChild(PRE + `taint.record([repo], 'sess_r', 'test'); emit({ repo, clean });`, { ARIGAMI_DIR: dir, HOME: home });
   if (!r.ok) throw new Error(r.error);
-  const port = await new Promise<number>((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as any).port; s.close(() => res(p)); }); });
   const stub = path.join(dir, 'stub.js');
   fs.writeFileSync(stub, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
+  const { host, port } = await startHost((port) => spawn('bun', ['server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') } }));
   const base = `http://127.0.0.1:${port}`;
-  const host = spawn('bun', ['server/index.ts'], { cwd: ROOT, stdio: 'ignore', env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') } });
   try {
     for (let i = 0; i < 300 && !(await fetch(base + '/__health').catch(() => null))?.ok; i++) await Bun.sleep(100);
     expect((await fetch(base + '/__health').catch(() => null))?.ok).toBe(true);
@@ -111,9 +111,7 @@ test('a booted host with the sandbox OFF: the Changes tab of a session on a writ
     const n = (await ((await fetch(`${base}/__api/sessions/${((await (await fetch(base + '/__api/sessions')).json()) as any[]).find((s) => s.cwd === none).id}/changes?mode=uncommitted`)).json())) as any;
     expect([n.error, n.emptyReason]).toEqual(['not a git repository', 'no-repo']);
   } finally {
-    const gone = new Promise((res) => host.once('exit', res));
-    host.kill('SIGTERM');
-    await Promise.race([gone, Bun.sleep(8000).then(() => host.kill('SIGKILL'))]);
+    await stopHost(host, 8000);
   }
 }, 60_000);
 
@@ -164,9 +162,9 @@ else if(a[0]==='run'&&a.includes('arigami.sandbox.role=exec'))go(v('--entrypoint
 else if(a.join(' ').includes('Gateway'))console.log('127.0.0.1');else if(a[1]==='inspect'&&a[0]!=='image')process.exit(1);else console.log(a[0]==='ps'?'':'true');
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ sandbox: { mode: 'docker', image: 'img', docker: stub, hostListen: '127.0.0.1:0' }, reposDir: path.join(dir, 'area') }));
-  const port = await new Promise<number>((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as any).port; s.close(() => res(p)); }); });
-  const base = `http://127.0.0.1:${port}`, engine = path.join(dir, 'e.js'); fs.writeFileSync(engine, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
-  const host = spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: 'ignore', env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: engine, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ...env } });
+  const engine = path.join(dir, 'e.js'); fs.writeFileSync(engine, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
+  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: engine, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ...env } }));
+  const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 300 && !(await fetch(base + '/__health').catch(() => null))?.ok; i++) await Bun.sleep(100);
     for (let i = 0; i < 100 && !((await (await fetch(base + '/__api/sandbox')).json()) as any).ready; i++) await Bun.sleep(100);
@@ -186,8 +184,6 @@ else if(a.join(' ').includes('Gateway'))console.log('127.0.0.1');else if(a[1]===
     }
     expect(fs.existsSync(path.join(dir, 'marker'))).toBe(false);
   } finally {
-    const gone = new Promise((res) => host.once('exit', res));
-    host.kill('SIGTERM');
-    await Promise.race([gone, Bun.sleep(8000).then(() => host.kill('SIGKILL'))]);
+    await stopHost(host, 8000);
   }
 }, 60_000);
