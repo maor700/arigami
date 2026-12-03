@@ -550,6 +550,9 @@ export function fillFieldJs(origin: string, requestId: string, value: string, pa
       el.setAttribute('tabindex', '-1');
       el.inert = true;
       el.setAttribute('inert', '');
+      // inert is not enough on its own: Chrome 158 still opens the dropdown, the chosen month highlighted, from a real
+      // click on the <label>. A label's click is cancelled, so it forwards nothing to the select
+      for (const l of el.labels || []) l.addEventListener('click', (e) => e.preventDefault(), true);
       el.blur();
       return { ok: true };
     }
