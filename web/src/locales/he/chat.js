@@ -229,6 +229,11 @@ export const strings = {
   'chat.commentOnFile': 'הגב על קובץ זה…',
   'chat.feature': "פיצ'ר",
   'chat.whatChanged': 'מה השתנה',
+  'chat.guide': 'מדריך',
+  'chat.changesLayout': 'פריסה',
+  'chat.changesLayoutTitle': "מדריך: כל קובץ תחת הפיצ'ר שלו, בגלילה אחת. קבצים: קובץ אחד בכל פעם.",
+  'chat.otherFiles': 'קבצים נוספים',
+  'chat.shownUnderFeature': 'מוצג תחת „{title}”',
 
   // --- ChangesTab: ReviewBar ---
   'chat.pendingCommentOne': '{n} תגובה ממתינה',

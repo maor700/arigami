@@ -9,7 +9,8 @@ import { explanationsKey } from '../lib/resume.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
 import { confirmDialog } from '../lib/confirm.js';
 import { openInEditor } from '../lib/openEditor.js';
-import { defaultChangesMode, explanationSwitchOffer, newestExplanation, changesQuery, loadDefaultBase, saveDefaultBase, filterBaseRefs } from '../lib/changesMode.js';
+import { defaultChangesMode, explanationSwitchOffer, newestExplanation, changesQuery, loadDefaultBase, saveDefaultBase, filterBaseRefs, guideGroups } from '../lib/changesMode.js';
+import { usePrefs, setPrefs } from '../lib/prefs.js';
 import { Truncate } from './Truncate.jsx';
 import { DiffView } from './DiffView.jsx';
 import { CommentThread, CommentComposer } from './Comments.jsx';
@@ -62,6 +63,131 @@ function ExplainCard({ label, title, body, dir }) {
 }
 
 const SECTION_LABEL = 'px-3 pt-3 pb-1 text-2xs font-medium text-muted-foreground';
+
+function FileNotes({ path, expl, comments, composer, setComposer, addComment, threadProps }) {
+  const t = useT();
+  return (
+    <>
+      {expl?.summary && <ExplainCard label={t('chat.whatChanged')} body={expl.summary} dir={expl.dir} />}
+      {(comments.length > 0 || composer) && (
+        <div className="m-3 flex flex-col gap-2">
+          <CommentThread comments={comments} {...threadProps} />
+          {composer && (
+            <CommentComposer
+              autoFocus
+              placeholder={t('chat.commentOnFile')}
+              onSubmit={(body) => { addComment({ kind: 'file', path }, body); setComposer(false); }}
+              onCancel={() => setComposer(false)}
+            />
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+// Diffs load as their section nears the viewport, so a long guide does not fetch and highlight every file up front.
+function GuideFile({ file, fetchDiff, reloadKey, mode, compact, expl, comments, addComment, threadProps }) {
+  const t = useT();
+  const ref = useRef(null);
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === 'undefined');
+  const [diff, setDiff] = useState(null);
+  const [composer, setComposer] = useState(false);
+  const path = file.path;
+  useEffect(() => {
+    if (seen || !ref.current) return;
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setSeen(true); }, { rootMargin: '800px 0px' });
+    io.observe(ref.current);
+    return () => io.disconnect();
+  }, [seen]);
+  useEffect(() => {
+    if (!seen) return;
+    let stop = false;
+    fetchDiff(path).then((d) => { if (!stop) setDiff(d); });
+    return () => { stop = true; };
+  }, [seen, path, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <section ref={ref} data-guide-file={path} className="border-b border-border">
+      <div className="sticky top-0 z-20 flex min-h-10 items-center gap-2 border-b border-border bg-background px-3 py-1">
+        <StatusLetter status={file.status} />
+        <Truncate text={path} className="min-w-0 flex-1 text-start font-mono text-xs text-foreground"><bdi dir="ltr">{path}</bdi></Truncate>
+        {seen && diff === null && <span className="host-spinner h-3 w-3 shrink-0" />}
+        <span dir="ltr" className="shrink-0 font-mono text-2xs tabular-nums">
+          {file.additions != null && <span className="text-ok">+{file.additions}</span>}
+          {file.deletions != null && <span className="ms-1 text-err">−{file.deletions}</span>}
+        </span>
+        <Button variant="outline" size="sm" onClick={() => setComposer((o) => !o)}>
+          <MessageSquareIcon className="size-3.5" /> {compact ? t('chat.commentBtn') : t('chat.commentOnFileBtn')}
+        </Button>
+      </div>
+      <FileNotes
+        path={path}
+        expl={expl}
+        comments={comments.filter((c) => c.target?.kind === 'file')}
+        composer={composer}
+        setComposer={setComposer}
+        addComment={addComment}
+        threadProps={threadProps}
+      />
+      {diff === null ? <div className="h-24" /> : (
+        <DiffView
+          diff={diff}
+          mode={mode}
+          path={path}
+          compact={compact}
+          comments={comments.filter((c) => c.target?.kind === 'line')}
+          onAddComment={(target, body) => addComment({ ...target, path }, body)}
+          commentHandlers={threadProps}
+        />
+      )}
+    </section>
+  );
+}
+
+// A file an earlier feature already shows is only linked here, so every diff renders once.
+function GuideFeature({ feature, idx, refs, ownerTitle, onJump, comments, addComment, threadProps }) {
+  const t = useT();
+  const [composer, setComposer] = useState(false);
+  return (
+    <section data-guide-feature={String(idx)} className="border-b border-border pb-1">
+      <ExplainCard label={t('chat.feature')} title={feature.title} body={feature.summary} dir={feature.dir} />
+      {feature.details && (
+        <BidiText text={feature.details} dir={feature.dir} lines className="mx-3.5 -mt-1 mb-3 text-sm leading-relaxed whitespace-pre-wrap text-foreground" />
+      )}
+      {refs.length > 0 && (
+        <div className="flex flex-col gap-px px-1.5">
+          {refs.map((r) => (
+            <button
+              key={r.path}
+              type="button"
+              onClick={() => onJump(r.path)}
+              className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-start hover:bg-muted coarse:min-h-11"
+            >
+              <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground rtl:-scale-x-100" />
+              <bdi dir="ltr" className="min-w-0 truncate font-mono text-xs text-foreground">{r.path}</bdi>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{t('chat.shownUnderFeature', { title: ownerTitle(r.owner) })}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="mx-3 my-2 flex flex-col gap-2">
+        <CommentThread comments={comments} {...threadProps} />
+        {composer ? (
+          <CommentComposer
+            autoFocus
+            placeholder={t('chat.commentOnFeature')}
+            onSubmit={(body) => { addComment({ kind: 'feature', key: feature.title, featureTitle: feature.title }, body); setComposer(false); }}
+            onCancel={() => setComposer(false)}
+          />
+        ) : (
+          <Button variant="ghost" size="sm" className="self-start text-muted-foreground" onClick={() => setComposer(true)}>
+            <MessageSquareIcon className="size-3.5" /> {t('chat.commentBtn')}
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}
 
 // Sticky review bar: pending count, optional summary, local/remote target, and
 // the verdict actions. `target` defaults from the changes mode (uncommitted→local,
@@ -161,7 +287,7 @@ function ReviewBar({ count, onSubmit, mode, desktop, mergeReady, approval }) {
 // "⋯" overflow. Desktop: the rarely used actions (Open in VS Code — decision D2).
 // Phone: the whole header action set (explain / review / diff view / refresh),
 // so the narrow header stays clean. VS Code is omitted on a phone.
-function ChangesMenu({ desktop, noWorktree, expl, hasReview, explaining, reviewing, mode, setMode, onExplain, onReview, onRefresh, onOpenEditor, opening, loading, filesCount, outdated }) {
+function ChangesMenu({ desktop, noWorktree, expl, hasReview, explaining, reviewing, mode, setMode, guideAvailable, guide, setGuide, onExplain, onReview, onRefresh, onOpenEditor, opening, loading, filesCount, outdated }) {
   const t = useT();
   return (
     <DropdownMenu>
@@ -194,6 +320,12 @@ function ChangesMenu({ desktop, noWorktree, expl, hasReview, explaining, reviewi
           <DropdownMenuItem onSelect={() => setMode(mode === 'split' ? 'inline' : 'split')}>
             <span className="flex-1">{t('chat.diffView')}</span>
             <span className="text-xs text-muted-foreground">{mode === 'split' ? t('chat.split') : t('chat.inline')}</span>
+          </DropdownMenuItem>
+        )}
+        {!desktop && guideAvailable && (
+          <DropdownMenuItem onSelect={() => setGuide(!guide)}>
+            <span className="flex-1">{t('chat.changesLayout')}</span>
+            <span className="text-xs text-muted-foreground">{guide ? t('chat.guide') : t('chat.files')}</span>
           </DropdownMenuItem>
         )}
         {!desktop && (
@@ -271,7 +403,9 @@ export default function ChangesTab({ session, active }) {
   const [featureIdx, setFeatureIdx] = useState(null); // selected feature, or null = file view
   const [diff, setDiff] = useState(null);
   const [diffLoading, setDiffLoading] = useState(false);
-  const [mode, setMode] = useState(desktop ? 'split' : 'inline'); // split is too wide on phones
+  const prefs = usePrefs();
+  const mode = prefs.changesDiffLayout || (desktop ? 'split' : 'inline'); // split is too wide on phones
+  const setMode = (m) => setPrefs({ changesDiffLayout: m });
   const [fileComposer, setFileComposer] = useState(false);
   const [listOpen, setListOpen] = useState(false); // mobile: file/feature list sheet
   const [fullscreen, setFullscreen] = useState(false); // mobile: file diff as a full-screen overlay
@@ -298,8 +432,11 @@ export default function ChangesTab({ session, active }) {
   const [histPos, setHistPos] = useState(-1);
   const sameView = (a, b) =>
     !!a && !!b && a.kind === b.kind && (a.kind === 'feature' ? a.idx === b.idx : a.path === b.path);
+  const guideRef = useRef(null);
+  const [jump, setJump] = useState(null);
   const applyView = (v) => {
     if (!v) return;
+    setJump({ ...v });
     if (v.kind === 'feature') setFeatureIdx(v.idx);
     else { setFeatureIdx(null); setSelected(v.path); }
   };
@@ -490,6 +627,10 @@ export default function ChangesTab({ session, active }) {
   useEffect(() => { if (active && turnDiffAt) load(); }, [turnDiffAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const files = Array.isArray(data?.files) ? data.files : [];
+  const guideAvailable = features.length > 0;
+  const guide = guideAvailable && prefs.changesView === 'guide';
+  const setGuide = (on) => setPrefs({ changesView: on ? 'guide' : 'files' });
+  const { groups: guideFeatures, rest: guideRest } = guideGroups(features, files);
 
   useEffect(() => {
     if (!files.length) { setSelected(null); return; }
@@ -525,20 +666,31 @@ export default function ChangesTab({ session, active }) {
   // Fullscreen is a mobile, file-view-only affordance — leave it when those
   // conditions no longer hold (desktop, a feature view, or nothing selected).
   useEffect(() => {
-    if (desktop || featureIdx !== null || !selected) setFullscreen(false);
-  }, [desktop, featureIdx, selected]);
+    if (desktop || featureIdx !== null || !selected || guide) setFullscreen(false);
+  }, [desktop, featureIdx, selected, guide]);
 
+  const fetchDiff = (path) =>
+    api
+      .get(`/sessions/${session.id}/changes/diff?path=${encodeURIComponent(path)}${modeQ ? `&${modeQ}` : ''}`)
+      .then((res) => (res?.error ? `(${res.error})` : res?.diff ?? ''))
+      .catch(() => '(failed to load diff)');
   useEffect(() => {
-    if (!selected) { setDiff(null); return; }
+    if (!selected || guide) { setDiff(null); return; }
     let stop = false;
     setDiffLoading(true);
-    api
-      .get(`/sessions/${session.id}/changes/diff?path=${encodeURIComponent(selected)}${modeQ ? `&${modeQ}` : ''}`)
-      .then((res) => { if (!stop) setDiff(res?.error ? `(${res.error})` : res?.diff ?? ''); })
-      .catch(() => { if (!stop) setDiff('(failed to load diff)'); })
+    fetchDiff(selected)
+      .then((d) => { if (!stop) setDiff(d); })
       .finally(() => { if (!stop) setDiffLoading(false); });
     return () => { stop = true; };
-  }, [selected, session.id, data, modeQ]);
+  }, [selected, session.id, data, modeQ, guide]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back/forward and list picks scroll the guide to the file or feature they name.
+  useEffect(() => {
+    if (!jump || !guideRef.current) return;
+    const attr = jump.kind === 'feature' ? 'data-guide-feature' : 'data-guide-file';
+    const want = jump.kind === 'feature' ? String(jump.idx) : jump.path;
+    [...guideRef.current.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === want)?.scrollIntoView({ block: 'start' });
+  }, [jump]);
 
   const noWorktree = failed || data?.error || (!loading && !data?.worktree && files.length === 0);
   const noRepo = !loading && data?.emptyReason === 'no-repo';
@@ -560,7 +712,7 @@ export default function ChangesTab({ session, active }) {
   const nextFile = fileIdx >= 0 && fileIdx < files.length - 1 ? files[fileIdx + 1] : null;
   // Mobile file-view fullscreen: lift the detail column into a fixed overlay
   // that covers the app chrome so the diff gets the whole screen.
-  const fsActive = fullscreen && !desktop && !curFeature && !!selected;
+  const fsActive = fullscreen && !desktop && !curFeature && !!selected && !guide;
 
   // Modes: Work (this session's base..HEAD + working tree), Uncommitted (HEAD),
   // or PR (merge-base comparison). Work only exists for a host-managed child
@@ -599,65 +751,96 @@ export default function ChangesTab({ session, active }) {
   const switchMode = (m) => { modeTouchedRef.current = true; setChangesMode(m); setFeatureIdx(null); setSelected(null); resetHistory(); };
   const modeTip = (m) => (m === 'pr' && !prAvailable ? t('chat.prNotAvailable') : m === 'work' ? t('chat.compareWork') : m === 'uncommitted' ? t('chat.compareHead') : t('chat.compareMain'));
 
+  const featureRow = (ft, i) => (
+    <button
+      key={`ft:${i}`}
+      type="button"
+      onClick={() => navigate({ kind: 'feature', idx: i })}
+      className={`flex min-h-9 w-full cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-start hover:bg-muted coarse:min-h-11 ${featureIdx === i ? 'row-selected' : ''}`}
+    >
+      <WandSparklesIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        <BidiText as="span" text={ft.title} dir={ft.dir} className="block text-sm leading-snug font-medium text-foreground" />
+        <span className="text-xs text-muted-foreground tabular-nums">{t('chat.filesCount', { n: (ft.files || []).length })}</span>
+      </span>
+    </button>
+  );
+  const fileRow = (f, i, nested = false) => {
+    const cc = commentCountFor(f.path);
+    const dup = nameCount.get(baseName(f.path)) > 1;
+    return (
+      <button
+        key={f.path ?? i}
+        type="button"
+        onClick={() => navigate({ kind: 'file', path: f.path })}
+        title={f.path}
+        data-file-row={f.path}
+        className={`flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-muted coarse:min-h-11${nested ? ' ps-7' : ''} ${featureIdx === null && f.path === selected ? 'row-selected' : ''}`}
+      >
+        <StatusLetter status={f.status} />
+        {f.staged && <StatusDot status="ok" title={t('chat.staged')} />}
+        <span dir="ltr" className="min-w-0 flex-1 truncate text-start">
+          <bdi className="font-mono text-xs text-foreground">{baseName(f.path)}</bdi>
+          {dup && <bdi className="ms-1.5 font-mono text-2xs text-muted-foreground">{dirName(f.path)}</bdi>}
+        </span>
+        {changesMode === 'work' && (f.committed || f.uncommitted) && (
+          <span className="flex shrink-0 gap-0.5">
+            {f.committed && <span title={t('chat.committedMarker')} className="rounded-sm bg-muted px-1 text-2xs leading-4 text-muted-foreground">C</span>}
+            {f.uncommitted && <span title={t('chat.uncommittedMarker')} className="flex items-center gap-1 rounded-sm bg-muted px-1 text-2xs leading-4 text-muted-foreground"><StatusDot status="warn" className="size-1" />U</span>}
+          </span>
+        )}
+        {cc > 0 && <span title={t('chat.commentsCount', { n: cc })} className="flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground tabular-nums"><MessageSquareIcon className="size-3" />{cc}</span>}
+        {fileExpl(f.path) && <span title={t('chat.hasExplanation')} className="shrink-0 text-muted-foreground"><WandSparklesIcon className="size-3" /></span>}
+        <span dir="ltr" className="shrink-0 font-mono text-2xs tabular-nums">
+          {f.additions != null && <span className="text-ok">+{f.additions}</span>}
+          {f.deletions != null && <span className="ms-1 text-err">−{f.deletions}</span>}
+        </span>
+      </button>
+    );
+  };
+
+  const guideFile = (f) => (
+    <GuideFile
+      key={f.path}
+      file={f}
+      fetchDiff={fetchDiff}
+      reloadKey={data}
+      mode={mode}
+      compact={!desktop}
+      expl={fileExpl(f.path)}
+      comments={comments.filter((c) => c.target?.path === f.path)}
+      addComment={addComment}
+      threadProps={threadProps}
+    />
+  );
+
   // Features + files — a persistent left rail on desktop, a bottom sheet on a phone.
-  const lists = (
+  const lists = guide ? (
+    <div data-changes-lists="guide">
+      <div className={SECTION_LABEL}>{t('chat.features')} · {features.length}</div>
+      <div className="flex flex-col gap-px px-1.5 pb-3">
+        {guideFeatures.map((g) => [featureRow(g.feature, g.idx), ...g.files.map((f, i) => fileRow(f, i, true))])}
+      </div>
+      {guideRest.length > 0 && (
+        <>
+          <div className={SECTION_LABEL}>{t('chat.otherFiles')} · {guideRest.length}</div>
+          <div className="flex flex-col gap-px px-1.5 pb-3">{guideRest.map((f, i) => fileRow(f, i))}</div>
+        </>
+      )}
+    </div>
+  ) : (
     <div data-changes-lists="">
       {features.length > 0 && (
         <>
           <div className={SECTION_LABEL}>{t('chat.features')} · {features.length}</div>
           <div className="flex flex-col gap-px px-1.5">
-            {features.map((ft, i) => (
-              <button
-                key={i}
-                type="button"
-                onClick={() => navigate({ kind: 'feature', idx: i })}
-                className={`flex min-h-9 w-full cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-start hover:bg-muted coarse:min-h-11 ${featureIdx === i ? 'row-selected' : ''}`}
-              >
-                <WandSparklesIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="min-w-0 flex-1">
-                  <BidiText as="span" text={ft.title} dir={ft.dir} className="block text-sm leading-snug font-medium text-foreground" />
-                  <span className="text-xs text-muted-foreground tabular-nums">{t('chat.filesCount', { n: (ft.files || []).length })}</span>
-                </span>
-              </button>
-            ))}
+            {features.map((ft, i) => featureRow(ft, i))}
           </div>
         </>
       )}
       <div className={SECTION_LABEL}>{t('chat.files')} · {files.length}</div>
       <div className="flex flex-col gap-px px-1.5 pb-3">
-        {files.map((f, i) => {
-          const cc = commentCountFor(f.path);
-          const dup = nameCount.get(baseName(f.path)) > 1;
-          return (
-            <button
-              key={f.path ?? i}
-              type="button"
-              onClick={() => navigate({ kind: 'file', path: f.path })}
-              title={f.path}
-              data-file-row={f.path}
-              className={`flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-muted coarse:min-h-11 ${featureIdx === null && f.path === selected ? 'row-selected' : ''}`}
-            >
-              <StatusLetter status={f.status} />
-              {f.staged && <StatusDot status="ok" title={t('chat.staged')} />}
-              <span dir="ltr" className="min-w-0 flex-1 truncate text-start">
-                <bdi className="font-mono text-xs text-foreground">{baseName(f.path)}</bdi>
-                {dup && <bdi className="ms-1.5 font-mono text-2xs text-muted-foreground">{dirName(f.path)}</bdi>}
-              </span>
-              {changesMode === 'work' && (f.committed || f.uncommitted) && (
-                <span className="flex shrink-0 gap-0.5">
-                  {f.committed && <span title={t('chat.committedMarker')} className="rounded-sm bg-muted px-1 text-2xs leading-4 text-muted-foreground">C</span>}
-                  {f.uncommitted && <span title={t('chat.uncommittedMarker')} className="flex items-center gap-1 rounded-sm bg-muted px-1 text-2xs leading-4 text-muted-foreground"><StatusDot status="warn" className="size-1" />U</span>}
-                </span>
-              )}
-              {cc > 0 && <span title={t('chat.commentsCount', { n: cc })} className="flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground tabular-nums"><MessageSquareIcon className="size-3" />{cc}</span>}
-              {fileExpl(f.path) && <span title={t('chat.hasExplanation')} className="shrink-0 text-muted-foreground"><WandSparklesIcon className="size-3" /></span>}
-              <span dir="ltr" className="shrink-0 font-mono text-2xs tabular-nums">
-                {f.additions != null && <span className="text-ok">+{f.additions}</span>}
-                {f.deletions != null && <span className="ms-1 text-err">−{f.deletions}</span>}
-              </span>
-            </button>
-          );
-        })}
+        {files.map((f, i) => fileRow(f, i))}
       </div>
     </div>
   );
@@ -738,6 +921,18 @@ export default function ChangesTab({ session, active }) {
                   </Tip>
                 </>
               )}
+              {files.length > 0 && guideAvailable && (
+                <Tip label={t('chat.changesLayoutTitle')}>
+                  <div>
+                    <Tabs value={guide ? 'guide' : 'files'} onValueChange={(v) => setGuide(v === 'guide')} data-changes-view="">
+                      <TabsList variant="segmented">
+                        <TabsTrigger value="guide">{t('chat.guide')}</TabsTrigger>
+                        <TabsTrigger value="files">{t('chat.files')}</TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  </div>
+                </Tip>
+              )}
               {files.length > 0 && (
                 <Tabs value={mode} onValueChange={setMode} data-diff-layout="">
                   <TabsList variant="segmented">
@@ -771,6 +966,9 @@ export default function ChangesTab({ session, active }) {
               reviewing={reviewing}
               mode={mode}
               setMode={setMode}
+              guideAvailable={guideAvailable && files.length > 0}
+              guide={guide}
+              setGuide={setGuide}
               onExplain={runExplain}
               onReview={runReview}
               onRefresh={load}
@@ -869,7 +1067,31 @@ export default function ChangesTab({ session, active }) {
 
             {/* detail */}
             <div className={`flex min-w-0 flex-col bg-background ${fsActive ? 'fixed inset-0 z-40' : 'min-h-0 flex-1'}`}>
-              {curFeature ? (
+              {guide ? (
+                <div ref={guideRef} className="thin-scroll min-h-0 flex-1 overflow-auto" data-changes-guide="">
+                  {guideFeatures.map((g) => (
+                    <div key={`g:${g.idx}`}>
+                      <GuideFeature
+                        feature={g.feature}
+                        idx={g.idx}
+                        refs={g.refs}
+                        ownerTitle={(i) => features[i]?.title || ''}
+                        onJump={(p) => navigate({ kind: 'file', path: p })}
+                        comments={comments.filter((c) => c.target?.kind === 'feature' && c.target?.key === g.feature.title)}
+                        addComment={addComment}
+                        threadProps={threadProps}
+                      />
+                      {g.files.map(guideFile)}
+                    </div>
+                  ))}
+                  {guideRest.length > 0 && (
+                    <>
+                      <div className={SECTION_LABEL} data-guide-rest="">{t('chat.otherFiles')} · {guideRest.length}</div>
+                      {guideRest.map(guideFile)}
+                    </>
+                  )}
+                </div>
+              ) : curFeature ? (
                 <div className="thin-scroll min-h-0 flex-1 overflow-auto">
                   <ExplainCard label={t('chat.feature')} title={curFeature.title} body={curFeature.summary} dir={curFeature.dir} />
                   {curFeature.details && (
@@ -942,22 +1164,15 @@ export default function ChangesTab({ session, active }) {
                     </div>
                   </div>
                   <div className="thin-scroll min-h-0 flex-1 overflow-auto">
-                    {selected && fileExpl(selected)?.summary && (
-                      <ExplainCard label={t('chat.whatChanged')} body={fileExpl(selected).summary} dir={fileExpl(selected).dir} />
-                    )}
-                    {(fileComments.length > 0 || fileComposer) && (
-                      <div className="m-3 flex flex-col gap-2">
-                        <CommentThread comments={fileComments} {...threadProps} />
-                        {fileComposer && (
-                          <CommentComposer
-                            autoFocus
-                            placeholder={t('chat.commentOnFile')}
-                            onSubmit={(body) => { addComment({ kind: 'file', path: selected }, body); setFileComposer(false); }}
-                            onCancel={() => setFileComposer(false)}
-                          />
-                        )}
-                      </div>
-                    )}
+                    <FileNotes
+                      path={selected}
+                      expl={fileExpl(selected)}
+                      comments={fileComments}
+                      composer={fileComposer}
+                      setComposer={setFileComposer}
+                      addComment={addComment}
+                      threadProps={threadProps}
+                    />
                     <DiffView
                       diff={diff}
                       mode={mode}
