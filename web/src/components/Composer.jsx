@@ -36,7 +36,7 @@ import { openAgent } from './DelegatedLine.jsx';
 import { contextColor } from './ui.jsx';
 import ContextModal from './ContextModal.jsx';
 import MicButton from './MicButton.jsx';
-import { CallButton, HandsFreeButton, ReadAloudButton } from './VoiceOutButtons.jsx';
+import { CallButton, HandsFreeButton, ReadAloudButton, VoiceMenuItems } from './VoiceOutButtons.jsx';
 import { armReadAloud, readAloudOn, unlockAudio } from '../lib/speak.js';
 import { getPrefs } from '../lib/prefs.js';
 import ComposerPill from './ComposerPill.jsx';
@@ -703,6 +703,7 @@ export function ChatFooter({ session }) {
                 <DropdownMenuItem data-composer-slash onSelect={() => setPanelTab('commands')}>
                   <SlashIcon /> {t('rail.slashCommandsCapabilities')}
                 </DropdownMenuItem>
+                <VoiceMenuItems sessionId={session.id} Item={DropdownMenuItem} />
                 {working && (
                   <>
                     <DropdownMenuSeparator />
@@ -738,9 +739,9 @@ export function ChatFooter({ session }) {
                 </Button>
               </Tip>
             )}
-            <CallButton sessionId={session.id} />
-            <HandsFreeButton sessionId={session.id} />
-            <ReadAloudButton sessionId={session.id} />
+            <CallButton sessionId={session.id} liveOnly={!isDesktop} />
+            <HandsFreeButton sessionId={session.id} liveOnly={!isDesktop} />
+            <ReadAloudButton sessionId={session.id} liveOnly={!isDesktop} />
             <MicButton mode="dictate" />
             <Tip label={t('rail.send')} shortcut="↵">
               <Button

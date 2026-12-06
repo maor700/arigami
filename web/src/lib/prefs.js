@@ -41,6 +41,8 @@ const DEFAULTS = {
   autonomyWarningDismissed: false, // "don't show again" for the autonomous-trigger warning
   launcherPermissionMode: '', // the launcher's last-picked permission mode ('' = never picked → bypassPermissions)
   usageExpanded: false, // rail usage panel: collapsed = one 5h-session line, expanded = full session+week charts
+  changesDiffLayout: '', // Changes tab diff: '' (split on desktop, inline on a phone) | 'split' | 'inline'
+  changesView: 'guide', // Changes tab with an explanation: 'guide' (files grouped under features, one scroll) | 'files' (one file at a time)
   accent: '', // brand accent hex (#rrggbb); '' = built-in default (jade)
   logo: DEFAULT_LOGO, // origami logo preset: 'star' (brand) | 'crane' | 'fold' | 'plane' | 'boat'
   // 'auto' (browser language: Hebrew on a he browser, else English) | 'en' | 'he' —
@@ -190,6 +192,8 @@ function sanitize(raw) {
     autonomyWarningDismissed: p.autonomyWarningDismissed === true,
     launcherPermissionMode: ['default', 'acceptEdits', 'plan', 'bypassPermissions'].includes(p.launcherPermissionMode) ? p.launcherPermissionMode : '',
     usageExpanded: p.usageExpanded === true,
+    changesDiffLayout: ['split', 'inline'].includes(p.changesDiffLayout) ? p.changesDiffLayout : '',
+    changesView: p.changesView === 'files' ? 'files' : 'guide',
     accent: /^#[0-9a-fA-F]{6}$/.test(p.accent) ? p.accent : '',
     // No UI exposes a logo picker (Appearance.jsx keeps it out — SETTINGS-IA
     // §1.1 #4), so a stored `logo` can only be a leftover from a browser that

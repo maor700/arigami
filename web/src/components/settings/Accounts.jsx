@@ -10,6 +10,7 @@
 //   Gemini — the Antigravity CLI's own Google sign-in on the host: open the
 //            link, paste the code Google shows; the poller sees agy finish.
 //            The one account is the machine's login, so this is also "sign in again".
+// "Sign in again" renews a card's credentials in place (`accountId`); a new account that isn't active offers to become it.
 // Backend: server/accounts.js + /__api/accounts (generic routes:
 // /accounts/providers, POST /accounts {provider}, /accounts/login/*). Usage
 // comes from the store's per-account 'account-usage' broadcasts. `initialAdd`
@@ -37,8 +38,9 @@ const POLLED_FLOW = {
   codex: { starting: 'codexStarting', verifying: 'codexVerifying', step1: 'codexStep1', step1b: 'codexStep1b', step2: 'codexStep2', placeholder: 'codexCallbackPlaceholder', hint: 'codexCallbackHint', done: 'codexDone', start: 'codexBrowser', body: 'codexAddBody' },
   gemini: { starting: 'geminiStarting', verifying: 'geminiVerifying', step1: 'geminiStep1', step1b: 'geminiStep1b', step2: 'geminiStep2', placeholder: 'geminiCodePlaceholder', hint: null, done: 'geminiDone', start: 'geminiBrowser', body: 'geminiAddBody' },
 };
-/** A dead login the human can renew from the card: the provider's browser sign-in IS its local login (gemini). */
+/** The host renews the account in place (`renewable`), or a dead login whose provider's browser sign-in IS its local login (gemini). */
 export function canSignInAgain(account, usage, P) {
+  if (account?.renewable) return true;
   const renews = P?.methods?.some((m) => m.id === 'browser' && m.type === P.localType) && account?.type === P.localType;
   return !!renews && !!usage && !usage.available && (usage.reason === 'http-401' || usage.reason === 'no-credentials');
 }
@@ -80,7 +82,6 @@ function StateBadge({ account, usage }) {
 function AccountCard({ account, usage, busy, catalog, onSetActive, onSetPool, onRemove, onSignIn }) {
   const t = useT();
   const provider = providerOf(account);
-  const local = account.type === (catalog[provider] || PROVIDERS[provider])?.localType;
   const initial = ((account.label || '').trim()[0] || '?').toUpperCase();
   const typeKey = TYPE_LABEL_KEYS[account.type];
   return (
@@ -129,13 +130,11 @@ function AccountCard({ account, usage, busy, catalog, onSetActive, onSetPool, on
           {t('launcher.account.inPool')}
         </label>
         {canSignInAgain(account, usage, catalog[provider] || PROVIDERS[provider]) && (
-          <button type="button" data-sign-in-again disabled={busy} onClick={() => onSignIn(provider)} className={GHOST}>{t('launcher.account.signInAgain')}</button>
+          <button type="button" data-sign-in-again disabled={busy} onClick={() => onSignIn(account)} className={GHOST}>{t('launcher.account.signInAgain')}</button>
         )}
-        {!local && (
-          <button type="button" disabled={busy} onClick={() => onRemove(account)} className={`${BTN_DANGER} ms-auto`}>
-            {t('launcher.account.remove')}
-          </button>
-        )}
+        <button type="button" disabled={busy} onClick={() => onRemove(account)} className={`${BTN_DANGER} ms-auto`}>
+          {t('launcher.account.remove')}
+        </button>
       </div>
     </div>
   );
@@ -194,7 +193,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
   const [provider, setProvider] = useState(DEFAULT_PROVIDER);
   const [label, setLabel] = useState('');
   const [token, setToken] = useState('');
-  const [auth, setAuth] = useState(null); // { id, provider, url, code?, state, error }
+  const [auth, setAuth] = useState(null); // { id, provider, url, code?, state, error, renew? }
   const [code, setCode] = useState('');
   const pollRef = useRef(null);
 
@@ -215,9 +214,10 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
   const setActive = (id) => run(() => api.post('/accounts/active', { id }));
   const setPool = (id, pool) => run(() => api.post('/accounts/pool', { id, pool }));
   const remove = async (account) => {
+    const local = account.type === (catalog[providerOf(account)] || PROVIDERS[providerOf(account)])?.localType;
     const ok = await confirmDialog({
       title: t('launcher.account.removeConfirmTitle', { name: account.label || t('launcher.account.thisAccount') }),
-      body: t('launcher.account.removeConfirmBody'),
+      body: t(local ? 'launcher.account.removeLocalBody' : 'launcher.account.removeConfirmBody'),
       confirmLabel: t('launcher.account.removeConfirm'),
       danger: true,
     });
@@ -225,17 +225,32 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
     run(async () => { await api.post('/accounts/remove', { id: account.id }); toastSuccess(t('launcher.account.removedToast')); });
   };
   const resetAdd = () => { setAddMode(null); setLabel(''); setToken(''); setAuth(null); setCode(''); };
+  // The host already made it active when its provider had none (`active` true); gemini's flow returns no `active` at all.
+  const offerActivate = async (acc) => {
+    if (!acc?.id || acc.active !== false) return;
+    const ok = await confirmDialog({
+      title: t('launcher.account.makeActiveTitle', { name: acc.label || t('launcher.account.thisAccount'), provider: (catalog[providerOf(acc)] || PROVIDERS[providerOf(acc)])?.label }),
+      body: t('launcher.account.makeActiveBody'),
+      confirmLabel: t('launcher.account.makeActiveConfirm'),
+      cancelLabel: t('launcher.account.notNow'),
+    });
+    if (ok) await api.post('/accounts/active', { id: acc.id });
+  };
   const add = () => run(async () => {
-    await api.post('/accounts', { provider, label: label.trim() || undefined, token: token.trim() });
+    const acc = await api.post('/accounts', { provider, label: label.trim() || undefined, token: token.trim() });
     resetAdd();
+    await offerActivate(acc);
   });
   // The browser path. Claude: self-driven PKCE — mint the consent URL, open it,
   // exchange the pasted code. Codex: device-auth — codex prints a URL + a code
   // the human types INTO the browser; we poll until codex reports done.
-  const startAuth = (prov = provider) => run(async () => {
-    const r = await api.post('/accounts/login/start', { provider: prov, label: label.trim() || undefined });
+  // `renew`: the card whose "Sign in again" started this — its credentials are replaced in place.
+  const startAuth = (prov = provider, renew = null) => run(async () => {
+    const r = await api.post('/accounts/login/start', renew
+      ? { provider: prov, accountId: renew.renewable ? renew.id : undefined }
+      : { provider: prov, label: label.trim() || undefined });
     if (r?.state === 'error') throw new Error(r.error || t('launcher.account.startAuthError'));
-    setProvider(prov); setAuth({ provider: prov, ...r }); setCode(''); setAddMode('auth');
+    setProvider(prov); setAuth({ provider: prov, renew, ...r }); setCode(''); setAddMode('auth');
     if (r?.url) { try { window.open(r.url, '_blank', 'noopener'); } catch { /* user clicks the link */ } }
   });
   const submitCode = () => run(async () => {
@@ -245,6 +260,8 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
     // exits — the poller below sees 'verifying' → 'done'. Claude: done here.
     if (POLLED_FLOW[auth?.provider]) { setAuth((a) => ({ ...(a || {}), state: 'verifying' })); setCode(''); return; }
     resetAdd();
+    if (auth?.renew) toastSuccess(t('launcher.account.renewedToast'));
+    else await offerActivate(r.account);
   });
   const cancelAuth = () => {
     if (auth?.id) api.post('/accounts/login/cancel', { id: auth.id }).catch(() => {});
@@ -263,7 +280,14 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
         // Open the sign-in page once the URL is known (start() may have returned before codex printed it).
         if (r.url && !auth.url) { try { window.open(r.url, '_blank', 'noopener'); } catch { /* link */ } }
         setAuth((a) => ({ ...(a || {}), ...r }));
-        if (r.state === 'done') { toastSuccess(t(`launcher.account.${flowText.done}`)); resetAdd(); await loadAccounts(); }
+        if (r.state === 'done') {
+          // Stop now: the next tick could land before the reset re-renders and ask to activate twice.
+          if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
+          toastSuccess(t(auth.renew ? 'launcher.account.renewedToast' : `launcher.account.${flowText.done}`));
+          resetAdd();
+          await loadAccounts();
+          if (!auth.renew) run(() => offerActivate(r.account));
+        }
       } catch { /* transient — keep polling */ }
     };
     pollRef.current = setInterval(tick, 2000);
@@ -292,7 +316,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
             </div>
           )}
           {g.items.map((a) => (
-            <AccountCard key={a.id} account={a} usage={usageOf(a)} busy={busy} catalog={catalog} onSetActive={setActive} onSetPool={setPool} onRemove={remove} onSignIn={(prov) => startAuth(prov)} />
+            <AccountCard key={a.id} account={a} usage={usageOf(a)} busy={busy} catalog={catalog} onSetActive={setActive} onSetPool={setPool} onRemove={remove} onSignIn={(acc) => startAuth(providerOf(acc), acc)} />
           ))}
         </div>
       ))}
@@ -343,7 +367,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
         <div className="rounded-xl border border-hair bg-panel p-3" data-login-flow={auth.provider} {...(auth.provider === 'codex' ? { 'data-codex-device-flow': '' } : {})} data-state={auth.state}>
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
             <ProviderBadge provider={auth.provider} catalog={catalog} />
-            {t('launcher.account.addAccountTitle')}{label ? ` · ${label}` : ''}
+            {auth.renew ? `${t('launcher.account.signInAgain')} · ${auth.renew.label}` : `${t('launcher.account.addAccountTitle')}${label ? ` · ${label}` : ''}`}
           </div>
           {auth.state === 'starting' && <p className="mt-1.5 text-xs text-fgdim">{t(`launcher.account.${flowText.starting}`)}</p>}
           {auth.state === 'verifying' && <p className="mt-1.5 text-xs text-fgdim">{t(`launcher.account.${flowText.verifying}`)}</p>}
@@ -374,7 +398,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
           {auth.state === 'error' && <p className="mt-1.5 text-xs text-err">{auth.error || t('launcher.account.startAuthError')}</p>}
           <div className="mt-2.5 flex items-center gap-2">
             {auth.state === 'awaiting' && <button type="button" disabled={busy || !code.trim()} onClick={submitCode} className={PRIMARY}>{busy ? t('launcher.account.finishing') : t('launcher.account.finish')}</button>}
-            {auth.state === 'error' && <button type="button" disabled={busy} onClick={() => startAuth(auth.provider)} className={PRIMARY}>{t(`launcher.account.${flowText.start}`)}</button>}
+            {auth.state === 'error' && <button type="button" disabled={busy} onClick={() => startAuth(auth.provider, auth.renew)} className={PRIMARY}>{t(`launcher.account.${flowText.start}`)}</button>}
             <button type="button" onClick={cancelAuth} className="text-xs text-fgdim hover:text-fg coarse:min-h-11">{t('launcher.account.cancel')}</button>
           </div>
         </div>
@@ -384,7 +408,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
         <div className="rounded-xl border border-hair bg-panel p-3">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
             <ProviderBadge provider="claude" catalog={catalog} />
-            {t('launcher.account.addAccountTitle')}{label ? ` · ${label}` : ''}
+            {auth?.renew ? `${t('launcher.account.signInAgain')} · ${auth.renew.label}` : `${t('launcher.account.addAccountTitle')}${label ? ` · ${label}` : ''}`}
           </div>
           <ol className="mt-1.5 ms-4 list-decimal text-xs leading-relaxed text-fgdim">
             <li>

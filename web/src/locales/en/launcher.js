@@ -390,6 +390,11 @@ export const strings = {
   'launcher.account.geminiVerifying': 'Code sent — waiting for the CLI to finish signing in…',
   'launcher.account.geminiDone': 'Gemini is signed in',
   'launcher.account.signInAgain': 'Sign in again',
+  'launcher.account.renewedToast': 'Signed in again — the account keeps its place',
+  'launcher.account.makeActiveTitle': 'Make "{name}" the active {provider} account?',
+  'launcher.account.makeActiveBody': 'Sessions that follow the active account move to it, and running ones restart.',
+  'launcher.account.makeActiveConfirm': 'Make active',
+  'launcher.account.notNow': 'Not now',
   'launcher.account.codexPasteTitle': 'Paste an OpenAI API key',
   'launcher.account.codexPasteBody':
     'An API key from platform.openai.com. It is checked against the API before it is stored, and usage is billed per request to that key — not to a ChatGPT plan.',
@@ -399,7 +404,7 @@ export const strings = {
   'launcher.account.windowDays': '{n}-day window',
   'launcher.account.coolingDown': 'cooling down · resets in {time}',
   'launcher.account.atSessionLimit': 'at session limit',
-  'launcher.account.tokenInvalid': 'token invalid — re-add',
+  'launcher.account.tokenInvalid': 'token invalid — sign in again',
   'launcher.account.usageNeedsRelogin': 'usage needs re-login (old token scope)',
   'launcher.account.notSignedIn': 'not signed in',
   'launcher.account.unavailable': 'unavailable',
@@ -409,7 +414,7 @@ export const strings = {
   'launcher.account.usageSession': 'Session (5h)',
   'launcher.account.usageWeek': 'Week (all models)',
   'launcher.account.usageHidden':
-    'usage hidden for this token — remove & re-add the account to grant the new login scope',
+    'usage hidden for this token — sign in again to grant the new login scope',
   'launcher.account.checkingUsage': 'checking usage…',
   'launcher.account.setActive': 'Set active',
   'launcher.account.inPool': 'In auto-switch pool',
@@ -451,6 +456,8 @@ export const strings = {
   'launcher.account.thisAccount': 'this account',
   'launcher.account.removeConfirmBody':
     'Sessions on it fall back to the active account on their next restart.',
+  'launcher.account.removeLocalBody':
+    'This hides the machine’s own login from Arigami without signing it out. It comes back when this machine signs in again.',
   'launcher.account.removeConfirm': 'Remove account',
   'launcher.account.removedToast': 'Account removed',
   'launcher.account.startAuthError': 'could not start authentication',

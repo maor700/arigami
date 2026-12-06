@@ -193,9 +193,9 @@ function packageVersion(): string {
  * identical in test/backup.test.ts.
  */
 const LOCAL_TYPES = new Set(['keychain', 'codex-home', 'gemini-home']);
-export function sanitizeAccountsForExport(raw: { activeId?: string | null; activeIds?: Record<string, string | null>; accounts?: any[] } | null): any {
+export function sanitizeAccountsForExport(raw: { activeId?: string | null; activeIds?: Record<string, string | null>; accounts?: any[]; dismissedLocal?: Record<string, number> } | null): any {
   if (!raw || !Array.isArray(raw.accounts)) return raw;
-  if (!raw.accounts.some((a) => a && LOCAL_TYPES.has(a.type))) return raw; // nothing to rewrite — same reference, byte-identical on re-serialize
+  if (!raw.dismissedLocal && !raw.accounts.some((a) => a && LOCAL_TYPES.has(a.type))) return raw; // nothing to rewrite — same reference, byte-identical on re-serialize
   let activeId = raw.activeId ?? null;
   const activeIds: Record<string, string | null> = { ...(raw.activeIds || {}) };
   const accounts = raw.accounts.map((a) => {
@@ -205,7 +205,8 @@ export function sanitizeAccountsForExport(raw: { activeId?: string | null; activ
     const { type, pool, ...rest } = a;
     return { ...rest, type: `${type}-stale`, pool: false, needsReauth: true };
   });
-  return { ...raw, activeId, ...(raw.activeIds ? { activeIds } : {}), accounts };
+  const { dismissedLocal, ...kept } = raw; // removed local logins are this machine's, like the local accounts themselves
+  return { ...kept, activeId, ...(raw.activeIds ? { activeIds } : {}), accounts };
 }
 
 function gitCommit(): string | null {

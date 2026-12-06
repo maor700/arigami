@@ -6267,13 +6267,20 @@ export async function handle(
       const body = (await readBody(req)) as any;
       const provider = pr.normalizeProvider(body?.provider);
       if (!pr.PROVIDERS[provider].methods.some((x) => x.id === 'browser')) return badRequest(res, `${pr.PROVIDERS[provider].label} has no browser sign-in`);
+      // `accountId`: sign that account in again, replacing its credentials on the same record (id, label, pool, active).
+      const accountId = body?.accountId ? String(body.accountId) : null;
+      if (accountId) {
+        const acc = (await import('./accounts.js')) as any;
+        const a = acc.getAccount(accountId);
+        if (!a || a.provider !== provider || !acc.canRenew(a)) return badRequest(res, 'that account cannot be signed in again — add a new one instead');
+      }
       if (provider === 'gemini') return json(res, (await import('./gemini-login.js')).startGeminiLogin());
       if (provider === 'codex') {
         const cx = await import('./codex-account.js');
-        return json(res, cx.startBrowserLogin({ label: body?.label }));
+        return json(res, cx.startBrowserLogin({ label: body?.label, accountId }));
       }
       const o = await import('./oauth-login.js');
-      return json(res, { provider: 'claude', ...(o as any).startLogin({ label: body?.label, sessionId: body?.sessionId || (req.headers['x-arigami-session'] as string) || null }) });
+      return json(res, { provider: 'claude', ...(o as any).startLogin({ label: body?.label, accountId, sessionId: body?.sessionId || (req.headers['x-arigami-session'] as string) || null }) });
     }
     if (p === '/__api/accounts/login/status' && m === 'GET') {
       const id = u.searchParams.get('id') || '';

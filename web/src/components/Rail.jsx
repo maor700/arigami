@@ -2137,7 +2137,7 @@ export default function Rail({
         </div>}
         <div className="flex items-center gap-0.5">
           <ProfileMenu
-            active={(accounts?.accounts || []).find((a) => a.active) || null}
+            active={(accounts?.accounts || []).find((a) => a.id === (accounts?.activeIds?.[activeProvider] ?? accounts?.activeId)) || null}
             onOpenSkills={onOpenSkills}
             onOpenBrain={onOpenBrain}
             onOpenSetup={onOpenSetup}

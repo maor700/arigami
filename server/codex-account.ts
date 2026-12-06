@@ -29,7 +29,7 @@ import { supervise, killTree } from './lib/children.js';
 import { ptyArgs, isWin } from './lib/platform.js';
 import { resourceRoot } from './lib/resource-root.js';
 import { broadcast } from './bus.js';
-import { addCodexAccount, codexHomeOfAccount, getAccount, CODEX_ACCOUNTS_DIR } from './accounts.js';
+import { addCodexAccount, renewCodexAccount, codexHomeOfAccount, getAccount, CODEX_ACCOUNTS_DIR } from './accounts.js';
 
 import { ensureCodexCli, findCodex } from './lib/engine-install.js';
 
@@ -283,6 +283,8 @@ interface Flow {
   provider: 'codex';
   state: 'starting' | 'awaiting' | 'verifying' | 'done' | 'error' | 'cancelled';
   label: string;
+  /** an existing account this sign-in renews in place, instead of adding one */
+  accountId: string | null;
   dir: string;
   url: string | null;
   oauthState: string | null;
@@ -361,7 +363,9 @@ async function adopt(f: Flow, type: 'chatgpt' | 'api-key'): Promise<void> {
     }
   }
   try {
-    f.account = addCodexAccount({ label: f.label, type, pendingDir: f.dir, email: ident.email, plan: ident.plan });
+    f.account = f.accountId
+      ? renewCodexAccount({ id: f.accountId, pendingDir: f.dir, email: ident.email, plan: ident.plan })
+      : addCodexAccount({ label: f.label, type, pendingDir: f.dir, email: ident.email, plan: ident.plan });
     f.state = 'done';
     // Fill usage right away so the new card isn't blank until the next poll.
     import('./usage.js').then((m: any) => m.refreshAccount(f.account.id)).catch(() => {});
@@ -382,12 +386,12 @@ async function adopt(f: Flow, type: 'chatgpt' | 'api-key'): Promise<void> {
  * auth.json and exits; adopt() does the rest. One login at a time: the
  * loopback port is fixed, so a still-pending flow is cancelled first.
  */
-export function startBrowserLogin({ label }: { label?: string } = {}) {
+export function startBrowserLogin({ label, accountId }: { label?: string; accountId?: string | null } = {}) {
   for (const other of flows.values()) {
     if (other.state === 'starting' || other.state === 'awaiting') cancelLogin(other.id);
   }
   const id = 'cdx_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  const f: Flow = { id, provider: 'codex', state: 'starting', label: (label || '').trim(), dir: '', url: null, oauthState: null, error: null, account: null, buf: '' };
+  const f: Flow = { id, provider: 'codex', state: 'starting', label: (label || '').trim(), accountId: accountId || null, dir: '', url: null, oauthState: null, error: null, account: null, buf: '' };
   flows.set(id, f);
   // First Codex account on a fresh container: the CLI installs into ~/.local first (engine-install.ts); the flow
   // stays 'starting' meanwhile and fails with the install's own error if that goes wrong.

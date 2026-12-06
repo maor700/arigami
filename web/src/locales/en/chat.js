@@ -229,6 +229,11 @@ export const strings = {
   'chat.commentOnFile': 'Comment on this file…',
   'chat.feature': 'Feature',
   'chat.whatChanged': 'What changed',
+  'chat.guide': 'Guide',
+  'chat.changesLayout': 'Layout',
+  'chat.changesLayoutTitle': 'Guide: every file under the feature it belongs to, in one scroll. Files: one file at a time.',
+  'chat.otherFiles': 'Other files',
+  'chat.shownUnderFeature': 'shown under “{title}”',
 
   // --- ChangesTab: ReviewBar ---
   'chat.pendingCommentOne': '{n} pending comment',

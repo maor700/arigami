@@ -33,7 +33,7 @@ export interface AccountProvider {
   label: string;
   /** the engine that consumes this provider's credentials */
   engine: EngineId;
-  /** `account.type` of the machine's own local login (read live, never copied; not removable) */
+  /** `account.type` of the machine's own local login (read live, never copied; removing it hides it until the machine signs in again) */
   localType: string;
   /** every `account.type` this provider issues */
   types: string[];

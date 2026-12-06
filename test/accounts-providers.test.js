@@ -169,3 +169,117 @@ test('codex-account: browser-login output parsing, callback parsing and rate-lim
   expect(usage.plan).toBe('free');
   expect(cx.normalizeCodexRateLimits({})).toEqual({ available: false, reason: 'no-rate-limits' });
 });
+
+test('a removed local login stays removed until the machine signs in again, and its files are never deleted', () => {
+  const dir = tmp('arigami-acct-dismiss-');
+  const codexHome = path.join(dir, 'codex-home');
+  const geminiHome = path.join(dir, 'gemini-home');
+  fs.mkdirSync(codexHome);
+  fs.mkdirSync(path.join(dir, '.claude'));
+  fs.mkdirSync(path.join(geminiHome, 'antigravity-cli'), { recursive: true });
+  const files = [path.join(codexHome, 'auth.json'), path.join(dir, '.claude', '.credentials.json'), path.join(geminiHome, 'antigravity-cli', 'antigravity-oauth-token')];
+  for (const f of files) fs.writeFileSync(f, '{"x":1}');
+  const old = new Date(Date.now() - 60_000);
+  for (const f of files) fs.utimesSync(f, old, old);
+  const r = runInChild(
+    "const fs=await import('node:fs');const a=await import('./server/accounts.js');a.initAccounts();" +
+      'const types=()=>a.listAccounts().accounts.map(x=>x.type).sort();' +
+      'const seeded=types();' +
+      'for (const x of a.listAccounts().accounts) a.removeAccount(x.id);' +
+      'a.adoptLocalLogins();const afterRemove=types();' +
+      `const files=${JSON.stringify(files)};const kept=files.every(f=>fs.existsSync(f));` +
+      // only the codex login changes after the removal → only it comes back
+      'const now=new Date();fs.utimesSync(files[0],now,now);' +
+      'const adopted=a.adoptLocalLogins();const afterLogin=types();' +
+      `emit({seeded,afterRemove,kept,adopted,afterLogin,saved:JSON.parse(fs.readFileSync(${JSON.stringify(path.join(dir, 'accounts.json'))},'utf8')).dismissedLocal});`,
+    { ARIGAMI_DIR: dir, HOME: dir, ARIGAMI_CODEX_HOME: codexHome, ARIGAMI_GEMINI_HOME: geminiHome }
+  );
+  expect(r.ok).toBe(true);
+  const o = r.out[0];
+  expect(o.seeded).toEqual(['codex-home', 'gemini-home', 'keychain']);
+  expect(o.afterRemove).toEqual([]);
+  expect(o.kept).toBe(true);
+  expect(o.adopted).toBe(true);
+  expect(o.afterLogin).toEqual(['codex-home']);
+  expect(Object.keys(o.saved).sort()).toEqual(['gemini-home', 'keychain']);
+});
+
+test('renewing a codex account replaces its auth.json on the same record; codex-home renews the machine login', () => {
+  const dir = tmp('arigami-acct-renew-cx-');
+  const codexHome = path.join(dir, 'codex-home');
+  fs.mkdirSync(codexHome);
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), '{"old":"home"}');
+  const mk = (name, body) => {
+    const p = path.join(dir, name);
+    fs.mkdirSync(p);
+    fs.writeFileSync(path.join(p, 'auth.json'), body);
+    return p;
+  };
+  const p1 = mk('p1', '{"old":"chatgpt"}');
+  const p2 = mk('p2', '{"new":"chatgpt"}');
+  const p3 = mk('p3', '{"new":"home"}');
+  const p4 = mk('p4', '{"key":1}');
+  const r = runInChild(
+    "const fs=await import('node:fs');const path=await import('node:path');const a=await import('./server/accounts.js');a.initAccounts();" +
+      `const acc=a.addCodexAccount({label:'Mine',type:'chatgpt',pendingDir:${JSON.stringify(p1)},email:'old@x.y'});a.setPool(acc.id,false);` +
+      'const home=a.listAccounts().accounts.find(x=>x.type==="codex-home");' +
+      `const renewed=a.renewCodexAccount({id:acc.id,pendingDir:${JSON.stringify(p2)},email:'new@x.y',plan:'pro'});` +
+      `const local=a.renewCodexAccount({id:home.id,pendingDir:${JSON.stringify(p3)}});` +
+      `const key=a.addCodexAccount({label:'K',type:'api-key',pendingDir:${JSON.stringify(p4)}});let keyErr=null;try{a.renewCodexAccount({id:key.id,pendingDir:${JSON.stringify(p4)}})}catch(e){keyErr=e.message}` +
+      'emit({acc,renewed,local,keyErr,file:fs.readFileSync(path.join(a.codexHomeOfAccount(acc.id),"auth.json"),"utf8"),homeFile:fs.readFileSync(' + JSON.stringify(path.join(codexHome, 'auth.json')) + ',"utf8"),' +
+      'pendingGone:!fs.existsSync(' + JSON.stringify(p2) + ')&&!fs.existsSync(' + JSON.stringify(p3) + '),count:a.listAccounts().accounts.length,codexActive:a.getActiveId("codex"),homeId:home.id});',
+    { ARIGAMI_DIR: dir, HOME: dir, ARIGAMI_CODEX_HOME: codexHome }
+  );
+  expect(r.ok).toBe(true);
+  const o = r.out[0];
+  expect(o.renewed).toMatchObject({ id: o.acc.id, label: 'Mine', pool: false, active: false, email: 'new@x.y', plan: 'pro', renewable: true });
+  expect(o.file).toBe('{"new":"chatgpt"}');
+  expect(o.local).toMatchObject({ id: o.homeId, active: true, renewable: true });
+  expect(o.homeFile).toBe('{"new":"home"}');
+  expect(o.pendingGone).toBe(true);
+  expect(o.keyErr).toMatch(/cannot be signed in again/);
+  expect(o.count).toBe(3);
+  expect(o.codexActive).toBe(o.homeId);
+});
+
+test('a Claude browser re-sign-in updates the same oauth-token record instead of adding one', () => {
+  const dir = tmp('arigami-acct-renew-cl-');
+  fs.writeFileSync(
+    path.join(dir, 'accounts.json'),
+    JSON.stringify({
+      activeIds: { claude: 'acc_a' },
+      accounts: [
+        { id: 'acc_a', label: 'Active', provider: 'claude', type: 'oauth-token', pool: true, token: { v: 0, t: 'sk-ant-oat01-a' } },
+        { id: 'acc_b', label: 'Work', provider: 'claude', type: 'oauth-token', pool: false, token: { v: 0, t: 'sk-ant-oat01-dead' }, refreshToken: { v: 0, t: 'r-dead' } },
+      ],
+    })
+  );
+  const r = runInChild(
+    "const a=await import('./server/accounts.js');a.initAccounts();const o=await import('./server/oauth-login.js');" +
+      "globalThis.fetch=async()=>new Response(JSON.stringify({access_token:'sk-ant-oat01-fresh',refresh_token:'r-fresh',expires_in:3600,account:{email_address:'w@x.y'}}),{status:200});" +
+      "const f=o.startLogin({accountId:'acc_b'});const st=new URL(f.url).searchParams.get('state');" +
+      "const res=await o.submitCode(f.id,'thecode#'+st);" +
+      "emit({res,ids:a.listAccounts().accounts.map(x=>x.id),token:a.resolveToken('acc_b'),refresh:a.resolveRefreshToken('acc_b'),active:a.getActiveId('claude'),b:a.listAccounts().accounts.find(x=>x.id==='acc_b')});",
+    { ARIGAMI_DIR: dir, HOME: dir, ARIGAMI_CODEX_HOME: path.join(dir, 'no-codex-here') }
+  );
+  expect(r.ok).toBe(true);
+  const o = r.out[0];
+  expect(o.res.ok).toBe(true);
+  expect(o.ids).toEqual(['acc_a', 'acc_b']);
+  expect(o.token).toBe('sk-ant-oat01-fresh');
+  expect(o.refresh).toBe('r-fresh');
+  expect(o.active).toBe('acc_a');
+  expect(o.b).toMatchObject({ id: 'acc_b', label: 'Work', pool: false, active: false, email: 'w@x.y', renewable: true });
+});
+
+test('sanitizeAccountsForExport drops the removed-local-login record in both copies', async () => {
+  const a = await import('../server/accounts.js');
+  const bk = await import('../server/backup.ts');
+  const raw = { activeIds: { claude: 't' }, accounts: [{ id: 't', provider: 'claude', type: 'oauth-token', pool: true }], dismissedLocal: { keychain: 1 } };
+  for (const fn of [a.sanitizeAccountsForExport, bk.sanitizeAccountsForExport]) {
+    const out = fn(raw);
+    expect(out.dismissedLocal).toBeUndefined();
+    expect(out.accounts).toEqual(raw.accounts);
+    expect(out.activeIds).toEqual({ claude: 't' });
+  }
+});
