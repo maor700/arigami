@@ -20,6 +20,7 @@ import {
   updateOAuthTokens,
   oauthAccountsToRefresh,
   listAccounts,
+  quarantine,
 } from './accounts.js';
 import { broadcast } from './bus.js';
 
@@ -54,7 +55,8 @@ const emit = (f) => broadcast({ type: 'account-auth', flow: publicView(f) });
 
 // Step 1: mint PKCE + state, build the consent URL. The client opens `url`; the
 // user approves and Anthropic shows a code (formatted "CODE#STATE") to paste.
-export function startLogin({ label, sessionId } = {}) {
+// `accountId` re-signs an existing oauth-token account in place instead of adding one.
+export function startLogin({ label, sessionId, accountId } = {}) {
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   // 32 bytes → 43-char base64url, matching the real `claude setup-token` state
@@ -79,7 +81,7 @@ export function startLogin({ label, sessionId } = {}) {
   // state (the random value that rode into the authorize URL) lives in its own
   // field `oauthState` — do NOT reuse `f.state` for it, or it gets overwritten
   // and the token exchange sends the literal string 'awaiting-code'.
-  const f = { id, verifier, oauthState: state, url, label: (label || '').trim(), state: 'awaiting-code', account: null, error: null, sessionId: sessionId || null };
+  const f = { id, verifier, oauthState: state, url, label: (label || '').trim(), state: 'awaiting-code', account: null, error: null, sessionId: sessionId || null, accountId: accountId || null };
   flows.set(id, f);
   // Auto-expire an abandoned flow so the map doesn't grow unbounded.
   const t = setTimeout(() => { flows.delete(id); stopBrowserWatch(f); }, 15 * 60_000);
@@ -203,15 +205,28 @@ export async function submitCode(id, codeInput) {
       return { ok: false, error: f.error };
     }
     const expiresAt = tok.expires_in ? new Date(Date.now() + tok.expires_in * 1000).toISOString() : null;
-    f.account = addTokenAccount({
-      label: f.label || tok.account?.email_address || tok.account?.email || 'Account',
-      token: access,
-      trusted: true,
-      refreshToken: tok.refresh_token || null,
-      expiresAt,
-      email: tok.account?.email_address || tok.account?.email || null,
-      org: tok.organization?.name || null,
-    });
+    const email = tok.account?.email_address || tok.account?.email || null;
+    const org = tok.organization?.name || null;
+    if (f.accountId) {
+      f.account = updateOAuthTokens(f.accountId, { access, refresh: tok.refresh_token || null, expiresAt, email, org });
+      if (!f.account) {
+        f.state = 'error';
+        f.error = 'the account to sign in again was removed';
+        emit(f);
+        return { ok: false, error: f.error };
+      }
+      quarantine(f.accountId, null); // a fresh login ends any cooldown the dead token earned (and broadcasts the update)
+    } else {
+      f.account = addTokenAccount({
+        label: f.label || email || 'Account',
+        token: access,
+        trusted: true,
+        refreshToken: tok.refresh_token || null,
+        expiresAt,
+        email,
+        org,
+      });
+    }
     f.state = 'done';
     emit(f);
     // Fill usage right away so the new account isn't blank.

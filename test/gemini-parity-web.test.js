@@ -150,7 +150,9 @@ test('Accounts: Gemini signs in through the browser panel, and a dead login offe
   const code = src('components/settings/Accounts.jsx');
   expect(code).toMatch(/gemini: \{ starting: 'geminiStarting'/);
   expect(code).toMatch(/data-login-flow=\{auth\.provider\}/);
-  expect(code).toMatch(/onSignIn=\{\(prov\) => startAuth\(prov\)\}/);
+  expect(code).toMatch(/onSignIn=\{\(acc\) => startAuth\(providerOf\(acc\), acc\)\}/);
+  // a record the host renews in place offers it whatever its usage says
+  expect(canSignInAgain({ type: 'chatgpt', renewable: true }, { available: true }, { localType: 'codex-home', methods: [{ id: 'browser', type: 'chatgpt' }] })).toBe(true);
   for (const lang of ['en', 'he']) for (const k of ['geminiBrowser', 'geminiAddBody', 'geminiStep1', 'geminiStep1b', 'geminiStep2', 'geminiCodePlaceholder', 'geminiStarting', 'geminiVerifying', 'geminiDone', 'signInAgain']) {
     expect(src(`locales/${lang}/launcher.js`)).toContain(`'launcher.account.${k}'`);
   }

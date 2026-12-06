@@ -390,6 +390,11 @@ export const strings = {
   'launcher.account.geminiVerifying': 'הקוד נשלח — ממתין שה-CLI יסיים להתחבר…',
   'launcher.account.geminiDone': 'Gemini מחובר',
   'launcher.account.signInAgain': 'כניסה מחדש',
+  'launcher.account.renewedToast': 'נכנסת מחדש — החשבון נשאר במקומו',
+  'launcher.account.makeActiveTitle': 'להפוך את "{name}" לחשבון {provider} הפעיל?',
+  'launcher.account.makeActiveBody': 'סשנים שעוקבים אחרי החשבון הפעיל יעברו אליו, ואלה שרצים יופעלו מחדש.',
+  'launcher.account.makeActiveConfirm': 'קביעה כפעיל',
+  'launcher.account.notNow': 'לא עכשיו',
   'launcher.account.codexPasteTitle': 'הדבקת מפתח API של OpenAI',
   'launcher.account.codexPasteBody':
     'מפתח API מ-platform.openai.com. הוא נבדק מול ה-API לפני השמירה, והשימוש מחויב לפי בקשה למפתח הזה — לא לתוכנית ChatGPT.',
@@ -399,7 +404,7 @@ export const strings = {
   'launcher.account.windowDays': 'חלון של {n} ימים',
   'launcher.account.coolingDown': 'בהתקררות · מתאפס בעוד {time}',
   'launcher.account.atSessionLimit': 'הגיע למגבלת הסשן',
-  'launcher.account.tokenInvalid': 'טוקן לא תקין — הוסיפו מחדש',
+  'launcher.account.tokenInvalid': 'טוקן לא תקין — היכנסו מחדש',
   'launcher.account.usageNeedsRelogin': 'השימוש דורש כניסה מחדש (scope טוקן ישן)',
   'launcher.account.notSignedIn': 'לא מחובר',
   'launcher.account.unavailable': 'לא זמין',
@@ -409,7 +414,7 @@ export const strings = {
   'launcher.account.usageSession': 'סשן (5 שע׳)',
   'launcher.account.usageWeek': 'שבוע (כל המודלים)',
   'launcher.account.usageHidden':
-    'השימוש מוסתר עבור הטוקן הזה — הסירו והוסיפו מחדש את החשבון כדי להעניק את scope הכניסה החדש',
+    'השימוש מוסתר עבור הטוקן הזה — היכנסו מחדש כדי להעניק את scope הכניסה החדש',
   'launcher.account.checkingUsage': 'בודק שימוש…',
   'launcher.account.setActive': 'קביעה כפעיל',
   'launcher.account.inPool': 'ב-pool להחלפה אוטומטית',
@@ -451,6 +456,8 @@ export const strings = {
   'launcher.account.thisAccount': 'החשבון הזה',
   'launcher.account.removeConfirmBody':
     'סשנים עליו יחזרו לחשבון הפעיל בהפעלה מחדש הבאה שלהם.',
+  'launcher.account.removeLocalBody':
+    'זה מסתיר מ-Arigami את ההתחברות של המחשב עצמו בלי לנתק אותה. היא תחזור כשהמחשב הזה יתחבר מחדש.',
   'launcher.account.removeConfirm': 'הסרת חשבון',
   'launcher.account.removedToast': 'החשבון הוסר',
   'launcher.account.startAuthError': 'לא ניתן היה להתחיל את האימות',
