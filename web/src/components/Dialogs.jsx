@@ -29,6 +29,8 @@ export function Overlay({ onClose, children, size = 'sm', className = '' }) {
 }
 
 const ERR = 'text-xs text-err';
+// Full-width stacked actions wrap their label instead of widening the dialog into a horizontal scroll.
+const STACKED = 'h-auto min-h-8 w-full py-1.5 whitespace-normal';
 
 // What a delete/archive will actually do, as the host computed it (GET
 // /sessions/:id/cleanup → preview, server/reap.ts). This used to list the
@@ -506,17 +508,17 @@ export function DeleteFolderDialog({ folder, children: kids, onClose }) {
       </DialogHeader>
       {error && <div className={ERR}>{error}</div>}
       <div className="flex flex-col gap-2">
-        <Button variant="primary" onClick={() => run('ungroup')} disabled={!!busy} className="w-full">
+        <Button variant="primary" onClick={() => run('ungroup')} disabled={!!busy} className={STACKED}>
           {busy === 'ungroup' ? t('dialogs.deleting') : t('dialogs.deleteFolderOnly')}
         </Button>
-        <Button variant="destructive" onClick={() => run('purge')} disabled={!!busy} className="w-full whitespace-normal">
+        <Button variant="destructive" onClick={() => run('purge')} disabled={!!busy} className={STACKED}>
           {busy === 'purge'
             ? t('dialogs.deleting')
             : kids.length === 1
               ? t('dialogs.deleteFolderAndSessionsOne', { count: kids.length })
               : t('dialogs.deleteFolderAndSessionsOther', { count: kids.length })}
         </Button>
-        <Button onClick={onClose} className="w-full">{t('dialogs.cancel')}</Button>
+        <Button onClick={onClose} className={STACKED}>{t('dialogs.cancel')}</Button>
       </div>
     </Overlay>
   );
