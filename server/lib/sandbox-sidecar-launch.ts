@@ -18,6 +18,8 @@ export interface SidecarSpec {
   argv: string[];
   env: Record<string, string>;
   cwd: string;
+  /** sandbox.sessionUsers: the uid (= its group) the agent runs the engine as, and its groups (its own first) */
+  user?: { id: number; groups: number[] };
   ephemeral?: string[];
   held?: Record<string, string>;
   error?: string;
@@ -60,7 +62,7 @@ if (import.meta.main) {
   const reader = new FrameReader();
   sock.on('connect', () => {
     started = true;
-    sock.write(JSON.stringify({ argv: S.argv, env: S.env, cwd: S.cwd }) + '\n');
+    sock.write(JSON.stringify({ argv: S.argv, env: S.env, cwd: S.cwd, ...(S.user ? { user: S.user } : {}) }) + '\n');
     process.stdin.on('data', (d: Buffer) => sock.write(encodeFrame(FRAME.STDIN, d)));
     process.stdin.on('end', () => sock.write(encodeFrame(FRAME.STDIN_END, '')));
   });

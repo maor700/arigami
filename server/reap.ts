@@ -219,6 +219,8 @@ export async function reapSession(
     if (owned) await reapWorktree(s, owned.dir, report);
   }
 
+  // a user per session (sandbox.sessionUsers): its sandbox dir goes, and its id is free (or retired while its folder stays)
+  if (sbx && ephemera) try { sbx.releaseSessionUser(s); } catch {}
   if (ephemera) {
     report.scratch = await scratch.remove(s.id);
     for (const f of chatFiles(s.id)) {

@@ -223,6 +223,30 @@ pinger_enable off
 {{- if and .Values.isolation.enabled .Values.isolation.sandbox.enabled -}}true{{- end -}}
 {{- end -}}
 
+{{/* isolation.sandbox.sessionUsers is on (a uid per restricted session). Checks the range against serverPorts. */}}
+{{- define "arigami-tenant.sessionUsersOn" -}}
+{{- if include "arigami-tenant.sandboxOn" . -}}
+{{- $su := .Values.isolation.sandbox.sessionUsers | default dict -}}
+{{- if $su.enabled -}}
+{{- $ports := splitList "-" (toString .Values.isolation.sandbox.serverPorts) -}}
+{{- $nports := add1 (sub (atoi (index $ports 1)) (atoi (index $ports 0))) -}}
+{{- if or (lt (int $su.base) 10000) (lt (int $su.count) 1) (gt (int $su.count) 65536) -}}
+{{- fail "isolation.sandbox.sessionUsers: base must be at least 10000 and count 1..65536" -}}
+{{- end -}}
+{{- if lt (int $su.count) (int $nports) -}}
+{{- fail "isolation.sandbox.sessionUsers.count must be at least the number of isolation.sandbox.serverPorts (one server id per port)" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "<first>-<last>" of the session users. */}}
+{{- define "arigami-tenant.sessionUsersRange" -}}
+{{- $su := .Values.isolation.sandbox.sessionUsers -}}
+{{- printf "%d-%d" (int $su.base) (sub (add (int $su.base) (int $su.count)) 1) -}}
+{{- end -}}
+
 {{/* A path under /data as a subPath of the data volume ("/data/a/b" -> "a/b"); fails for anything else. */}}
 {{- define "arigami-tenant.dataSubPath" -}}
 {{- if not (hasPrefix "/data/" .) -}}

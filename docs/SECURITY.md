@@ -175,6 +175,10 @@ it that folder's profile.
 **Not in a tenant.** In a control-plane tenant restricted sessions would share one container and one OS user, and could read
 and act as each other. They must not run there until each is isolated on its own; the host refuses to start them.
 Only the host's operator can allow it, knowingly: `sandbox.restrictedSessionsShareFilesAndUser: true` (`ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER=1`).
+Or the pod gives each restricted session a user of its own (Helm `isolation.sandbox.sessionUsers`, `sandbox.sessionUsers`):
+its uid and group, files, processes and server port are its own, and they start without that opt-in. What stays shared
+(the kernel, the network namespace, other sessions' command lines in `/proc`) is listed in
+[SANDBOX.md](SANDBOX.md#a-user-per-session-in-the-sidecar-isolationsandboxsessionusers).
 
 **Folders.** A restricted session works in a repo or a folder of its own; its commits come back as verified refs, never as
 local branches. What it could write is recorded on the host for good: host git there runs in a sandbox, and a Full session does not

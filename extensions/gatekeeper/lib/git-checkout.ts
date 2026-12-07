@@ -106,9 +106,32 @@ export async function freshCheckout(mirror: string, o: { target: string; sha: st
     } else fs.mkdirSync(o.target);
     if (!fs.lstatSync(o.target).isSymbolicLink() && fs.lstatSync(o.target).isDirectory()) { /* ok */ } else throw new Error('the target is not a directory');
     for (const e of fs.readdirSync(tmp)) fs.cpSync(path.join(tmp, e), path.join(o.target, e), { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true }); // session-io: target chain re-verified just above, nothing overwritten
+    shareWithGroup(o.target);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * A user per session (docs/SANDBOX.md § A user per session in the sidecar): the session's folder is setgid to its group,
+ * so what was copied in is already in that group, but with this process's modes (0644 / 0755) the session could not
+ * change its own checkout. Give the group what the owner has. Only there (a setgid parent), only what this process owns,
+ * never through a link. In a pod without session users nothing changes.
+ */
+export function shareWithGroup(top: string): void {
+  let st0: fs.Stats;
+  try { st0 = fs.lstatSync(path.dirname(top)); } catch { return; }
+  if (!(st0.mode & 0o2000)) return;
+  const me = typeof process.getuid === 'function' ? process.getuid() : -1;
+  const walk = (f: string): void => {
+    let st: fs.Stats;
+    try { st = fs.lstatSync(f); } catch { return; }
+    if (st.isSymbolicLink() || st.uid !== me || st.dev !== st0.dev) return;
+    const own = st.mode & 0o700;
+    try { fs.chmodSync(f, (st.isDirectory() ? 0o2000 : 0) | own | (own >> 3)); } catch {} // session-io: lstat'ed just above as a real file or dir this process owns
+    if (st.isDirectory()) for (const e of fs.readdirSync(f)) walk(path.join(f, e));
+  };
+  walk(top);
 }
 
 /** Later fetch: a bundle of the mirror written into the checkout's own .git (a real directory inside the session dir). */

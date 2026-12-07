@@ -158,6 +158,35 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(container(d, 'sandbox').command.slice(0, 3)).toEqual(['tini', '-s', '--']);
   });
 
+  test('sandbox, a user per session: root agent with SETUID/SETGID/KILL only, one port per server uid, the pod in every session group', () => {
+    const U = [...SB, '--set', 'isolation.sandbox.sessionUsers.enabled=true', '--set', 'isolation.sandbox.sessionUsers.count=128'];
+    const d = render(U);
+    const pod = sts(d).spec.template.spec;
+    expect(pod.securityContext.supplementalGroups).toHaveLength(128);
+    expect(pod.securityContext.supplementalGroups.slice(0, 2)).toEqual([21000, 21001]);
+    expect(pod.securityContext.runAsUser).toBe(1000);
+    const sb = container(d, 'sandbox');
+    expect(sb.securityContext).toMatchObject({ runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true });
+    expect(sb.securityContext.capabilities).toEqual({ drop: ['ALL'], add: ['SETUID', 'SETGID', 'KILL'] });
+    expect(sb.env.find((e: any) => e.name === 'SANDBOX_SESSION_USERS').value).toBe('21000-21127');
+    expect(container(d, 'arigami').env.find((e: any) => e.name === 'ARIGAMI_SANDBOX_SESSION_USERS').value).toBe('21000-21127');
+    const init = pod.initContainers[0];
+    const script = init.args[0];
+    expect(script).toContain('--uid-owner 21000-21127 -j ARIGAMI-SANDBOX');
+    expect(script).toContain('--gid-owner 2000 -j ARIGAMI-SANDBOX'); // the agent itself stays confined
+    expect(script).toContain('--uid-owner $((USERS_BASE + i)) -m addrtype --dst-type LOCAL -p tcp --dport $((lo + i)) -j ACCEPT');
+    expect(script).not.toContain('--dport 20000:20099');
+    expect(script).toContain('chmod 0711 /data/.arigami/sandbox/sessions /data/sandbox-work');
+    expect(script).toContain('chmod 1777 /sandbox-tmp /sandbox-shm');
+    expect(Object.fromEntries(init.env.map((e: any) => [e.name, e.value]))).toEqual({ USERS_BASE: '21000', SERVER_PORTS: '20000-20099' });
+    // off: none of it
+    const off = render(SB);
+    expect(off.length && sts(off).spec.template.spec.securityContext.supplementalGroups).toBeUndefined();
+    expect(container(off, 'sandbox').securityContext.runAsUser).toBe(1000);
+    // fewer users than server ports cannot give each port its uid
+    expect(() => render([...SB, '--set', 'isolation.sandbox.sessionUsers.enabled=true', '--set', 'isolation.sandbox.sessionUsers.count=10'])).toThrow(/at least the number/);
+  });
+
   test('sandbox: a work root outside the data disk fails the render', () => {
     expect(() => render([...SB, '--set', 'isolation.sandbox.workRoots={/etc}'])).toThrow(/not under \/data/);
   });

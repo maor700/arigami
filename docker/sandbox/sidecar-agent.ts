@@ -22,6 +22,20 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { FRAME, encodeFrame, FrameReader } from './sidecar-frames.ts';
 
 const [bindHost, bindPort] = (process.env.SANDBOX_AGENT_LISTEN || '127.0.0.1:3299').split(':');
+/**
+ * A user per session (docs/SANDBOX.md § A user per session in the sidecar): SANDBOX_SESSION_USERS=<first>-<last>. Then
+ * every start request must name its user, and the engine runs as that uid through setpriv (the agent holds SETUID and
+ * SETGID for that, and KILL to signal what it started). Unset: everything runs as this process, as before.
+ */
+export function usersRange(v: string | undefined): [number, number] | null {
+  const m = /^(\d+)-(\d+)$/.exec(v || '');
+  if (!m) return null;
+  const lo = Number(m[1]), hi = Number(m[2]);
+  return lo >= 10_000 && hi >= lo && hi - lo < 65_536 && hi < 2 ** 31 - 1 ? [lo, hi] : null;
+}
+const users = usersRange(process.env.SANDBOX_SESSION_USERS);
+const SETPRIV = process.env.SANDBOX_SETPRIV || '/usr/bin/setpriv';
+export interface RunAs { id: number; groups: number[] }
 const roots = String(process.env.SANDBOX_WORK_ROOTS || '').split(',').map((r) => r.trim()).filter((r) => r.startsWith('/'));
 const log = (m: string) => process.stderr.write(`[sandbox-agent] ${m}\n`);
 
@@ -58,9 +72,20 @@ export function sessionPids(sessionId: string, procDir = '/proc', self = process
  * End every process of the session: SIGTERM, then SIGKILL what is left after `graceMs`. While another launch of the same session is up
  * only what `launch` started, at each look; the last one to end takes the rest (a process that dropped its launch's mark).
  */
-export async function endSession(sessionId: string, graceMs = 3000, run = '', launch = ''): Promise<number> {
+export async function endSession(sessionId: string, graceMs = 3000, run = '', launch = '', as?: RunAs): Promise<number> {
   const key = `${sessionId}\0${run}`;
-  const pids = () => sessionPids(sessionId, '/proc', process.pid, run, launch && [...launches].some(([l, k]) => l !== launch && k === key) ? launch : '');
+  const only = () => (launch && [...launches].some(([l, k]) => l !== launch && k === key) ? launch : '');
+  // another user's processes: only that user can read their environ (no SYS_PTRACE here), so the same sweep runs as it
+  if (as) return reapAs(as, sessionId, graceMs, run, only());
+  return sweep(sessionId, graceMs, run, only);
+}
+
+/**
+ * SIGTERM every process of the session (of this run; of this launch only, while `only` names it), SIGKILL what is left
+ * after `graceMs`. `only` is asked again at each look: a launch that ends while another is up takes only its own.
+ */
+async function sweep(sessionId: string, graceMs: number, run: string, only: string | (() => string)): Promise<number> {
+  const pids = () => sessionPids(sessionId, '/proc', process.pid, run, typeof only === 'function' ? only() : only);
   const first = pids();
   for (const pid of first) try { process.kill(pid, 'SIGTERM'); } catch {}
   if (!first.length) return 0;
@@ -70,10 +95,40 @@ export async function endSession(sessionId: string, graceMs = 3000, run = '', la
   return first.length;
 }
 
+/** Run the sweep as the session's user (this file again, `--reap`), and read back how many processes it ended. */
+function reapAs(as: RunAs, sessionId: string, graceMs: number, run: string, only: string): Promise<number> {
+  return new Promise((resolve) => {
+    const argv = asUser({ id: as.id, groups: [as.id] }, [process.execPath, process.argv[1], '--reap', sessionId, String(graceMs), run || '-', only || '-']);
+    const p = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'pipe', 'inherit'], env: { PATH: process.env.PATH || '/usr/bin:/bin', HOME: '/tmp', BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, cwd: '/' });
+    let out = '';
+    p.stdout!.on('data', (b: Buffer) => { out += b.toString('utf8'); });
+    p.on('error', () => resolve(0));
+    p.on('close', () => resolve(Number(out.trim()) || 0));
+  });
+}
+
 const within = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith('/') ? dir : dir + '/');
 
+/** The user a start request names, checked against the range (null: none named). Its own group first, at most 16. */
+export function userError(u: unknown, range: [number, number] | null): string | null {
+  if (u === undefined || u === null) return range ? 'this sandbox runs each session as its own user, and the request names none' : null;
+  if (!range) return 'this sandbox has no session users (SANDBOX_SESSION_USERS), and the request names one';
+  const x = u as RunAs;
+  const ok = (n: unknown) => Number.isInteger(n) && (n as number) >= range[0] && (n as number) <= range[1];
+  if (!x || typeof x !== 'object' || !ok(x.id)) return `user must be an id in ${range[0]}-${range[1]}`;
+  if (!Array.isArray(x.groups) || !x.groups.length || x.groups[0] !== x.id || x.groups.length > 16 || !x.groups.every(ok)) return 'groups must start with the user\'s own and stay in the range';
+  return null;
+}
+
+/** The argv that starts `argv` as `u`: its uid, its group, its groups, no capability to hand on. */
+export function asUser(u: RunAs, argv: string[], setpriv = SETPRIV): string[] {
+  return [setpriv, `--reuid=${u.id}`, `--regid=${u.id}`, `--groups=${[...new Set(u.groups)].join(',')}`, '--inh-caps=-all', '--', ...argv];
+}
+
 /** The checks this side makes on a start request, whatever the host already checked. */
-export function startError(h: { argv?: unknown; env?: unknown; cwd?: unknown }, workRoots: string[]): string | null {
+export function startError(h: { argv?: unknown; env?: unknown; cwd?: unknown; user?: unknown }, workRoots: string[], range: [number, number] | null = null): string | null {
+  const bad = userError(h.user, range);
+  if (bad) return bad;
   if (!Array.isArray(h.argv) || !h.argv.length || !h.argv.every((a) => typeof a === 'string')) return 'argv must be a non-empty string list';
   if (!h.env || typeof h.env !== 'object' || Array.isArray(h.env)) return 'env must be an object';
   if (typeof h.cwd !== 'string' || !path.isAbsolute(h.cwd)) return 'cwd must be an absolute path';
@@ -105,13 +160,14 @@ function serve(sock: net.Socket): void {
   let child: ChildProcess | null = null;
   let sessionId = '';
   let run = '';
+  let runAs: RunAs | undefined;
   const launch = crypto.randomBytes(8).toString('hex');
   let ended = false;
   // When the engine is gone, so is everything the session started (a container per session gets this from docker).
   const endAll = () => {
     if (ended || !sessionId) return;
     ended = true;
-    leftovers = endSession(sessionId, 3000, run, launch).then((n) => { if (n) log(`session ${sessionId}: ended ${n} leftover process(es)`); }).finally(() => launches.delete(launch));
+    leftovers = endSession(sessionId, 3000, run, launch, runAs).then((n) => { if (n) log(`session ${sessionId}: ended ${n} leftover process(es)`); }).finally(() => launches.delete(launch));
   };
   let leftovers: Promise<void> = Promise.resolve();
   let exited: Promise<void> = Promise.resolve();
@@ -131,10 +187,10 @@ function serve(sock: net.Socket): void {
       if (nl < 0) { if (header.length > 4 * 1024 * 1024) fail('header too large'); return; }
       headed = true;
       const rest = header.subarray(nl + 1);
-      let h: { argv: string[]; env: Record<string, string>; cwd: string };
+      let h: { argv: string[]; env: Record<string, string>; cwd: string; user?: RunAs };
       try { h = JSON.parse(header.toString('utf8', 0, nl)); } catch { return fail('bad header'); }
       header = Buffer.alloc(0);
-      const why = stopping ? 'the sandbox is stopping' : startError(h, roots);
+      const why = stopping ? 'the sandbox is stopping' : startError(h, roots, users);
       if (why) return fail(why);
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(h.env)) if (typeof v === 'string') env[k] = v;
@@ -142,8 +198,10 @@ function serve(sock: net.Socket): void {
       run = env.ARIGAMI_SANDBOX_RUN || '';
       env[LAUNCH] = launch;
       if (sessionId) launches.set(launch, `${sessionId}\0${run}`);
-      // its own process group, so a signal reaches the engine's tool processes too
-      child = spawn(h.argv[0], h.argv.slice(1), { cwd: h.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+      runAs = h.user || undefined;
+      // its own process group, so a signal reaches the engine's tool processes too; as its own user when there are users
+      const argv = runAs ? asUser(runAs, h.argv) : h.argv;
+      child = spawn(argv[0], argv.slice(1), { cwd: h.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       child.stdout!.on('data', (b: Buffer) => send(FRAME.STDOUT, b));
       child.stderr!.on('data', (b: Buffer) => send(FRAME.STDERR, b));
       child.stdin!.on('error', () => {});
@@ -189,9 +247,15 @@ function serve(sock: net.Socket): void {
   sock.on('error', () => sock.destroy());
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === '--reap') {
+  // the sweep, run as the session's own user (reapAs): argv session, grace ms, run|-, only|-
+  const [, , , sid, grace, run, only] = process.argv;
+  void sweep(sid, Number(grace) || 3000, run === '-' ? '' : run, only === '-' ? '' : only).then((n) => { process.stdout.write(`${n}\n`); process.exit(0); });
+} else if (import.meta.main) {
+  // what a session makes is its group's and nobody else's (the host is in every session group)
+  if (users) process.umask(0o007);
   const srv = net.createServer(serve);
-  srv.listen(Number(bindPort || 3299), bindHost || '127.0.0.1', () => log(`listening on ${bindHost}:${bindPort}; work roots ${roots.join(', ') || '(any)'}`));
+  srv.listen(Number(bindPort || 3299), bindHost || '127.0.0.1', () => log(`listening on ${bindHost}:${bindPort}; work roots ${roots.join(', ') || '(any)'}${users ? `; a user per session (${users[0]}-${users[1]})` : ''}`));
   for (const sig of ['SIGTERM', 'SIGINT'] as NodeJS.Signals[]) process.on(sig, () => {
     if (stopping) return; // on its way
     srv.close();
