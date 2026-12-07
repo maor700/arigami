@@ -751,7 +751,8 @@ export default function ChangesTab({ session, active }) {
   const switchMode = (m) => { modeTouchedRef.current = true; setChangesMode(m); setFeatureIdx(null); setSelected(null); resetHistory(); };
   const modeTip = (m) => (m === 'pr' && !prAvailable ? t('chat.prNotAvailable') : m === 'work' ? t('chat.compareWork') : m === 'uncommitted' ? t('chat.compareHead') : t('chat.compareMain'));
 
-  const featureRow = (ft, i) => (
+  // `n`: the guide counts only the feature's files that are in this diff, the ones it can show.
+  const featureRow = (ft, i, n = (ft.files || []).length) => (
     <button
       key={`ft:${i}`}
       type="button"
@@ -761,7 +762,7 @@ export default function ChangesTab({ session, active }) {
       <WandSparklesIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
         <BidiText as="span" text={ft.title} dir={ft.dir} className="block text-sm leading-snug font-medium text-foreground" />
-        <span className="text-xs text-muted-foreground tabular-nums">{t('chat.filesCount', { n: (ft.files || []).length })}</span>
+        <span className="text-xs text-muted-foreground tabular-nums">{t('chat.filesCount', { n })}</span>
       </span>
     </button>
   );
@@ -819,7 +820,7 @@ export default function ChangesTab({ session, active }) {
     <div data-changes-lists="guide">
       <div className={SECTION_LABEL}>{t('chat.features')} · {features.length}</div>
       <div className="flex flex-col gap-px px-1.5 pb-3">
-        {guideFeatures.map((g) => [featureRow(g.feature, g.idx), ...g.files.map((f, i) => fileRow(f, i, true))])}
+        {guideFeatures.map((g) => [featureRow(g.feature, g.idx, g.files.length + g.refs.length), ...g.files.map((f, i) => fileRow(f, i, true))])}
       </div>
       {guideRest.length > 0 && (
         <>

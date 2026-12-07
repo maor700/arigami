@@ -155,3 +155,11 @@ test('without an explanation the one-file view stays, with no guide toggle', asy
   expect(host.querySelector('.grid-cols-2')).not.toBeNull(); // desktop default: split
   await unmount();
 });
+
+test('the guide counts only the files of a feature that are in this diff', async () => {
+  const stale = { ...EXPL, features: [{ title: 'Moved away', summary: 'x', files: ['src/gone.js', 'src/also-gone.js'] }, { title: 'Here', summary: 'y', files: ['src/b.js', 'src/gone.js'] }] };
+  const { host, unmount } = await mount({ id: 'sess_g4', metadata: {}, changesExplanations: { uncommitted: stale } });
+  const rows = [...host.querySelectorAll('[data-changes-lists="guide"] button')].filter((b) => !b.hasAttribute('data-file-row')).map((b) => b.textContent);
+  expect(rows).toEqual(['Moved away0 files', 'Here1 files']);
+  await unmount();
+});
