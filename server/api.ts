@@ -3688,7 +3688,7 @@ function sanitizeSubtask(subtask: string | null): string {
 // not claimed by any live session's metadata.port. Released implicitly when the
 // session is deleted. Returns null if the pool is exhausted (worker still spawns,
 // just without a host-allocated port).
-function allocatePort(sandboxed = false): number | null {
+function allocatePort(sandboxed = false, sessionId: string | null = null): number | null {
   // A session whose engine runs in the pod's sandbox sidecar serves from its own range — the only local ports the
   // sandbox may reach (lib/sandbox.ts serverPorts); every other session from the dispatcher pool, as before.
   const sb = sandboxed && sandbox.sidecarMode() ? cfg.sandbox?.serverPorts : undefined;
@@ -3701,6 +3701,12 @@ function allocatePort(sandboxed = false): number | null {
   );
   // a port a ticket launcher is showing right now is spoken for too
   for (const p of ticketProvision.reservedPorts()) used.add(p);
+  // with a user per session (sandbox.sessionUsers) the port follows the session's sandbox user: the pod's filter lets one
+  // uid reach one port
+  if (sb) {
+    const own = sandbox.sessionServerPort(sessionId, used);
+    if (own !== undefined) return own;
+  }
   for (let p = lo; p <= hi; p++) if (!used.has(p)) return p;
   return null;
 }
@@ -7480,7 +7486,7 @@ export async function handle(
         if (body.metadata && typeof body.metadata === 'object' && body.metadata.needs_server === true) {
           delete body.metadata.needs_server;
           if (!s.metadata?.port) {
-            const port = allocatePort(!!(s as any).profile);
+            const port = allocatePort(!!(s as any).profile, s.id);
             if (port) body.metadata.port = port;
           }
         }
@@ -9162,7 +9168,7 @@ export async function handle(
     if (sub === 'allocate-port' && m === 'POST') {
       const existing = Number(s.metadata?.port);
       if (Number.isFinite(existing) && existing > 0) return json(res, { port: existing, existing: true });
-      const port = allocatePort(!!(s as any).profile);
+      const port = allocatePort(!!(s as any).profile, s.id);
       if (!port) return json(res, { error: 'port pool exhausted' }, 503);
       state.patchSession(id, { metadata: { port } });
       return json(res, { port, existing: false });

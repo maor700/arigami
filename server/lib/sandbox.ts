@@ -22,7 +22,8 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { cfg } from './config.js';
+import { cfg, validSessionUsers } from './config.js';
+import { SessionIds } from './sandbox-ids.js';
 import { ARIGAMI_DIR } from './instance.js';
 import { HOME, isWin } from './platform.js';
 import { resourceRoot } from './resource-root.js';
@@ -74,12 +75,187 @@ export const SIDECAR_EGRESS = (): string => cfg.sandbox?.egress || '127.0.0.1:31
 /** Is this session run in a sandbox? Restricted (has a profile) and the sandbox is on. */
 export const isSandboxed = (s: { profile?: unknown } | null | undefined): boolean => enabled() && !!s?.profile;
 
+// ---- a user per session (sidecar, docs/SANDBOX.md § A user per session in the sidecar) ------------------------------
+
+/** The pod gives each restricted session a uid of its own (sandbox.sessionUsers, set by the chart). */
+export const sessionUsersOn = (): boolean => sidecarMode() && validSessionUsers(cfg.sandbox?.sessionUsers);
+/** How many ids, from the range's start, are server ids: one per port of sandbox.serverPorts (the chart's rule per id). */
+const serverIds = (): number => {
+  const p = cfg.sandbox?.serverPorts;
+  return p && p[1] >= p[0] ? p[1] - p[0] + 1 : 0;
+};
+let ids: SessionIds | null = null;
+let idsKey = '';
+/** The host's record of who has which id (null when the feature is off). */
+export function sessionIds(): SessionIds | null {
+  if (!sessionUsersOn()) return null;
+  const r = cfg.sandbox!.sessionUsers!;
+  const key = `${SANDBOX_DIR()}|${r.join('-')}|${serverIds()}`;
+  if (!ids || idsKey !== key) { ids = new SessionIds(SANDBOX_DIR(), r, serverIds()); idsKey = key; }
+  return ids;
+}
+
+/**
+ * A port for a sandboxed session with users of their own (sandbox.sessionUsers), or undefined when that is off. Each server id
+ * has one port (the pod's filter lets only that uid reach it), so the port follows the id: a session that has an id gets
+ * its own port (null: its id is not a server id); one that has none yet (a child being made) gets a port whose id is
+ * free, and is given that id at its first start (sidecarUser's `want`). `used`: ports other sessions hold.
+ */
+export function sessionServerPort(sessionId: string | null, used: Set<number>): number | null | undefined {
+  const reg = sessionIds();
+  const range = cfg.sandbox?.serverPorts;
+  if (!reg || !range) return undefined;
+  if (sessionId && reg.get(sessionId) !== null) return reg.serverPort(sessionId, range[0]);
+  for (let p = range[0]; p <= range[1]; p++) {
+    const n = reg.idForPort(p, range[0]);
+    if (n !== null && !used.has(p) && !reg.isTaken(n)) {
+      if (sessionId) reg.assign(sessionId, true, n);
+      return p;
+    }
+  }
+  return null;
+}
+
+/**
+ * Give `p` to the session's group: group `gid`, setgid on directories, group rw (and x where the owner has it), nothing
+ * for others. Walks without following links (lchown), and leaves alone what the host does not own (a session's own
+ * files are already in its group). For what the HOST made for the session; never across a filesystem boundary.
+ */
+export function grantTree(p: string, gid: number, opts: { recursive?: boolean; dirMode?: number } = {}): void {
+  const me = typeof process.getuid === 'function' ? process.getuid() : -1;
+  const one = (f: string, st: fs.Stats): void => {
+    if (st.uid !== me || st.isSymbolicLink()) return;
+    try { if (st.gid !== gid) fs.lchownSync(f, st.uid, gid); } catch { return; } // session-io: lchown never follows a link; an owner-only check above
+    const own = st.mode & 0o700;
+    const mode = st.isDirectory() ? (opts.dirMode ?? (0o2000 | own | 0o070)) : (own | ((own & 0o600) >> 3) | (own & 0o100 ? 0o010 : 0));
+    try { fs.chmodSync(f, mode); } catch {} // session-io: on a path just lstat'ed as a real file or dir the host owns
+  };
+  const walk = (f: string, dev: number): void => {
+    let st: fs.Stats;
+    try { st = fs.lstatSync(f); } catch { return; }
+    if (st.dev !== dev) return;
+    one(f, st);
+    if (opts.recursive && st.isDirectory() && !st.isSymbolicLink() && st.uid === me)
+      for (const e of fs.readdirSync(f)) walk(path.join(f, e), dev);
+  };
+  let st0: fs.Stats;
+  try { st0 = fs.lstatSync(p); } catch { return; }
+  walk(p, st0.dev);
+}
+
+/**
+ * What a session (id `n`) may do with a folder whose group is `gid`: its own already ('own'); an ancestor's, joined as a
+ * supplementary group (that gid); nobody's yet ('grant': the host gives it to `n`); another session's (an error).
+ */
+export function folderGroup(n: number, gid: number, range: [number, number], ancestors: () => number[]): 'own' | 'grant' | number | { error: string } {
+  if (gid === n) return 'own';
+  if (gid < range[0] || gid > range[1]) return 'grant';
+  if (ancestors().includes(gid)) return gid;
+  return { error: `belongs to another restricted session's sandbox user (${gid})` };
+}
+
+/** The host-recorded ancestors of a session (profile.parent), nearest first. */
+function lineageOf(sid: string): string[] {
+  const all = sessionsOf?.() || [];
+  const byId = new Map(all.map((x) => [x.id, x]));
+  const out: string[] = [];
+  const seen = new Set([sid]);
+  for (let p = ((byId.get(sid)?.profile as any)?.parent as string | null) ?? null; p && !seen.has(p) && out.length < 16;) {
+    out.push(p);
+    seen.add(p);
+    p = ((byId.get(p)?.profile as any)?.parent as string | null) ?? null;
+  }
+  return out;
+}
+
+export interface SidecarUser { id: number; groups: number[] }
+
+/**
+ * Who a sidecar launch (or a host-started command) of session `sid` runs as, in `cwd`: its own id, and — when it works in
+ * an ancestor's folder — that ancestor's group too. The folder's group decides: a folder no session has yet (the host's
+ * own group) becomes this session's (the host's files there, once); one of an ANCESTOR's adds that group; one of any
+ * other session's is refused. Null: the feature is off. `server`: it will want a port (a server id).
+ */
+export function sidecarUser(sid: string, cwd: string, server = false, port?: number): SidecarUser | { error: string } | null {
+  const reg = sessionIds();
+  if (!reg) return null;
+  const lo0 = cfg.sandbox?.serverPorts?.[0];
+  const want = port && lo0 ? reg.idForPort(port, lo0) : null;
+  // ids whose port another session holds (given before it had an id) are spoken for
+  const avoid = new Set<number>();
+  if (lo0) for (const x of sessionsOf?.() || []) {
+    const id = x.id !== sid && Number(x.metadata?.port) > 0 ? reg.idForPort(Number(x.metadata!.port), lo0) : null;
+    if (id !== null) avoid.add(id);
+  }
+  const n = reg.assign(sid, server || want !== null, want, avoid);
+  if (n === null) return { error: 'every sandbox user is taken (sandbox.sessionUsers): end a restricted session, or widen the range' };
+  const [lo, hi] = cfg.sandbox!.sessionUsers!;
+  const groups = [n];
+  for (const r of cfg.sandbox?.workRoots || []) for (const d of [path.resolve(r), path.join(path.resolve(r), '.arigami-restricted')]) passThrough(d);
+  passThrough(path.join(SANDBOX_DIR(), 'sessions'));
+  let top = cwd;
+  try { top = fs.realpathSync(locateRepo(cwd)?.top || cwd); } catch {}
+  let gid: number;
+  try { gid = fs.statSync(top).gid; } catch { return { id: n, groups }; }
+  const which = folderGroup(n, gid, [lo, hi], () => lineageOf(sid).map((a) => reg.get(a)).filter((x): x is number => x !== null));
+  if (which === 'own') return { id: n, groups };
+  if (typeof which === 'number') return { id: n, groups: [n, which] };
+  if (which !== 'grant') return { error: `${top} ${which.error}` };
+  // nobody's yet: the host's files there become this session's group (what other users made there stays theirs) — never a
+  // work root or anything holding one, which is everybody's way in
+  if ((cfg.sandbox?.workRoots || []).some((r) => covers(top, path.resolve(r)))) return { error: `${top} is a shared work root, not a folder of the session's own` };
+  grantTree(top, n, { recursive: true });
+  return { id: n, groups };
+}
+
+/**
+ * Who a host-started command (git for the Changes tab, a checkout, an install) runs as in `cwd`, with users per session:
+ * the session's own user, when the folder is its own or an ancestor's. Otherwise the user whose folder it is — that
+ * folder's own code, run as its own user, never with a third session's group (`_exec-<id>`, a HOME of its own). A folder
+ * no session has, with no session to run for: the host's command runner (`_exec`), which takes nothing. Null: off.
+ */
+export function execUser(sid: string, cwd: string): { id: string; user: SidecarUser } | { error: string } | null {
+  const reg = sessionIds();
+  if (!reg) return null;
+  if (sid !== '_exec') {
+    const u = sidecarUser(sid, cwd);
+    if (u && !('error' in u)) return { id: sid, user: u };
+  }
+  const [lo, hi] = cfg.sandbox!.sessionUsers!;
+  let gid = -1;
+  try { gid = fs.statSync(fs.realpathSync(locateRepo(cwd)?.top || cwd)).gid; } catch {}
+  if (gid >= lo && gid <= hi) return { id: `_exec-${gid}`, user: { id: gid, groups: [gid] } };
+  const n = reg.assign('_exec');
+  if (n === null) return { error: 'every sandbox user is taken (sandbox.sessionUsers)' };
+  return { id: '_exec', user: { id: n, groups: [n] } };
+}
+
+/**
+ * The session is deleted: its sandbox dir goes (what the host made and what it made, through its group), and its id is
+ * free again — or retired while anything it wrote is still on disk (its own repo or folder, when that was kept).
+ */
+export function releaseSessionUser(s: { id: string; metadata?: Record<string, any> }): void {
+  const reg = sessionIds();
+  if (!reg || reg.get(s.id) === null) return;
+  const sessions = path.join(SANDBOX_DIR(), 'sessions');
+  const n = reg.get(s.id)!;
+  if (/^[A-Za-z0-9_-]{1,80}$/.test(s.id)) safeRemove(sessions, [s.id]);
+  safeRemove(sessions, [`_exec-${n}`]); // the HOME of commands the host ran in its folder as its user
+  const own = [s.metadata?.fork?.path, s.metadata?.ownFolder?.path].filter((p): p is string => typeof p === 'string' && !!p);
+  reg.release(s.id, [path.join(sessions, s.id), ...own]);
+}
+
+/** A folder a session only passes through on its way to its own (the work roots, sandbox/sessions): search, no listing. */
+export function passThrough(dir: string): void {
+  try { const st = fs.lstatSync(dir); if (st.isDirectory() && !st.isSymbolicLink() && (st.mode & 0o7777) !== 0o711) fs.chmodSync(dir, 0o711); } catch {} // host-only: a host-made base dir, lstat'ed as a real dir
+}
+
 /**
  * Sidecar (tenant) mode: every restricted session runs in ONE sandbox container, so none starts unless the host's operator
  * said so in the one setting that names what is shared (default off; no API writes it). Null: not in sidecar mode, or said.
  */
 export function sharedSidecarRefusal(): string | null {
-  if (!sidecarMode() || cfg.sandbox?.restrictedSessionsShareFilesAndUser === true) return null;
+  if (!sidecarMode() || cfg.sandbox?.restrictedSessionsShareFilesAndUser === true || sessionUsersOn()) return null;
   return 'restricted session not started: on this host they would all share one sandbox — its user and its folders — so each could read and change the others\' files (a sandbox per session is not built for this mode yet). ' +
     'The host\'s operator can allow that knowingly: ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER=1 (sandbox.restrictedSessionsShareFilesAndUser in config.json)';
 }
@@ -874,6 +1050,9 @@ export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; me
   const why = sidecarCwdError(built.cwd, roots, { home: HOME, arigamiDir: ARIGAMI_DIR, root: resourceRoot() });
   if (rrepo.needsOwnPlace(s) || rrepo.needsOwnPlace(asLaunched(s, built.cwd))) return { ...base, argv: [], env: {}, error: ownPlaceWait(s) + (why ? ` (${why})` : '') };
   if (why) return { ...base, argv: [], env: {}, error: `the session's folder cannot be used in its sandbox: ${why}` };
+  // a user of its own (sandbox.sessionUsers): its id, and an ancestor's group when it works in that one's folder
+  const user = sidecarUser(s.id, built.cwd, Number(s.metadata?.port) > 0, Number(s.metadata?.port) || undefined);
+  if (user && 'error' in user) return { ...base, argv: [], env: {}, error: `restricted session not started: ${user.error}` };
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(built.env)) if (v !== undefined && !DROP_ENV.includes(k)) env[k] = String(v);
   const keepCred = ENGINE_ENV_CREDENTIALS[engineId] || [];
@@ -934,7 +1113,10 @@ export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; me
   // installed in its home is a symlink into a versions dir the chart shares read-only — isolation.sandbox.engineDirs).
   let bin = cfg.sandbox?.engines?.[engineId] || built.bin;
   if (!cfg.sandbox?.engines?.[engineId]) try { bin = fs.realpathSync(built.bin); } catch {}
-  return { ...base, argv: [bin, ...args], env, ...(ephemeral.length ? { ephemeral } : {}), ...(Object.keys(held).length ? { held } : {}) };
+  // what the host made for it (its dir, HOME, TMPDIR, copies, codex home, staged login) becomes its group's; the walk stops at
+  // what the session made itself, which is its own already
+  if (user) { passThrough(path.dirname(sessDir)); grantTree(sessDir, user.id, { recursive: true }); }
+  return { ...base, argv: [bin, ...args], env, ...(user ? { user } : {}), ...(ephemeral.length ? { ephemeral } : {}), ...(Object.keys(held).length ? { held } : {}) };
 }
 
 function wrapSidecar(s: { id: string; profile: SProfile; cwd?: string; metadata?: Record<string, any> }, built: Built, engineId: string, run?: string): Built {
@@ -1010,7 +1192,7 @@ function connectAgent(host: string, port: number, deadline: number): Promise<net
 }
 
 /** Run `argv` in `cwd` inside the pod's sandbox sidecar (via its agent), returning the collected output. */
-async function sidecarExec(argv: string[], cwd: string, env: Record<string, string>, timeoutMs: number): Promise<ExecResult> {
+async function sidecarExec(argv: string[], cwd: string, env: Record<string, string>, timeoutMs: number, user?: SidecarUser): Promise<ExecResult> {
   const [host, port] = SIDECAR_AGENT().split(':');
   let sock: net.Socket;
   try { sock = await connectAgent(host, Number(port), Date.now() + 3000); }
@@ -1022,7 +1204,7 @@ async function sidecarExec(argv: string[], cwd: string, env: Record<string, stri
     // bytes until the end: a character split over two frames stays whole
     const done = () => { try { sock.destroy(); } catch {} const e = Buffer.concat(errs).toString('utf8'); resolve({ code: note ? (code || 1) : code, out: note.includes('output') ? '' : Buffer.concat(out).toString('utf8'), err: note ? `${e}\n[sandbox exec: ${note}]` : e, ...(note ? { unavailable: `sandbox exec: ${note}` } : {}) }); };
     const t = setTimeout(() => { note = 'timed out'; code = 1; done(); }, timeoutMs);
-    sock.write(JSON.stringify({ argv, env, cwd }) + '\n');
+    sock.write(JSON.stringify({ argv, env, cwd, ...(user ? { user } : {}) }) + '\n');
     sock.write(encodeFrame(FRAME.STDIN_END, ''));
     sock.on('data', (d: Buffer) => {
       if (note) return;
@@ -1286,6 +1468,15 @@ async function dockerExec(argv: string[], cwd: string, env: Record<string, strin
  */
 export async function sandboxExec(s: { id: string }, argv: string[], cwd: string, opts: { timeoutMs?: number; extraRw?: string[]; extraRo?: string[]; needsNet?: boolean } = {}): Promise<ExecResult> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
+  if (sidecarMode()) {
+    const who = execUser(s.id, cwd);
+    if (who && 'error' in who) return { code: 1, out: '', err: who.error, unavailable: who.error };
+    const id = who ? who.id : s.id;
+    if (who) {
+      try { grantTree(ensureDirChain(SANDBOX_DIR(), ['sessions', id, 'home']), who.user.id); grantTree(path.join(SANDBOX_DIR(), 'sessions', id), who.user.id); } catch {}
+    }
+    return sidecarExec(argv, cwd, execEnv(id, sessionHome(id), !!opts.needsNet && id === s.id), timeoutMs, who?.user);
+  }
   const env = execEnv(s.id, sessionHome(s.id), !!opts.needsNet);
   return sidecarMode() ? sidecarExec(argv, cwd, env, timeoutMs) : dockerExec(argv, cwd, env, timeoutMs, opts.extraRw || [], !!opts.needsNet, opts.extraRo || [], s.id);
 }

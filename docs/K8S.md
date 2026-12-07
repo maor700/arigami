@@ -507,6 +507,9 @@ reconcile/upgrades/backups — see `docs/CONTROL-PLANE.md` for those, and
 > another's work, home and process environment (engine credential, proxy credential, Arigami token) and act as it. The host refuses to start a
 > restricted session in this mode until each session is isolated on its own (docs/SANDBOX.md § Kubernetes).
 > Opt-in, per host, default off: `ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER=1` (chart: `extraEnv`).
+> Or `isolation.sandbox.sessionUsers.enabled=true`: each restricted session runs as a uid of its own, with its own files,
+> processes and server port, and the host starts them without that opt-in (docs/SANDBOX.md § A user per session in the
+> sidecar).
 
 The tenant chart's `isolation` block hardens one tenant for restricted sessions (extensions/gatekeeper). With it off
 the chart renders exactly what it rendered before (checked with `helm template` against the previous chart). On, it

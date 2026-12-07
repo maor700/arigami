@@ -94,6 +94,16 @@ export interface ScreenConfig {
 // 5s timeout, and did that again on the next try (see lib/desktops.ts).
 // `platform` is injectable so this is unit-testable without mocking the real
 // process.platform; ARIGAMI_SCREEN_ENABLED still overrides either default.
+/**
+ * A usable `sandbox.sessionUsers` range: whole numbers, at least 10000 (clear of system ids and the host's own user),
+ * at most 65536 of them, below 2^31 - 1. Anything else turns the feature off rather than guessing.
+ */
+export function validSessionUsers(r: unknown): r is [number, number] {
+  if (!Array.isArray(r) || r.length !== 2) return false;
+  const [lo, hi] = r;
+  return Number.isInteger(lo) && Number.isInteger(hi) && lo >= 10_000 && hi >= lo && hi - lo < 65_536 && hi < 2 ** 31 - 1;
+}
+
 export function defaultScreenEnabled(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'linux';
 }
@@ -282,6 +292,13 @@ export interface SandboxConfig {
    * No API writes this block.
    */
   restrictedSessionsShareFilesAndUser?: boolean;
+  /**
+   * sidecar: a uid (and a group of the same number) per restricted session, [base, base + count - 1] (docs/SANDBOX.md
+   * § A user per session in the sidecar). The pod must be set up for it (Helm `isolation.sandbox.sessionUsers`: the agent
+   * may switch users, the packet filter matches these uids, the host is a member of these groups). With it on, sessions
+   * no longer share a user, and restrictedSessionsShareFilesAndUser is not needed. Env ARIGAMI_SANDBOX_SESSION_USERS=base-last.
+   */
+  sessionUsers?: [number, number];
   /** The docker CLI (default `docker` on PATH). DOCKER_HOST in the host env picks the daemon (e.g. a docker gate). */
   docker?: string;
   /** Image with the engines (docker/sandbox/Dockerfile). Default `arigami-sandbox:latest`. */
@@ -663,6 +680,10 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_SANDBOX_SERVER_PORTS && /^\d+-\d+$/.test(E.ARIGAMI_SANDBOX_SERVER_PORTS)) {
     const [lo, hi] = E.ARIGAMI_SANDBOX_SERVER_PORTS.split('-').map(Number);
     if (lo > 1024 && hi >= lo && hi < 65536) sbx.serverPorts = [lo, hi];
+  }
+  if (E.ARIGAMI_SANDBOX_SESSION_USERS && /^\d+-\d+$/.test(E.ARIGAMI_SANDBOX_SESSION_USERS)) {
+    const [lo, hi] = E.ARIGAMI_SANDBOX_SESSION_USERS.split('-').map(Number);
+    if (validSessionUsers([lo, hi])) sbx.sessionUsers = [lo, hi];
   }
   if (E.ARIGAMI_SANDBOX_WORK_ROOTS) sbx.workRoots = E.ARIGAMI_SANDBOX_WORK_ROOTS.split(',').map((d) => d.trim()).filter((d) => d.startsWith('/'));
   if (E.ARIGAMI_SANDBOX_DOCKER) sbx.docker = E.ARIGAMI_SANDBOX_DOCKER;

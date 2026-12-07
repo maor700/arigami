@@ -36,7 +36,14 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "arigami-tenant.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
-      {{- with .Values.podSecurityContext }}
+      {{- $psc := deepCopy (.Values.podSecurityContext | default dict) }}
+      {{- if include "arigami-tenant.sessionUsersOn" . }}
+      {{- /* the host (and the gatekeeper) reach every restricted session's files through its group; a session's own
+             processes get only their own groups (setpriv sets them) */}}
+      {{- $su := .Values.isolation.sandbox.sessionUsers }}
+      {{- $_ := set $psc "supplementalGroups" (concat ($psc.supplementalGroups | default list) (untilStep (int $su.base) (int (add $su.base $su.count)) 1)) }}
+      {{- end }}
+      {{- with $psc }}
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -80,24 +87,56 @@ spec:
                 mk "$d"
               done
               chmod 0700 /data/.arigami/sandbox/egress
+              {{- if include "arigami-tenant.sessionUsersOn" $ }}
+              # a user per session: they pass through these to their own folder, and list none of them; the sandbox's
+              # /tmp and /dev/shm keep each user's files its own
+              chmod 0711 /data/.arigami/sandbox/sessions{{ range $sb.workRoots }} {{ . }}{{ end }}
+              chmod 1777 /sandbox-tmp /sandbox-shm
+              {{- end }}
               for v in "" 6; do
                 IPT=ip${v}tables; $IPT -w -L -n >/dev/null 2>&1 || IPT=ip${v}tables-legacy
                 $IPT -w -N ARIGAMI-SANDBOX 2>/dev/null || $IPT -w -F ARIGAMI-SANDBOX
                 $IPT -w -C OUTPUT -m owner --gid-owner {{ $sb.gid }} -j ARIGAMI-SANDBOX 2>/dev/null || \
                   $IPT -w -I OUTPUT 1 -m owner --gid-owner {{ $sb.gid }} -j ARIGAMI-SANDBOX
+                {{- if include "arigami-tenant.sessionUsersOn" $ }}
+                $IPT -w -C OUTPUT -m owner --uid-owner {{ include "arigami-tenant.sessionUsersRange" $ }} -j ARIGAMI-SANDBOX 2>/dev/null || \
+                  $IPT -w -I OUTPUT 1 -m owner --uid-owner {{ include "arigami-tenant.sessionUsersRange" $ }} -j ARIGAMI-SANDBOX
+                {{- end }}
                 $IPT -w -A ARIGAMI-SANDBOX -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
                 if [ -z "$v" ]; then
                   $IPT -w -A ARIGAMI-SANDBOX -o lo -d 127.0.0.1 -p tcp --dport {{ .Values.service.port }} -j ACCEPT
                   $IPT -w -A ARIGAMI-SANDBOX -o lo -d 127.0.0.1 -p tcp --dport {{ $sb.egressPort }} -j ACCEPT
+                  {{- if include "arigami-tenant.sessionUsersOn" $ }}
+                  # its own server: server id base+i reaches the pod's own addresses on port lo+i, and no other session's
+                  lo=${SERVER_PORTS%-*}; hi=${SERVER_PORTS#*-}; i=0
+                  while [ $((lo + i)) -le "$hi" ]; do
+                    $IPT -w -A ARIGAMI-SANDBOX -m owner --uid-owner $((USERS_BASE + i)) -m addrtype --dst-type LOCAL -p tcp --dport $((lo + i)) -j ACCEPT
+                    i=$((i + 1))
+                  done
+                  {{- else }}
                   # its own servers: the pod's own addresses (loopback, the pod IP), on its own port range only
                   $IPT -w -A ARIGAMI-SANDBOX -m addrtype --dst-type LOCAL -p tcp --dport {{ $sb.serverPorts | replace "-" ":" }} -j ACCEPT
+                  {{- end }}
                 fi
                 $IPT -w -A ARIGAMI-SANDBOX -j REJECT
                 $IPT -w -S ARIGAMI-SANDBOX
               done
+          {{- if include "arigami-tenant.sessionUsersOn" . }}
+          env:
+            - name: USERS_BASE
+              value: {{ .Values.isolation.sandbox.sessionUsers.base | int | quote }}
+            - name: SERVER_PORTS
+              value: {{ .Values.isolation.sandbox.serverPorts | quote }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if include "arigami-tenant.sessionUsersOn" . }}
+            - name: sandbox-tmp
+              mountPath: /sandbox-tmp
+            - name: sandbox-shm
+              mountPath: /sandbox-shm
+            {{- end }}
           resources:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {cpu: 200m, memory: 128Mi}
@@ -190,6 +229,10 @@ spec:
               value: {{ join "," .Values.isolation.sandbox.workRoots | quote }}
             - name: ARIGAMI_SANDBOX_SERVER_PORTS
               value: {{ .Values.isolation.sandbox.serverPorts | quote }}
+            {{- if include "arigami-tenant.sessionUsersOn" . }}
+            - name: ARIGAMI_SANDBOX_SESSION_USERS
+              value: {{ include "arigami-tenant.sessionUsersRange" . | quote }}
+            {{- end }}
             # abstract X sockets live in the pod's shared network namespace: keep the host's displays off them
             - name: ARIGAMI_X_NOLISTEN_LOCAL
               value: "1"
@@ -347,15 +390,29 @@ spec:
           command: ["tini", "-s", "--", "bun", "/app/docker/sandbox/sidecar-agent.ts"]
           workingDir: /tmp
           securityContext:
+            {{- if include "arigami-tenant.sessionUsersOn" . }}
+            # a user per session: the agent switches to each session's uid (setpriv) and signals what it started; a
+            # uid that is not 0 holds no capability, and no_new_privs keeps it so
+            runAsUser: 0
+            runAsNonRoot: false
+            {{- else }}
             runAsUser: 1000
+            {{- end }}
             runAsGroup: {{ $sb.gid }}
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+              {{- if include "arigami-tenant.sessionUsersOn" . }}
+              add: ["SETUID", "SETGID", "KILL"]
+              {{- end }}
           env:
             - name: SANDBOX_AGENT_LISTEN
               value: {{ printf "127.0.0.1:%v" $sb.agentPort | quote }}
+            {{- if include "arigami-tenant.sessionUsersOn" . }}
+            - name: SANDBOX_SESSION_USERS
+              value: {{ include "arigami-tenant.sessionUsersRange" . | quote }}
+            {{- end }}
             - name: SANDBOX_WORK_ROOTS
               value: {{ join "," $sb.workRoots | quote }}
             - name: HOME

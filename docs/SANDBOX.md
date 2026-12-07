@@ -21,7 +21,8 @@ install (Linux, macOS, Windows with Docker) the sandbox is a container of its ow
 > **Not in a control-plane tenant yet.** In the tenant pod's sidecar mode all restricted sessions share one container
 > and one OS user, so they are not isolated from each other ([below](#kubernetes-a-sandbox-container-in-the-tenants-pod-sandboxmode-sidecar)).
 > Restricted sessions must not run in a tenant until each has an isolation of its own, and the host refuses to start
-> them there. The operator can allow it knowingly, for that host, with `sandbox.restrictedSessionsShareFilesAndUser: true`
+> them there. `isolation.sandbox.sessionUsers` gives each one a user of its own
+> ([below](#a-user-per-session-in-the-sidecar-isolationsandboxsessionusers)); with it on, they start without the opt-in. The operator can allow it knowingly, for that host, with `sandbox.restrictedSessionsShareFilesAndUser: true`
 > (or `ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER=1`; the environment has the last word). No API sets it.
 
 ## What is not isolated
@@ -347,9 +348,9 @@ restricted sessions' requests with their own token pass the listener: any other 
 
 ## Kubernetes: a sandbox container in the tenant's pod (`sandbox.mode: "sidecar"`)
 
-> **Do not run restricted sessions in a tenant.** All of them share one container, one uid and the work roots: one can
-> read another's files, and its environment with the engine credential, the proxy credential and the session's Arigami token,
-> and act as it. This page describes the mechanism that a per-session isolation will build on. The host refuses to
+> **Do not run restricted sessions in a tenant without `isolation.sandbox.sessionUsers`.** Without it all of them share one
+> container, one uid and the work roots: one can read another's files, and its environment with the engine credential, the
+> proxy credential and the session's Arigami token, and act as it. This page describes the mechanism that a per-session isolation will build on. The host refuses to
 > start a restricted session in this mode, unless its operator set `sandbox.restrictedSessionsShareFilesAndUser: true`
 > (`ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER=1`).
 
@@ -402,7 +403,7 @@ A restricted session's folder must be inside a work root. Any other folder is re
 never runs on the host. Full sessions and the host container are untouched: their spawn is what the engine driver
 built, and they keep sudo and the pod's usual egress.
 
-What is weaker than a container per session, and why it must not be used yet:
+What is weaker than a container per session, and why it must not be used without `sessionUsers` (below):
 
 - All restricted sessions share the one sandbox container and its uid. A session can read and change another restricted
   session's work and home, read the environment of its processes (engine credential, proxy credential, Arigami token), stop
@@ -410,6 +411,52 @@ What is weaker than a container per session, and why it must not be used yet:
 - A Full session in a work root is refused only on a folder a restricted session was recorded writing; host git anywhere
   in a work root is sandboxed.
 - Full sessions in the host container can reach the agent's port. They already run with more than the sandbox has.
+
+### A user per session in the sidecar (`isolation.sandbox.sessionUsers`)
+
+This closes the first point above without a container per session and without a privileged pod. Each restricted session
+runs as a uid of its own, with a group of the same number. Files, `/proc/<pid>/environ`, signals and ptrace then separate
+the sessions the way they separate any two users of one machine. The packet filter separates their servers.
+
+**The id.** The host gives each restricted session an id `n` from `sessionUsers.base … base + count - 1` the first time
+it starts in the sidecar, and keeps it for the session's life (`$ARIGAMI_DIR/sandbox/ids.json`, host-only). The engine,
+a restart's next engine and every host-started command in its tree (`sidecarExec`) run as `uid = gid = n`, so a file the
+session made in one launch stays its own in the next. An id is free again when the session is gone **and** no folder it
+was recorded writing is left. A leftover folder keeps its id retired, so a new session can never get an old session's
+files by getting its number. A command the host runs in a folder that is not the session's own nor an ancestor's (a tree
+whose session is gone) runs as the user whose folder it is: that folder's own code, as its own user, never with a third
+session's group.
+
+**Starting it.** The agent runs as root with `SETUID` and `SETGID` only (no `DAC_*`, no `KILL`, no `SYS_PTRACE`). It
+checks the id the host sent against the range, then starts the engine through
+`setpriv --reuid n --regid n --groups <n,…> --inh-caps=-all`, under `umask 007`. A uid that is not 0 holds no
+capability after the switch. The container keeps `no_new_privs`, so nothing in it gains one back. To end a launch's
+leftovers, the agent starts the same cleanup as today (`sessionPids` by the launch mark in `environ`) **as `n`**: only
+the session's own uid can read its processes' `environ`, and it can signal them.
+
+**Its files.** Everything the host makes for the session gets the session's group, setgid on directories, and group
+modes: `sandbox/sessions/<id>` with `home` and `tmp`, the skill and plugin copies, the codex home and its staged login
+(0440), the browser config, and its own repo or folder in a work root. The work roots, `.arigami-restricted` and
+`sandbox/sessions` are `0711`: a session reaches its own folder by its path, and cannot list or write the others. With
+`umask 007` what the session makes is `rw` for its group and nothing for anyone else. The host container (and the
+gatekeeper's) is a member of every session group (the pod's `supplementalGroups`). It still reads the bring-back bundles
+and removes a deleted session's tree, as before. A child working in its parent's folder gets the parent's group as a
+supplementary group. The parent's home, env and processes stay out of the child's reach.
+
+**Its servers.** The first `serverPorts` ids are server ids: id `base + i` serves on port `serverPortsLo + i`, and
+`allocate_port` gives a session exactly that port. The init step installs one static rule per server id (owner uid
+`base + i` → local tcp port `lo + i`) instead of the old "every server port for the whole group" rule. A session reaches
+its own server only. The host and Full sessions are not filtered. A session that asks for no server gets an id above
+the server ids, and gets one of those only when none is left.
+
+**The rest of the filter.** The jump into `ARIGAMI-SANDBOX` matches the uid range (and still the container's own group,
+so the agent itself stays confined). The host's API port and the egress proxy stay the only other loopback ports, so the
+gatekeeper's port stays out of reach too. `/tmp` and `/dev/shm` of the sandbox container are `1777`.
+
+**What this does not do.** The kernel and the pod's network namespace stay shared: abstract unix sockets have no owner
+check, and `/proc/<pid>/cmdline` of other sessions is readable (a pod cannot mount `/proc` with `hidepid`). Never put a
+secret in an engine's argv. There is no cpu or memory cap per session; the container's limits are shared. With
+`sessionUsers` on, `restrictedSessionsShareFilesAndUser` is not needed, and the host does not ask for it.
 
 ## Linux-only variant: a dedicated uid + nftables (design note)
 

@@ -420,6 +420,16 @@ isolation:
     # own addresses on these ports — its dev server, on localhost or the pod IP — and on no other port of the host.
     # Keep the range clear of every port the host container uses.
     serverPorts: "20000-20099"
+    # A uid (and a group of the same number) per restricted session: docs/SANDBOX.md § A user per session in the sidecar.
+    # Off: every restricted session runs as the host's uid in one shared container, and the host refuses to start them
+    # unless its operator allows that knowingly (sandbox.restrictedSessionsShareFilesAndUser). On: the sandbox container
+    # runs its agent as root with SETUID/SETGID/KILL only, the packet filter matches these uids, each server id gets one
+    # port of serverPorts, and the pod's processes are members of these groups (supplementalGroups). `count` must be at
+    # least the number of serverPorts (the first ids are the server ids).
+    sessionUsers:
+      enabled: false
+      base: 21000
+      count: 1024
     # Primary groups the pod's packet filter matches (the uid stays the host's, so files on the shared disk keep one owner).
     gid: 2000
     egressGid: 3000
