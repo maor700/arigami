@@ -446,8 +446,9 @@ supplementary group. The parent's home, env and processes stay out of the child'
 **Its servers.** The first `serverPorts` ids are server ids: id `base + i` serves on port `serverPortsLo + i`, and
 `allocate_port` gives a session exactly that port. The init step installs one static rule per server id (owner uid
 `base + i` → local tcp port `lo + i`) instead of the old "every server port for the whole group" rule. A session reaches
-its own server only. The host and Full sessions are not filtered. A session that asks for no server gets an id above
-the server ids, and gets one of those only when none is left.
+its own server only. The host and Full sessions are not filtered. Every session gets the lowest free id, server ids
+first, because a port asked for later can only be the one its id maps to. Make `serverPorts` as wide as `count` and
+every session can serve; past the server ids a session still runs, without a port.
 
 **The rest of the filter.** The jump into `ARIGAMI-SANDBOX` matches the uid range (and still the container's own group,
 so the agent itself stays confined). The host's API port and the egress proxy stay the only other loopback ports, so the

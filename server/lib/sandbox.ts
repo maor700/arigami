@@ -1115,7 +1115,8 @@ export function sidecarSpec(s: { id: string; profile: SProfile; cwd?: string; me
   if (!cfg.sandbox?.engines?.[engineId]) try { bin = fs.realpathSync(built.bin); } catch {}
   // what the host made for it (its dir, HOME, TMPDIR, copies, codex home, staged login) becomes its group's; the walk stops at
   // what the session made itself, which is its own already
-  if (user) { passThrough(path.dirname(sessDir)); grantTree(sessDir, user.id, { recursive: true }); }
+  // (in the pod the sandbox sees only sandbox/sessions, mounted; on one file system its parent must let it pass too)
+  if (user) { passThrough(SANDBOX_DIR()); passThrough(path.dirname(sessDir)); grantTree(sessDir, user.id, { recursive: true }); }
   return { ...base, argv: [bin, ...args], env, ...(user ? { user } : {}), ...(ephemeral.length ? { ephemeral } : {}), ...(Object.keys(held).length ? { held } : {}) };
 }
 

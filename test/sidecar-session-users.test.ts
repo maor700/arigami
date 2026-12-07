@@ -13,9 +13,10 @@ import { tmpDir } from './_tmp.js';
 describe('the host keeps one id per session', () => {
   const R: [number, number] = [21000, 21009];
 
-  test('stable for the session, server ids first for a server, the others first for the rest', () => {
-    const ids = new SessionIds(tmpDir('ids-'), R, 4);
+  test('stable for the session, server ids first for everyone (a port asked for later must map to its id)', () => {
+    const ids = new SessionIds(tmpDir('ids-'), [21000, 21005], 4);
     expect(ids.assign('web', true)).toBe(21000);
+    for (const n of ['b', 'c', 'd']) ids.assign(n);
     expect(ids.assign('quiet')).toBe(21004);
     expect(ids.assign('web')).toBe(21000);
     expect(ids.serverPort('web', 20000)).toBe(20000);

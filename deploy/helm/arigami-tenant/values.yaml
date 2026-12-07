@@ -425,7 +425,8 @@ isolation:
     # unless its operator allows that knowingly (sandbox.restrictedSessionsShareFilesAndUser). On: the sandbox container
     # runs its agent as root with SETUID/SETGID/KILL only, the packet filter matches these uids, each server id gets one
     # port of serverPorts, and the pod's processes are members of these groups (supplementalGroups). `count` must be at
-    # least the number of serverPorts (the first ids are the server ids).
+    # least the number of serverPorts (the first ids are the server ids); make serverPorts as wide as `count` (e.g.
+    # 20000-21023 for 1024) and every session can serve.
     sessionUsers:
       enabled: false
       base: 21000

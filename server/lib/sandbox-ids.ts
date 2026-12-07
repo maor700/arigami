@@ -58,8 +58,9 @@ export class SessionIds {
   }
 
   /**
-   * The session's id, giving it one the first time. `server`: prefer a server id (it will want a port); otherwise
-   * prefer one above them, so server ids stay for the sessions that need one. Null when every id is taken.
+   * The session's id, giving it one the first time: the lowest free one, server ids first (a session that asks for a
+   * port later gets the one its id maps to, so set sandbox.serverPorts as wide as the range to let every one serve).
+   * `server` is kept for callers; it changes nothing. Null when every id is taken.
    */
   assign(sid: string, server = false, want?: number | null, avoid: Set<number> = new Set()): number | null {
     if (!SID_RE.test(sid)) return null;
@@ -78,7 +79,9 @@ export class SessionIds {
     for (const a of avoid) if (a !== want) taken.add(a); // reserved by a port another session already holds
     const [lo, hi] = this.range;
     const split = Math.min(lo + this.servers, hi + 1);
-    const order: [number, number][] = server ? [[lo, split - 1], [split, hi]] : [[split, hi], [lo, split - 1]];
+    // server ids first for everyone: a session that asks for a port later can only get the one its id maps to
+    const order: [number, number][] = [[lo, split - 1], [split, hi]];
+    void server;
     for (const [a, b] of order) for (let n = a; n <= b; n++) if (!taken.has(n)) {
       f.ids[sid] = n;
       this.write(f);
