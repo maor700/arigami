@@ -241,7 +241,7 @@ function cleanScope(g: Record<string, any>, cur: Record<string, any>): Record<st
 const service: Service = {
   name: 'github',
   label: 'GitHub',
-  identity: { fields: ['appId', 'installationId', 'privateKey'], pem: 'privateKey', missing: 'no GitHub App identity configured', auth: { kind: 'github-app', baseUrl: 'apiUrl', gitUrl: 'webUrl', repo: 'repo' } },
+  identity: { fields: ['appId', 'installationId', 'privateKey', 'token'], pem: 'privateKey', missing: 'no GitHub identity configured (a GitHub App, or a personal token)', auth: { kind: 'github-app', baseUrl: 'apiUrl', gitUrl: 'webUrl', repo: 'repo' } },
   defaults: { repo: '', apiUrl: 'https://api.github.com', webUrl: 'https://github.com', protectedBranches: ['main', 'master', 'release/*', 'production', 'gh-pages'], branchPattern: null, mergeMethod: 'squash', allowForcePush: false, autoMerge: { enabled: false, requiredChecks: [], approvers: [], minApprovals: 1 } },
   actions: {
     read: { label: 'Read PRs, reviews, checks and CI logs of the repo', tools: ['github_get_pr', 'github_list_prs', 'github_run_logs', 'github_checkout'] },

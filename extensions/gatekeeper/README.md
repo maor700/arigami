@@ -157,11 +157,17 @@ in the session's `.git/config` never run — and pushes from there to `https://g
 installation token in a `GIT_CONFIG_*` header of that one git process. The token is minted per hour by the GitHub App
 and narrowed to the one repository (`repositories: [name]`).
 
+**A personal token instead of an App.** Without an App, the GitHub identity can be a person's own token (`token`). It is
+sent as it is, so GitHub narrows nothing: every API call still has to match an endpoint of the one repo (the guard), and
+git only ever names that repo, but the token itself reaches whatever that person reaches. What the sessions do then
+shows as that person's own work on GitHub (the audit log tells them apart), and a review rule that needs an approval
+from someone other than the PR's author makes every PR a session opens wait for someone else. An App wins when both are set.
+
 ## Where things live
 
 ```
 $ARIGAMI_DIR/gatekeeper/   (0700)
-  identities.json  0600   GitHub App (appId, installationId, privateKey), Slack bot token, Linear key,
+  identities.json  0600   GitHub App (appId, installationId, privateKey) or a personal token (token), Slack bot token, Linear key,
                           Sentry token (+ optional alerts token, used ONLY after an operator approval)
   config.json      0600   scope + approvers (see the tab, Connections)
   state.json       0600   thread bindings, approvals already used

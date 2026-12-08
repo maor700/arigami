@@ -121,7 +121,7 @@
 
   // ---- Connections ---------------------------------------------------------------------------------------------------
   const IDS = {
-    github: { title: 'GitHub App', sub: 'Installed on one repository', fields: [['appId', 'App id', 'text'], ['installationId', 'Installation id', 'text'], ['privateKey', 'Private key (PEM)', 'area']] },
+    github: { title: 'GitHub App', sub: 'Installed on one repository. Or, instead of an App, a personal token: it acts as you, and only the gatekeeper keeps it to the repo', fields: [['appId', 'App id', 'text'], ['installationId', 'Installation id', 'text'], ['privateKey', 'Private key (PEM)', 'area'], ['token', 'Personal token (instead of an App)', 'password']] },
     slack: { title: 'Slack bot', sub: 'Without chat:write.public and im:write', fields: [['botToken', 'Bot token', 'password']] },
     linear: { title: 'Linear', sub: 'Team-scoped by the gatekeeper', fields: [['apiKey', 'API key', 'password']] },
     sentry: { title: 'Sentry', sub: 'Without alert-rule write', fields: [['token', 'Token', 'password'], ['alertsToken', 'Alert-rule identity — used only after an operator approval (optional)', 'password']] },

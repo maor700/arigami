@@ -261,7 +261,7 @@ describe('gatekeeper tools', () => {
   let dir = '';
   let mod: any;
   let svc: any;
-  let calls: { method: string; url: string; body: any }[] = [];
+  let calls: { method: string; url: string; body: any; auth?: string }[] = [];
   let thread: any[] = [];
   const audit = () => fs.readFileSync(path.join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const parse = (r: any) => r;
@@ -283,7 +283,7 @@ describe('gatekeeper tools', () => {
     svc.setFetch(async (url: string, init: any) => {
       const u = String(url);
       const body = init?.body ? JSON.parse(init.body) : null;
-      calls.push({ method: init?.method || 'GET', url: u, body });
+      calls.push({ method: init?.method || 'GET', url: u, body, auth: init?.headers?.authorization });
       const ok = (j: unknown) => new Response(JSON.stringify(j), { status: 200, headers: { 'content-type': 'application/json' } });
       if (u.includes('/access_tokens')) return ok({ token: 'ghs_faketokenfaketokenfaketoken00', expires_at: new Date(Date.now() + 3600e3).toISOString() });
       if (u.endsWith('/repos/o/app')) return ok({ full_name: 'o/app', default_branch: 'main' });
@@ -349,6 +349,28 @@ describe('gatekeeper tools', () => {
     const r = await run('github_merge', { pr: 7 }, caller(['github.push', 'github.pr']));
     expect(r.ok).toBe(false);
     expect(r.error).toContain('not in the session');
+  });
+
+  test('a personal token instead of an App: every GitHub call carries it, no App token is minted, the one repo still holds', async () => {
+    const ids = path.join(dir, 'identities.json');
+    const before = fs.readFileSync(ids, 'utf8');
+    const PAT = 'ghp_fakepersonaltokenfakepersonal00';
+    fs.writeFileSync(ids, JSON.stringify({ ...JSON.parse(before), github: { token: PAT } }));
+    try {
+      calls = [];
+      // the fake network answers only part of what github_get_pr reads: allowed, and what went out is what counts
+      const r = await run('github_get_pr', { pr: 7 }, caller(['github.read']));
+      expect(r.decision).not.toBe('refused');
+      const gh = calls.filter((c) => c.url.startsWith('https://gh.test'));
+      expect(gh.length).toBeGreaterThan(0);
+      expect(gh.every((c) => c.auth === `Bearer ${PAT}`)).toBe(true);
+      expect(calls.some((c) => c.url.includes('/access_tokens'))).toBe(false);
+      const other = await run('github_get_pr', { pr: 9 }, caller(['github.read']));
+      expect(other.ok).toBe(false);
+      expect(other.error).toContain('not in o/app');
+    } finally {
+      fs.writeFileSync(ids, before);
+    }
   });
 
   test('a PR outside the one repo is refused (S05)', async () => {

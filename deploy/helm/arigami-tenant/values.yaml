@@ -364,7 +364,7 @@ isolation:
     enabled: true
     port: 3199
     # Name of an existing Secret in this namespace with the key `identities.json` (the gatekeeper's identities file:
-    # {github:{appId,installationId,privateKey}, slack:{botToken}, linear:{apiKey}, sentry:{token,alertsToken}}).
+    # {github:{appId,installationId,privateKey} or {token}, slack:{botToken}, linear:{apiKey}, sentry:{token,alertsToken}}).
     # Create it out of band (kubectl create secret generic … --from-file=identities.json=…) so no credential passes
     # through Helm values or Helm's release Secret. Required when the gatekeeper is on.
     identitiesSecret: ""
