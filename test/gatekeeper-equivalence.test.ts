@@ -5,8 +5,9 @@
 // same local mock services. Compared step by step: the tool result, the audit lines it wrote, and the calls it made to
 // the services (method, path, body, which credential); then the state it left (bindings, used approvals).
 //
-// The one allowed difference, by design: the origin the gatekeeper hands the host (`_meta.arigami/origin`) is now the
-// host's opaque `{kind, target}` and still carries the thread's channel and ts.
+// The allowed differences, by design: the origin the gatekeeper hands the host (`_meta.arigami/origin`) is now the
+// host's opaque `{kind, target}` and still carries the thread's channel and ts; and the GitHub identity's status also
+// names the personal-token field (`token`), which the old code did not have.
 import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +42,9 @@ function comparable(step: any) {
 /** The old code's step without the one key it alone has: the test-only approver apps were removed after the split. */
 const withoutRemoved = (step: any) => JSON.parse(JSON.stringify(step), (k, v) => (k === 'testApproverApps' ? undefined : v));
 
+/** The new step without what it alone reports: whether a GitHub personal token is set (this run sets an App). */
+const withoutTokenField = (step: any) => JSON.parse(JSON.stringify(step), function (this: any, k, v) { return k === 'token' && typeof v === 'boolean' && 'appId' in this ? undefined : v; });
+
 test('the same calls give the same decisions, results, audit lines and service calls — old code vs core + adapters', () => {
   const legacy = runWith(path.join(ROOT, 'test/fixtures/gatekeeper-legacy/tools/module.ts'));
   const split = runWith(path.join(ROOT, 'extensions/gatekeeper/tools/module.ts'));
@@ -58,7 +62,7 @@ test('the same calls give the same decisions, results, audit lines and service c
   expect(handedOver).toMatchObject({ kind: 'slack', target: `${handedOver.channel}/${handedOver.thread_ts}` });
   for (let i = 0; i < legacy.steps.length; i++) {
     const a = withoutRemoved(legacy.steps[i]);
-    const b = comparable(split.steps[i]);
+    const b = comparable(withoutTokenField(split.steps[i]));
     expect({ step: b.step, result: b.result }).toEqual({ step: a.step, result: a.result });
     expect({ step: b.step, audit: b.audit }).toEqual({ step: a.step, audit: a.audit });
     expect({ step: b.step, calls: b.calls }).toEqual({ step: a.step, calls: a.calls });

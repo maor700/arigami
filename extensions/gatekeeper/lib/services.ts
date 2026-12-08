@@ -8,7 +8,9 @@
 // Two kinds of identity (a service declares one, types.ts):
 //   token       one credential in a header (`Bearer <v>`, or the bare value); an extra field marked `after-approval`
 //               (e.g. a Sentry alert-rule token) is lent only to the endpoint that declares it, after its approval;
-//   github-app  an App key → a short-lived installation token, narrowed by GitHub itself to the ONE configured repo.
+//   github-app  an App key → a short-lived installation token, narrowed by GitHub itself to the ONE configured repo;
+//               or, without an App, a person's own token as it is. GitHub then narrows nothing: what keeps it to the one
+//               repo is the guard below and the git transport, which only ever name that repo.
 import crypto from 'node:crypto';
 import { readIdentities, redact } from './store.ts';
 import type { Service } from './types.ts';
@@ -51,10 +53,13 @@ export function appJwt(appId: string, pem: string, nowSec = Math.floor(Date.now(
 
 let ghToken: { key: string; token: string; exp: number } | null = null;
 
-/** The installation token, scoped by GitHub itself to `repo` only (repositories: [name]). */
+/** The installation token, scoped by GitHub itself to `repo` only (repositories: [name]); else the person's own token. */
 async function githubAppToken(service: string, missing: string, apiUrl: string, repo: string): Promise<string> {
   const id = readIdentities()[service] || {};
-  if (!id.appId || !id.installationId || !id.privateKey) throw new ServiceError(service, 0, missing);
+  const app = id.appId && id.installationId && id.privateKey;
+  // An App wins when both are there: its token is the narrower one
+  if (!app && id.token) return String(id.token);
+  if (!app) throw new ServiceError(service, 0, missing);
   const repoName = repo.split('/')[1];
   const key = `${id.appId}:${id.installationId}:${repo}`;
   if (ghToken && ghToken.key === key && ghToken.exp - Date.now() > 5 * 60_000) return ghToken.token;
