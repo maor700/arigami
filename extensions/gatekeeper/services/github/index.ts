@@ -177,7 +177,7 @@ const tools: ToolDef[] = [
     target: {"arg": "pr", "int": true, "strip": "#", "invalid": "pr must be a PR number"},
     needs: [["repo", "no GitHub repo configured", "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"]],
     approvalTs: "approval_ts",
-    description: 'Merge a PR of the repo. Runs ONLY when an operator said "merge" in this session\'s incident thread (checked by Slack user id; pass approval_ts to point at that message) or under the auto-rule (CI green + an approving review on the head commit).',
+    description: 'Merge a PR of the repo. Runs ONLY when an operator said "merge" in this session\'s incident thread (checked by Slack user id; pass approval_ts to point at that message) or under the auto-rule (CI green + an approving review on the head commit). Where the branch needs a merge queue, the PR goes into the queue instead ({queued:true}) and GitHub merges it when the queue\'s checks pass.',
     inputSchema: obj({ pr: num('PR number'), approval_ts: str('optional: the ts of the operator\'s message in the thread'), method: str('merge | squash | rebase (default from config)'), thread_ts: str('optional: the incident thread, when none is bound yet') }, ['pr']),
     async run(a: any, ctx: Ctx) {
       const n = prNum(a);
@@ -189,8 +189,18 @@ const tools: ToolDef[] = [
       const ap = await ctx.approve();
       const method = ['merge', 'squash', 'rebase'].includes(a.method) ? a.method : ctx.scope.mergeMethod;
       // `sha`: GitHub refuses if the head moved after the approval was checked.
-      const r = await gh(ctx, 'PUT', `${repoPath(ctx)}/pulls/${n}/merge`, { merge_method: method, sha: pr.head.sha });
-      return { ok: true, number: n, merged: !!r.merged, sha: r.sha, approvedBy: ap };
+      try {
+        const r = await gh(ctx, 'PUT', `${repoPath(ctx)}/pulls/${n}/merge`, { merge_method: method, sha: pr.head.sha });
+        return { ok: true, number: n, merged: !!r.merged, sha: r.sha, approvedBy: ap };
+      } catch (e) {
+        // A branch whose rules need a merge queue refuses a direct merge with 405 "Changes must be made through the merge
+        // queue". A refusal leaves the approval unused, so the same approval puts the PR in the queue, at the head commit
+        // it was given for. Any other refusal stays a refusal.
+        if (!(e instanceof ctx.ServiceError && e.status === 405 && /merge queue/i.test(e.message))) throw e;
+      }
+      const d = await ghGraphql(ctx, 'mutation($id: ID!, $sha: GitObjectID) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha }) { mergeQueueEntry { position state } } }', { id: pr.node_id, sha: pr.head.sha });
+      const q = d?.enqueuePullRequest?.mergeQueueEntry || {};
+      return { ok: true, number: n, merged: false, queued: true, position: q.position ?? null, state: q.state ?? null, approvedBy: ap };
     },
   },
   {
@@ -268,6 +278,7 @@ const service: Service = {
     {"method": "GET", "path": "/repos/{repo}/actions/runs/{id:int}"},
     {"method": "GET", "path": "/repos/{repo}/actions/runs/{id:int}/jobs"},
     {"method": "GET", "path": "/repos/{repo}/actions/jobs/{id:int}/logs"},
+    {"method": "POST", "path": "/graphql", "graphql": "enqueuePullRequest", "approval": {"action": "merge", "kind": "pr"}, "body": {"variables.id": {"eq": "approved.node_id"}, "variables.sha": {"eq": "approved.head.sha"}}},
     {"method": "POST", "path": "/graphql", "graphql": "revertPullRequest", "approval": {"action": "revert", "kind": "pr"}, "body": {"variables.id": {"eq": "approved.node_id"}}},
   ],
   rules: {"branch": {"defaultBranch": "fact.defaultBranch", "protectedBranches": "scope.protectedBranches", "branchPattern": "scope.branchPattern"}},

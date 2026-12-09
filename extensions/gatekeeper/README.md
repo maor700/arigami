@@ -65,7 +65,7 @@ A refusal reaches the model as `denied by the gatekeeper: <reason>`.
 | `gatekeeper:github.push` | `github_push` | |
 | `gatekeeper:github.pr` | `github_open_pr`, `github_pr_note` | |
 | `gatekeeper:github.review` | `github_request_review` | |
-| `gatekeeper:github.merge` | `github_merge` | operator or auto-rule |
+| `gatekeeper:github.merge` | `github_merge` (where the branch needs a merge queue: puts the PR in the queue) | operator or auto-rule |
 | `gatekeeper:github.revert` | `github_revert` (opens the revert PR) | operator |
 | `gatekeeper:linear.read` | `linear_get_issue` | |
 | `gatekeeper:linear.write` | `linear_update_issue`, `linear_add_note`, `linear_create_issue` | |
