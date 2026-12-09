@@ -263,6 +263,8 @@ describe('gatekeeper tools', () => {
   let svc: any;
   let calls: { method: string; url: string; body: any; auth?: string }[] = [];
   let thread: any[] = [];
+  // how the fake GitHub answers a direct merge of PR 7: '' merges, 'queue' needs the merge queue, 'unmergeable' refuses
+  let mergeMode = '';
   const audit = () => fs.readFileSync(path.join(dir, 'audit.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const parse = (r: any) => r;
 
@@ -289,7 +291,12 @@ describe('gatekeeper tools', () => {
       if (u.endsWith('/repos/o/app')) return ok({ full_name: 'o/app', default_branch: 'main' });
       if (/\/pulls\/7$/.test(u) && (init?.method || 'GET') === 'GET') return ok({ number: 7, state: 'open', merged: false, node_id: 'PR_7', user: { login: 'bot' }, head: { sha: 'abc1234', ref: 'fix/x', repo: { full_name: 'o/app' } }, base: { ref: 'main', repo: { full_name: 'o/app' } } });
       if (/\/pulls\/9$/.test(u)) return ok({ number: 9, state: 'open', head: { sha: 'f', ref: 'x', repo: { full_name: 'o/gitops' } }, base: { ref: 'main', repo: { full_name: 'o/gitops' } } });
-      if (/\/pulls\/7\/merge$/.test(u)) return ok({ merged: true, sha: 'merged1' });
+      if (/\/pulls\/7\/merge$/.test(u)) {
+        if (mergeMode === 'queue') return new Response(JSON.stringify({ message: 'Repository rule violations found\n\nChanges must be made through the merge queue' }), { status: 405 });
+        if (mergeMode === 'unmergeable') return new Response(JSON.stringify({ message: 'Pull Request is not mergeable' }), { status: 405 });
+        return ok({ merged: true, sha: 'merged1' });
+      }
+      if (u.endsWith('/graphql') && body?.query?.includes('enqueuePullRequest')) return ok({ data: { enqueuePullRequest: { mergeQueueEntry: { position: 1, state: 'QUEUED' } } } });
       if (u.includes('conversations.replies')) return ok({ ok: true, messages: thread });
       if (u.includes('chat.postMessage')) return ok({ ok: true, ts: '1800000000.000999' });
       if (u.includes('sentry.test') && u.includes('/workflows/55/')) return ok({ id: '55', name: 'rule', enabled: true });
@@ -341,6 +348,34 @@ describe('gatekeeper tools', () => {
     // the same word cannot merge twice
     const r3 = await run('github_merge', { pr: 7 }, caller(['github.merge']));
     expect(r3.ok).toBe(false);
+  });
+
+  test('merge where the branch needs a merge queue: the same approval queues the PR at its head commit, once; another refusal stays one', async () => {
+    try {
+      bound();
+      thread = [{ ts: THREAD, bot_id: 'BSENTRY01', text: 'alert' }, { ts: nowTs(1), user: OP, text: 'merge', thread_ts: THREAD }];
+      mergeMode = 'queue';
+      calls = [];
+      const r = await run('github_merge', { pr: 7 }, caller(['github.merge']));
+      expect(r).toMatchObject({ ok: true, merged: false, queued: true, position: 1, state: 'QUEUED', approvedBy: { kind: 'operator', approver: OP } });
+      const q = calls.find((c) => c.url.endsWith('/graphql'))!;
+      expect(q.body.query).toContain('enqueuePullRequest');
+      expect(q.body.variables).toEqual({ id: 'PR_7', sha: 'abc1234' });
+      expect(audit().at(-1)).toMatchObject({ tool: 'github_merge', decision: 'allowed', approval: { kind: 'operator', approver: OP } });
+      // the word is spent by the queueing, as by a merge
+      expect((await run('github_merge', { pr: 7 }, caller(['github.merge']))).ok).toBe(false);
+
+      bound();
+      thread = [{ ts: THREAD, bot_id: 'BSENTRY01', text: 'alert' }, { ts: nowTs(1), user: OP, text: 'merge', thread_ts: THREAD }];
+      mergeMode = 'unmergeable';
+      calls = [];
+      const no = await run('github_merge', { pr: 7 }, caller(['github.merge']));
+      expect(no.ok).toBe(false);
+      expect(no.error).toContain('not mergeable');
+      expect(calls.some((c) => c.url.endsWith('/graphql'))).toBe(false);
+    } finally {
+      mergeMode = '';
+    }
   });
 
   test('merge without the grant is refused even with an operator approval', async () => {
