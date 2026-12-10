@@ -195,6 +195,12 @@ export function sidecarUser(sid: string, cwd: string, server = false, port?: num
   passThrough(path.join(SANDBOX_DIR(), 'sessions'));
   let top = cwd;
   try { top = fs.realpathSync(locateRepo(cwd)?.top || cwd); } catch {}
+  // and every folder between a work root and the session's own: `.arigami-restricted/<session id>` is made 0700 for the
+  // host (restricted-repo.ts), so without this neither the session's user nor the agent reaches its folder
+  for (const r of cfg.sandbox?.workRoots || []) {
+    const root = path.resolve(r);
+    if (top !== root && within(top, root)) for (let d = path.dirname(top); d !== root && within(d, root); d = path.dirname(d)) passThrough(d);
+  }
   let gid: number;
   try { gid = fs.statSync(top).gid; } catch { return { id: n, groups }; }
   const which = folderGroup(n, gid, [lo, hi], () => lineageOf(sid).map((a) => reg.get(a)).filter((x): x is number => x !== null));

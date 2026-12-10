@@ -93,13 +93,16 @@ describe('the host decides which folder a session may use', () => {
 });
 
 describe('the launch spec (sidecar, sessionUsers on)', () => {
-  const run = (sandbox: object) => {
+  // own: the session's own folder as restricted-repo.ts makes it, <work root>/.arigami-restricted/<id>/work, each part 0700
+  const run = (sandbox: object, own = false) => {
     const d = tmpDir('su-');
     const work = path.join(d, 'work');
     fs.mkdirSync(path.join(work, 'job'), { recursive: true });
+    if (own) for (const p of ['.arigami-restricted', '.arigami-restricted/sess_web', '.arigami-restricted/sess_web/work']) fs.mkdirSync(path.join(work, p), { mode: 0o700 });
     fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ sandbox: { mode: 'sidecar', agent: '127.0.0.1:1', workRoots: [work], serverPorts: [20000, 20009], ...sandbox } }));
     const r = runInChild(`
-      const fs = require('node:fs'), path = require('node:path'), D = process.env.ARIGAMI_DIR, job = path.join(D, 'work', 'job');
+      const fs = require('node:fs'), path = require('node:path'), D = process.env.ARIGAMI_DIR;
+      const job = path.join(D, 'work', ${own ? "'.arigami-restricted', 'sess_web', 'work'" : "'job'"});
       const sbx = await import('./server/lib/sandbox.ts');
       const E = { id: 'claude', sandbox: true };
       const web = { id: 'sess_web', profile: { name: 'p' }, cwd: job, metadata: { port: 20003 } };
@@ -110,6 +113,8 @@ describe('the launch spec (sidecar, sessionUsers on)', () => {
       out.port = sbx.sessionServerPort('sess_web', new Set());
       out.fresh = sbx.sessionServerPort(null, new Set([20000]));
       try { out.sessionsMode = (fs.statSync(path.join(D, 'sandbox', 'sessions')).mode & 0o7777).toString(8); } catch { out.sessionsMode = null; }
+      const mode = (p) => (fs.statSync(path.join(D, 'work', p)).mode & 0o7777).toString(8);
+      if (fs.existsSync(path.join(D, 'work', '.arigami-restricted', 'sess_web'))) out.ownChain = ['.', '.arigami-restricted', '.arigami-restricted/sess_web'].map(mode);
       emit(out);
     `, { ARIGAMI_DIR: d, HOME: tmpDir('su-h-') });
     if (!r.ok) throw new Error(r.error);
@@ -119,6 +124,12 @@ describe('the launch spec (sidecar, sessionUsers on)', () => {
   test('no opt-in needed; the engine runs as the id its port maps to; a new port comes with a free server id', () => {
     const o = run({ sessionUsers: [21000, 21099] });
     expect(o).toMatchObject({ refusal: null, on: true, error: '', user: { id: 21003, groups: [21003] }, port: 20003, fresh: 20001, sessionsMode: '711' });
+  });
+
+  test('its own folder under .arigami-restricted/<id>: every folder down from the work root lets its user through', () => {
+    const o = run({ sessionUsers: [21000, 21099] }, true);
+    expect(o).toMatchObject({ refusal: null, error: '', user: { id: 21003, groups: [21003] } });
+    expect(o.ownChain).toEqual(['711', '711', '711']);
   });
 
   test('a range that is not usable turns it off: the shared-sandbox refusal stands', () => {
