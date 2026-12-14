@@ -70,8 +70,11 @@ export async function hostArgs(cwd: string, args: string[]): Promise<string[]> {
   return ['-c', 'diff.ignoreSubmodules=all', cmd, ...(['status', 'diff', 'diff-index'].includes(cmd) ? ['--ignore-submodules=all'] : []), ...rest];
 }
 
-/** git in a tree NO restricted session wrote (the caller asked isWritten / routeWritten first), without blocking the host. */
+/**
+ * git in a tree NO restricted session wrote (the caller asked isWritten / routeWritten first), without blocking the host.
+ * `out` loses only its last line end: a row of `git status --porcelain` can start with a space that means something.
+ */
 export function plainGit(cwd: string, args: string[], timeoutMs: number): Promise<{ ok: boolean; out: string; err: string }> {
   return new Promise((done) => execFile('git', ['-C', cwd, ...args], { maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' },
-    (e, out, err) => done({ ok: !e, out: String(out).trim(), err: String(err).trim() || (e ? e.message : '') })));
+    (e, out, err) => done({ ok: !e, out: String(out).replace(/\n$/, ''), err: String(err).trim() || (e ? e.message : '') })));
 }
