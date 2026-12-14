@@ -10,6 +10,7 @@ import { useT } from '../lib/i18n.js';
 import { useModels, refreshModels } from '../lib/models.js';
 import { modelOptionsFor, effortOptionsFor, effortLabelFor, engineLabel, isClaudeEngine, hasPermissionModes, permissionModesFor, permDescKey, permAppliesNextTurn, catalogModel } from '../lib/engines.js';
 import { toastError } from '../lib/toast.js';
+import { EngineSwitchStep, engineOptionsFor, useEngineChoices } from './EngineSwitch.jsx';
 import { registerComposerPill } from '../lib/composerPill.js';
 import { Button, Popover, PopoverContent, PopoverTrigger, StatusDot, Tip, TooltipProvider } from './ui/index.js';
 
@@ -96,6 +97,7 @@ export default function ComposerPill({ session }) {
     window.addEventListener('arigami:open-composer-pill', onOpen);
     return () => { un(); window.removeEventListener('arigami:open-composer-pill', onOpen); };
   }, []);
+  const engines = useEngineChoices(session, open);
   const claude = session.claude || {};
   const working = claude.state === 'working';
   const engine = engineLabel(session.engine);
@@ -144,15 +146,16 @@ export default function ComposerPill({ session }) {
   );
   const dot = PERM_DOT[perm];
   // the effort rides in the label only when one was chosen (a default effort adds no information)
-  const summary = effort && effort !== 'default' ? `${modelLabel} · ${effortLabel}` : modelLabel;
+  const moving = session.switchingEngine;
+  const summary = moving ? t('rail.engine.moving', { engine: engineLabel(moving) }) : effort && effort !== 'default' ? `${modelLabel} · ${effortLabel}` : modelLabel;
 
   return (
     <TooltipProvider>
     <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setPending(null); }}>
-      <Tip label={t('rail.model') + ' · ' + t('rail.effort') + ' · ' + t('rail.permissionMode')}>
+      <Tip label={t('rail.engine') + ' · ' + t('rail.model') + ' · ' + t('rail.effort') + ' · ' + t('rail.permissionMode')}>
         <PopoverTrigger asChild>
           <Button ref={triggerRef} variant="ghost" size="sm" data-composer-pill aria-label={`${summary} · ${permLabel}`} className="max-w-[11rem] min-w-0 shrink gap-1.5 px-2 font-normal">
-            {dot ? <StatusDot status={dot} /> : <SlidersHorizontalIcon className="size-3.5" />}
+            {moving ? <span className="host-spinner size-3" /> : dot ? <StatusDot status={dot} /> : <SlidersHorizontalIcon className="size-3.5" />}
             <span dir="auto" className="truncate">{summary}</span>
             <ChevronDownIcon className="size-3 opacity-60" />
           </Button>
@@ -164,12 +167,14 @@ export default function ComposerPill({ session }) {
         align="start"
         className="w-80 p-1.5"
         data-composer-pill-menu
-        aria-label={`${t('rail.model')} · ${t('rail.effort')} · ${t('rail.permissionMode')}`}
+        aria-label={`${t('rail.engine')} · ${t('rail.model')} · ${t('rail.effort')} · ${t('rail.permissionMode')}`}
         // land on the current model, not on the Refresh button; Escape / pick returns focus to the pill
         onOpenAutoFocus={(e) => { const el = contentRef.current?.querySelector('[role=radio][tabindex="0"]'); if (el) { e.preventDefault(); el.focus(); } }}
         onCloseAutoFocus={(e) => { const el = triggerRef.current; if (el) { e.preventDefault(); el.focus(); } }}
       >
-        {pending ? (
+        {pending?.kind === 'engine' ? (
+          <EngineSwitchStep session={session} info={engines} engine={pending.value} onClose={() => { setPending(null); setOpen(false); }} />
+        ) : pending ? (
           <div className="p-2" role="alertdialog" aria-label={t('rail.stopAndSwitch')}>
             <p className="text-sm text-foreground">
               {t(warn[0], { engine })}<b>{pending.label}</b>{t(warn[1])}
@@ -183,6 +188,11 @@ export default function ComposerPill({ session }) {
           </div>
         ) : (
           <div className="thin-scroll max-h-[60vh] overflow-y-auto">
+            <Section title={t('rail.engine')}>
+              {engineOptionsFor(session, engines, t).map((o) => (
+                <Option key={o.value} selected={o.selected} tab={o.selected} label={o.label} desc={o.desc} onClick={() => (o.selected ? setOpen(false) : setPending({ kind: 'engine', value: o.value }))} />
+              ))}
+            </Section>
             <Section
               title={t('rail.model')}
               extra={isClaudeEngine(session.engine) && (

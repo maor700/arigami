@@ -1,13 +1,13 @@
 # Agent Engines (engines)
 
 **Engine** is the CLI that actually runs the session's turn. Until now there was only one — `claude`.
-Today there are three: `claude`, `codex` (OpenAI's CLI) and `gemini` (Google's Antigravity CLI, `agy`). The choice is made once,
-at session creation, and is stored in `session.engine`.
+Today there are three: `claude`, `codex` (OpenAI's CLI) and `gemini` (Google's Antigravity CLI, `agy`). The choice is made
+at session creation and is stored in `session.engine`. The owner can change it later: see "Switching the engine of a session".
 
 - The seam: `server/lib/engine-driver.ts` (`EngineDriver`, `registerEngine`, `pickEngine`)
 - The implementations: `server/claude.js`, `server/codex-app.ts` (codex over `codex app-server`, default), `server/codex.ts` (codex over `codex exec`, fallback) and `server/gemini-acp.ts` (gemini over `agy acp`; pure helpers in `server/lib/gemini-cli.ts`)
 - Cockpit side: `web/src/lib/engines.js`
-- Tests: `test/codex-app.test.ts`, `test/codex-engine.test.ts`, `test/gemini-acp.test.ts`, `test/gemini-parity.test.ts`, `test/engine-ui-wiring.test.js`, `test/engine-ui-web.test.js`
+- Tests: `test/codex-app.test.ts`, `test/codex-engine.test.ts`, `test/gemini-acp.test.ts`, `test/gemini-parity.test.ts`, `test/engine-ui-wiring.test.js`, `test/engine-ui-web.test.js`; one contract for all three: `test/engine-contract.test.ts`
 
 ## How it's chosen
 
@@ -32,6 +32,33 @@ the PM controller and agent homes without an engine all land on the default; the
 When the default engine is not signed in, the first one that is (claude, codex, gemini) is used instead.
 
 An engine with no registered driver fails loudly at spawn, and does not silently fall back to claude.
+
+## Switching the engine of a session
+
+The owner picks another engine in the composer's menu. The session continues the same conversation there (`server/engine-switch.ts`, pure half `server/lib/engine-switch.ts`, `GET` / `POST /__api/sessions/:id/engine`).
+
+**What each driver declares** (`EngineDriver.conversation`, and `sandbox` for the profile; `engineCan(id)` returns the four together):
+
+| | resume | fork at a point | start from replayed history | enforce a restricted profile |
+|---|---|---|---|---|
+| claude | yes | `message-uuid`: `--resume <id> --resume-session-at <uuid> --fork-session` | yes | yes |
+| codex, app-server | yes | `turn-id`: `thread/fork` with `lastTurnId` | yes | yes |
+| codex, exec | yes | no | yes | yes |
+| gemini | yes | no: `session/fork` copies a whole conversation only | yes | no |
+
+`--resume-session-at` is not in `claude --help`, so it may change. The Codex fork was run on codex-cli 0.174.0: the copy did not know the later turn and the source stayed whole. The Gemini fork was run on agy 1.5.25.
+
+**When.** Only when the session is idle (or its process died) and no card waits for the owner. Only a person can ask for it, not a session.
+
+**What the new engine gets.** A summary of the older part and the last `supervisor.ladderTailTurns` messages (6) with their answers, in front of its first message. The target engine writes the summary, because the former one may be out of quota. If it cannot, the owner's own messages go over instead and the chat says so. Tool output is shortened first, then dropped, before any message is. If the owner wrote nothing meanwhile, the engine then answers one short request: what is open now.
+
+**Going back.** `session.engineThreads[engine] = {conversationId, uptoSeq}` keeps the conversation of each engine that was left. An engine that returns resumes it and gets only what came after `uptoSeq`. It starts from a summary instead when the conversation is gone or is larger than the window of the picked model. Its former model and effort come back too.
+
+**What stays.** The folder, worktree, branch, tabs, listeners, queue, vault and permission rules, project and metadata are the session's, so the switch does not touch them. Messages that arrive while the summary is written wait and run on the new engine.
+
+**What does not.** Old images (placeholders), the former engine's hidden reasoning, its background processes, its model and its effort. Codex has no accept-edits and no plan mode, so such a session asks before each action there.
+
+**Refused**, with a `code`: `working`, `waiting`, `switching`, `not-connected`, `restricted` (the engine cannot enforce the session's profile), `asks-first` (the session asks before it acts and the engine cannot ask: codex exec), `same-engine`, `unknown-engine`. An engine whose quota is used up is shown with its reset time and can still be picked. An engine that does not start leaves the session on the one it had.
 
 ## What works on Codex
 

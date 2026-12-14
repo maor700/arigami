@@ -58,7 +58,7 @@ import {
   estimateTokens as estimateTextTokens,
 } from './lib/ladder-replay.js';
 import { runClaudeOneShot, runOneShot, sessionEngine } from './lib/oneshot.js';
-import { heldMessages } from './lib/engine-switch.js';
+import { CLEARED_LINE, heldMessages } from './lib/engine-switch.js';
 import { appendIncident } from './incidents.js';
 import * as extensions from './extensions.js';
 import * as promptBlocks from './prompt-blocks.js';
@@ -3164,7 +3164,8 @@ export function clearConversation(id) {
   const s = getSession(id);
   if (!s) throw new Error(`no such session: ${id}`);
   if (s.archived) throw new Error(`session ${id} is archived`);
-  appendChat(id, { kind: 'system', text: '⟳ conversation cleared — starting fresh' });
+  appendChat(id, { kind: 'system', text: CLEARED_LINE });
+  s.engineThreads = {}; // a former engine would come back with what was cleared
   setClaude(id, { sessionId: null }); // drop the --resume pointer
   if (isRunning(id)) {
     const p = record(id);

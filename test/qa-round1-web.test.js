@@ -79,7 +79,7 @@ test('named controls: palette search, composer, agent form labels', () => {
 
 test('composer popover: named dialog, radio groups with arrow keys, focus returns to the pill', () => {
   const src = read('components/ComposerPill.jsx');
-  expect(src).toContain("aria-label={`${t('rail.model')} · ${t('rail.effort')} · ${t('rail.permissionMode')}`}");
+  expect(src).toContain("aria-label={`${t('rail.engine')} · ${t('rail.model')} · ${t('rail.effort')} · ${t('rail.permissionMode')}`}");
   expect(src).toContain('role="radiogroup"');
   expect(src).toContain('role="radio"');
   expect(src).not.toContain('menuitemradio');

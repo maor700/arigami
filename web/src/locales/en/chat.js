@@ -433,5 +433,9 @@ export const strings = {
   'openui.hideSource': 'hide source',
   'openui.sent': 'sent',
   'openui.tableTruncated': 'showing {shown} of {total} rows',
+  'chat.engineSwitch': 'Continuing with {engine}',
+  'chat.engineSwitch.summary': 'a summary and the last {n} messages went over',
+  'chat.engineSwitch.all': 'the whole conversation went over',
+  'chat.engineSwitch.returned': 'what it missed was added',
   'chat.requestStale': 'closed — the session moved on',
 };

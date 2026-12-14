@@ -56,7 +56,7 @@ export function handoffText(o: HandoffText): string {
 /** The new engine's first turn when the owner wrote nothing meanwhile. */
 export const OPENING_REQUEST =
   '[host] Tell the human in one or two sentences, in the language of the conversation, what is open now. ' +
-  'Do not use tools. Do not continue the work until the human writes.';
+  'Do not introduce yourself. Do not use tools. Do not continue the work until the human writes.';
 
 export interface SwitchEvent extends ChatEventLike {
   kind: 'engine-switch';
@@ -71,6 +71,13 @@ export interface SwitchEvent extends ChatEventLike {
   fromModel: string | null;
   fromEffort: string | null;
   fromTokens: number;
+}
+
+/** The chat line of /clear. What came before it is gone for every engine. */
+export const CLEARED_LINE = '⟳ conversation cleared — starting fresh';
+
+export function sinceCleared(chat: ChatEventLike[]): ChatEventLike[] {
+  return chat.slice(chat.map((e) => e.kind === 'system' && e.text === CLEARED_LINE).lastIndexOf(true) + 1);
 }
 
 export const isSwitch = (e: ChatEventLike): e is SwitchEvent => e.kind === 'engine-switch';

@@ -12,14 +12,18 @@ import { resolveCtxWindow } from './lib/ctx-window.js';
 import { digestPrompt, fallbackDigest, planReplay, type ChatEventLike } from './lib/ladder-replay.js';
 import { runOneShot } from './lib/oneshot.js';
 import * as sandbox from './lib/sandbox.js';
-import { OPENING_REQUEST, handoffText, heldMessages, isSwitch, shapeHandoff, type HandoffShape, type SwitchEvent } from './lib/engine-switch.js';
+import { OPENING_REQUEST, handoffText, heldMessages, isSwitch, shapeHandoff, sinceCleared, type HandoffShape, type SwitchEvent } from './lib/engine-switch.js';
 
 const SUMMARY_TIMEOUT_MS = 60_000;
 
 const engineOf = (s: Session): EngineId => s.engine || 'claude';
 const nameOf = (e: EngineId): string => PROVIDERS[providerForEngine(e)].label;
-const chatOf = (id: string): ChatEventLike[] => (claude.getChat(id, 0) || []) as ChatEventLike[];
+const chatOf = (id: string): ChatEventLike[] => sinceCleared((claude.getChat(id, 0) || []) as ChatEventLike[]);
 const lastOf = (chat: ChatEventLike[], test: (e: ChatEventLike) => boolean): ChatEventLike | undefined => [...chat].reverse().find(test);
+
+const GEMINI_WINDOW = 1_048_576; // every family reports this one, and the catalog may not be read yet
+const windowOf = (engine: EngineId, model: string | null): number =>
+  engine === 'gemini' ? GEMINI_WINDOW : resolveCtxWindow(model, engine === 'codex' ? codexCatalogWindows() : null).window;
 
 // ---- may it switch ----------------------------------------------------------------
 
@@ -125,10 +129,7 @@ function stateOn(s: Session, engine: EngineId, pick: { model: string | null; eff
     effort: null,
     autoCompactPct: s.claude.autoCompactPct ?? null,
   };
-  if (claudeState.autoCompactPct) {
-    const { window } = resolveCtxWindow(pick.model, engine === 'codex' ? codexCatalogWindows() : null);
-    claudeState.autoCompactTokens = Math.round(window * (claudeState.autoCompactPct / 100));
-  }
+  if (claudeState.autoCompactPct) claudeState.autoCompactTokens = Math.round(windowOf(engine, pick.model) * (claudeState.autoCompactPct / 100));
   const { acpSessions } = s.claude as { acpSessions?: string[] };
   if (acpSessions) claudeState.acpSessions = acpSessions; // deleting the session deletes these conversations
   if (pick.effort && pickEngine({ engine }).effortLevels({ ...s, engine, claude: claudeState }).includes(pick.effort)) claudeState.effort = pick.effort;
@@ -186,14 +187,12 @@ async function moveTo(s: Session, to: EngineId, model: string | null): Promise<S
   const chat = chatOf(id);
   const left = lastOf(chat, (e) => isSwitch(e) && e.from === to) as SwitchEvent | undefined;
   const pickedModel = model === 'default' ? null : model || left?.fromModel || (to === 'claude' ? cfg.defaultModel : null) || null;
-  const effort = left ? left.fromEffort : s.claude.effort || null;
+  // Effort levels are the engine's own, so a first move starts on the default of the new one.
+  const effort = left ? left.fromEffort : (to === 'claude' && cfg.defaultEffort) || null;
 
   let thread = engineCan(to).resume ? s.engineThreads?.[to] : undefined;
   // A conversation larger than the picked model's window ends on its first turn, so that model starts from the summary.
-  if (thread && left?.fromTokens) {
-    const { window } = resolveCtxWindow(pickedModel, to === 'codex' ? codexCatalogWindows() : null);
-    if (to !== 'gemini' && planReplay({ estTokens: left.fromTokens, targetWindow: window }).mode === 'compact') thread = undefined;
-  }
+  if (thread && planReplay({ estTokens: left?.fromTokens || 0, targetWindow: windowOf(to, pickedModel) }).mode === 'compact') thread = undefined;
 
   const tailTurns = claude.ladderTailTurns();
   const shape = shapeHandoff(chat.filter((e) => (e.seq || 0) > (thread?.uptoSeq || 0)), tailTurns);
