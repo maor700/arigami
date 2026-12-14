@@ -63,7 +63,7 @@ function BlockEditor({ block, onSaved }) {
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start coarse:min-h-11">
           <span className="truncate font-medium text-fg">{block.title}</span>
           {block.edited && <span className="rounded border border-hair px-1 text-[10px] text-fgdim">{block.builtin ? t('instructions.edited') : t('instructions.own')}</span>}
-          <span className="text-[10px] text-fgdim">{block.when === 'every-turn' ? t('instructions.everyTurn') : t('instructions.firstTurn')}</span>
+          <span className="text-[10px] text-fgdim">{t(block.when === 'every-turn' ? 'instructions.everyTurn' : block.when === 'background' ? 'instructions.background' : 'instructions.firstTurn')}</span>
         </button>
         {block.builtin && (
           <button type="button" disabled={busy || !block.edited} onClick={reset} title={block.edited ? undefined : t('instructions.isDefault')} className={`${BTN_SM} disabled:opacity-40`}>

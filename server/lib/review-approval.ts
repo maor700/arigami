@@ -31,6 +31,7 @@ export interface PrFacts {
   mergeable: string | null;   // MERGEABLE | CONFLICTING | UNKNOWN
   base: string | null;        // PR base branch
   headSha: string | null;     // PR head commit
+  decision?: string | null;   // APPROVED | REVIEW_REQUIRED | CHANGES_REQUESTED | '' (no review is needed)
 }
 
 export type ApprovalMode = 'local' | 'pr-own' | 'pr-review' | 'unknown';
@@ -80,7 +81,7 @@ export async function fetchPrFacts(ref: PrRef, o: { run?: GhRunner; fresh?: bool
   const run = o.run || defaultRun;
   const repo = `${ref.owner}/${ref.repo}`;
   const [pr, me, rp] = await Promise.all([
-    run(['pr', 'view', String(ref.number), '--repo', repo, '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid']),
+    run(['pr', 'view', String(ref.number), '--repo', repo, '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid,reviewDecision']),
     run(['api', 'user', '--jq', '.login']),
     run(['repo', 'view', repo, '--json', 'viewerPermission', '--jq', '.viewerPermission']),
   ]);
@@ -101,6 +102,7 @@ export async function fetchPrFacts(ref: PrRef, o: { run?: GhRunner; fresh?: bool
       mergeable: j.mergeable || null,
       base: j.baseRefName || null,
       headSha: j.headRefOid || null,
+      decision: j.reviewDecision || null,
     };
   }
   // failures are not cached: the next look retries

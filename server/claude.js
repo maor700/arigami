@@ -21,7 +21,7 @@ import { composioKey } from './lib/composio-mcp.js';
 import * as hostGrants from './lib/mcp-grants.js';
 import * as sessionMcp from './lib/session-mcp.js';
 import * as scratch from './lib/scratch.js';
-import { cfg, CHAT_DIR, getSession, patchSession, setClaude, setBg, listSessions, untildify, setChangesExplaining, setAutoReviewing, removePendingPrompt, addPendingPrompt, playablePrompts, flushState, setSummarizing, autoPlayHold, listInbox, patchInboxItem } from './state.js';
+import { cfg, CHAT_DIR, getSession, patchSession, setClaude, setBg, listSessions, untildify, setChangesExplaining, setAutoReviewing, removePendingPrompt, addPendingPrompt, playablePrompts, flushState, autoPlayHold, listInbox, patchInboxItem } from './state.js';
 import { broadcast } from './bus.js';
 import { expirePendingPermissions, expirePendingScreenRequests, detachPendingSetupRequests } from './api.js';
 import { tokenForSession, quarantine, nextAvailable, getActiveId, getAccount, setActive, resolveRefreshToken, claudeBaseEnv, claudeAuthEnv } from './accounts.js';
@@ -34,6 +34,8 @@ import * as sandbox from './lib/sandbox.js';
 import * as restrictedRepo from './lib/restricted-repo.js';
 import { ownerStdioServers } from './lib/mcp-servers.js';
 import * as limits from './profile-limits.js';
+import * as brief from './session-brief.js';
+import { noteChatEvent, forgetTurns } from './session-turn.js';
 import { setSandboxedCheck } from './session-profile.js';
 // Restricted sessions in a sandbox: the host's own browser/screen tools would act outside the container (session-profile.ts).
 setSandboxedCheck((s) => sandbox.isSandboxed(s));
@@ -452,12 +454,14 @@ export function appendChat(id, ev) {
     console.error('[chat] append failed:', e.message);
   }
   broadcast({ type: `chat:${id}`, event: ev });
+  noteChatEvent(id, ev, (text) => errorClassOf(id, text));
   return ev;
 }
 
 /** Drop a deleted session's in-memory chat tail (up to TAIL_MAX events, tool results included). */
 export function forgetChat(id) {
   tails.delete(id);
+  forgetTurns(id);
 }
 
 /** How many sessions hold an in-memory chat tail (host-health log). */
@@ -1737,6 +1741,19 @@ export function lastTurnSeq(id) {
   return 0;
 }
 
+/** The error family of one error text, on the session's engine. */
+export function errorClassOf(id, t) {
+  if (AUTH_RE.test(t)) return 'auth';
+  // A model that cannot run right now is remedied exactly like an exhausted
+  // account pool — one rung down the chain.
+  const eng = getSession(id)?.engine;
+  if (eng === 'codex') { if (CODEX_LIMIT_RE.test(t)) return 'limit'; }
+  else if (eng === 'gemini') { if (looksLikeGeminiLimit(t)) return 'limit'; }
+  else if (LIMIT_RE.test(t) || MODEL_UNAVAILABLE_RE.test(t)) return 'limit';
+  if (/(?:claude|codex|gemini) (?:exited|failed to start)/i.test(t)) return 'proc-dead';
+  return 'other';
+}
+
 export function lastTurnError(id) {
   const evs = getChat(id, 0) || [];
   for (let i = evs.length - 1; i >= 0; i--) {
@@ -1744,16 +1761,7 @@ export function lastTurnError(id) {
     if (e.kind === 'result' && !e.isError) return null;
     if (e.kind === 'user' || e.kind === 'engine-switch') return null;
     if (e.kind === 'error' || (e.kind === 'result' && e.isError)) {
-      const t = String(e.text || '');
-      if (AUTH_RE.test(t)) return 'auth';
-      // A model that cannot run right now is remedied exactly like an exhausted
-      // account pool — one rung down the chain.
-      const eng = getSession(id)?.engine;
-      if (eng === 'codex') { if (CODEX_LIMIT_RE.test(t)) return 'limit'; }
-      else if (eng === 'gemini') { if (looksLikeGeminiLimit(t)) return 'limit'; }
-      else if (LIMIT_RE.test(t) || MODEL_UNAVAILABLE_RE.test(t)) return 'limit';
-      if (/(?:claude|codex|gemini) (?:exited|failed to start)/i.test(t)) return 'proc-dead';
-      return 'other';
+      return errorClassOf(id, String(e.text || ''));
     }
   }
   return null;
@@ -2099,14 +2107,6 @@ function handleEvent(id, j) {
         }
         // Queued prompts: with auto-play on, a finished turn plays the next one.
         if (!j.is_error) scheduleAutoPlay(id);
-        // Auto status-summary: fold the just-finished turn into the brief (cheap
-        // — only the delta since the last summary). Skips if a run is in flight.
-        if (!j.is_error) {
-          const cur = getSession(id);
-          if (cur?.statusSummary?.autoUpdate && !cur.summarizing) {
-            try { summarizeSession(id, { full: false }); } catch (e) { console.error('[summary] auto failed:', e?.message || e); }
-          }
-        }
       }
       break;
   }
@@ -2828,75 +2828,12 @@ export function reviewChanges(id, mode) {
   return { ok: true, mode };
 }
 
-// Render a cheap, readable transcript slice for the summarizer: user prompts +
-// assistant prose only (tool calls/results/thinking dropped — they're noise for
-// a status brief and the token cost we're trying to avoid). Bounded, and only
-// events after `sinceSeq` so a fold reads just the delta. Returns the text plus
-// the last seq it covered (the next fold cursor).
-function renderTranscript(id, sinceSeq = 0, maxChars = 24000) {
-  const evs = getChat(id, sinceSeq);
-  const lines = [];
-  let lastSeq = sinceSeq;
-  for (const e of evs) {
-    lastSeq = e.seq ?? lastSeq;
-    const t = (e.text || '').trim();
-    if (!t) continue;
-    if (e.kind === 'user') lines.push(`USER: ${t}`);
-    else if (e.kind === 'assistant-text' || e.kind === 'assistant') lines.push(`ASSISTANT: ${t}`);
-  }
-  let text = lines.join('\n\n');
-  if (text.length > maxChars) text = '…(earlier trimmed)…\n\n' + text.slice(-maxChars);
-  return { text, lastSeq, count: evs.length };
-}
-
-// Manually-enabled status summary. A cheap headless run reads ONLY the transcript
-// delta since the last summary (or the whole thing on first run / full refresh),
-// folds it into the previous brief, and delivers via set_status_summary. Cost is
-// bounded by the delta, not the conversation length. full=true forces a fresh
-// read of the entire transcript.
-export function summarizeSession(id, { full = false } = {}) {
-  const s = getSession(id);
-  if (!s) throw new Error(`no such session: ${id}`);
-  if (s.summarizing) return { ok: true, skipped: 'in-flight' };
-  const prev = s.statusSummary;
-  const sinceSeq = full || !prev ? 0 : prev.atSeq || 0;
-  const { text: transcript, lastSeq, count } = renderTranscript(id, sinceSeq);
-  // Nothing new to fold — leave the existing summary as-is.
-  if (!full && prev && count === 0) return { ok: true, skipped: 'no-delta' };
-
-  setSummarizing(id, true);
-  const clear = () => setSummarizing(id, false);
-  const guard = setTimeout(clear, 4 * 60 * 1000);
-
-  const foldNote =
-    prev && !full
-      ? `You are UPDATING an existing status brief. Here it is:\n\n<<<PREVIOUS SUMMARY\n${prev.text}\nPREVIOUS SUMMARY>>>\n\nBelow is ONLY what happened since. Fold it in — keep what still holds, revise what changed, drop what's resolved. Do not re-derive the whole history.\n\n`
-      : '';
-  // Language preference: 'en' forces English; 'auto' (default) follows the
-  // conversation and keeps a non-English summary in-script (minimal Latin).
-  const langLine =
-    s.statusSummary?.lang === 'en'
-      ? `Write the ENTIRE summary (and the tldr) in English, regardless of the conversation's language. `
-      : s.statusSummary?.lang === 'he'
-      ? `Write the ENTIRE summary (and the tldr) in Hebrew, in Hebrew SCRIPT, regardless of the conversation's language — Latin script ONLY for exact identifiers that must be copied verbatim (ticket & PR numbers, file/branch names, code symbols, URLs). `
-      : `Write in the language the conversation is in, and CRITICALLY in that language's SCRIPT. If it is not English (e.g. Hebrew), Latin-script words break the ` +
-        `right-to-left flow and become unreadable — so write EVERYTHING in Hebrew letters: use a real Hebrew word for ordinary dev terms (review→סקירה, reviewer→מבקר, listener→מאזין, ` +
-        `merge→מיזוג, tests→בדיקות, bug→באג, CI→בדיקות אוטומטיות, approval→אישור), and for a loan word with no natural translation, TRANSLITERATE it into Hebrew letters rather than leaving it in Latin. ` +
-        `Keep Latin script ONLY for exact identifiers that must be copied verbatim: ticket & PR numbers (ENG-321, PR #442), file/branch names, code symbols, and URLs. Nothing else in Latin. `;
-  const prompt =
-    `You are writing a concise STATUS BRIEF of a coding session for its operator, so they can re-orient at a glance. ` +
-    langLine +
-    `Do NOT run any tools except the final delivery tool. READ-ONLY.\n\n` +
-    foldNote +
-    `<<<TRANSCRIPT\n${transcript || '(no conversation yet)'}\nTRANSCRIPT>>>\n\n` +
-    `Produce a short brief (a few lines, not a wall of text) covering: the task, what's been done so far, the current state (PRs / reviews / blockers / what's waiting), and a final line **"What now?"** with the concrete next action (which may be "nothing — waiting for X"). ` +
-    `ALSO produce a "tldr": a 2–3 line ultra-condensed version of the brief (plain text, no markdown) for a hover tooltip — the task + where it stands + the next action, nothing more. ` +
-    `Finish by calling the tool mcp__arigami__set_status_summary with { text: "<the brief as markdown>", tldr: "<the 2–3 line plain-text summary>", at_seq: ${lastSeq} }. ` +
-    `That tool call is the ONLY deliverable — the summary does not exist until it succeeds.`;
-
-  runHeadless(s, prompt, () => { clearTimeout(guard); clear(); });
-  return { ok: true, full, sinceSeq };
-}
+// Session names and summaries (session-brief.ts): what that call needs from here.
+brief.wire({
+  chat: getChat,
+  runOptions: (id) => restrictedText(id),
+  blocks: (s) => layeredBlocks(s.metadata?.agent, s.metadata),
+});
 
 // ---- inbox enrichment --------------------------------------------------------
 //

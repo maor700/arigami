@@ -80,6 +80,8 @@ async function refreshActiveToken(opts: OneShotOptions): Promise<boolean> {
 
 export type OneShotEngine = 'claude' | 'codex' | 'gemini';
 
+export interface OneShotUsage { input: number; output: number; costUsd?: number }
+
 export interface OneShotOptions {
   engine?: OneShotEngine; // default: 'claude'
   model?: string; // claude default 'sonnet'; codex: only gpt/codex/o* names pass, else codex's default; gemini: only gemini-* ids pass
@@ -106,6 +108,11 @@ export interface OneShotOptions {
     claudeArgs: string[]; // its policy: --disallowedTools, --strict-mcp-config, the hook; a text job: no account connectors
     codexHooks: string; // hooks.json: the same hook
   };
+  onUsage?: (u: OneShotUsage) => void; // claude, and gemini with denyTools
+  // claude: this system prompt and nothing else. Its own one, the user's CLAUDE.md, plugins and hooks are several
+  // times the size of a short job. No transcript is kept either.
+  plain?: string;
+  denyTools?: boolean; // gemini has no "no tools" switch: a hook refuses every call instead (the other engines have none in a text job anyway)
   // Internal: set on the retry after a token refresh so we don't loop.
   _retried?: boolean;
 }
@@ -149,9 +156,10 @@ function runOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   if (opts.tools !== 'all') args.push('--strict-mcp-config', '--tools', opts.tools ? 'Read,Grep,Glob' : '', ...(opts.addDirs || []).flatMap((d) => ['--add-dir', d]));
   if (opts.mcpServers) args.push('--mcp-config', JSON.stringify({ mcpServers: opts.mcpServers }), '--strict-mcp-config');
   for (const d of opts.pluginDirs || []) args.push('--plugin-dir', d);
+  if (opts.plain) args.push('--system-prompt', opts.plain, '--no-session-persistence');
   if (opts.sandboxed) args.push(...opts.sandboxed.claudeArgs);
   return new Promise((resolve, reject) => {
-    const built = { bin, args, env: { ...runEnv(opts), ...accountEnv(opts) }, cwd: runCwd(opts) };
+    const built = { bin, args, env: { ...runEnv(opts), ...accountEnv(opts), ...(opts.plain ? { CLAUDE_CODE_SAFE_MODE: '1' } : {}) }, cwd: runCwd(opts) };
     const run = opts.sandboxed ? opts.sandboxed.launch(built) : built;
     const child = spawn(run.bin, run.args, { cwd: run.cwd, env: run.env, stdio: ['ignore', 'pipe', 'pipe'] });
     supervise(child, opts.tag || 'oneshot');
@@ -186,6 +194,8 @@ function runOnce(prompt: string, opts: OneShotOptions): Promise<string> {
       try {
         const env = JSON.parse(out);
         if (env && typeof env.result === 'string') text = env.result;
+        const u = env?.usage;
+        if (u) opts.onUsage?.({ input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), output: u.output_tokens || 0, costUsd: Number(env.total_cost_usd) || 0 });
       } catch { /* not the envelope — treat stdout as the text */ }
       resolve(text);
     });
@@ -301,10 +311,10 @@ async function runGeminiOnce(prompt: string, opts: OneShotOptions): Promise<stri
   // No gemini model named (or another engine's alias): a utility runs on the cheap family, not the account's default.
   const model = agyPrintModel(opts.model, opts.effort) || utilityModel((await import('../gemini-acp.js')).geminiModels());
   // Print mode takes neither MCP servers nor another gemini home — such a run goes over ACP, like a session does.
-  if ((opts.mcpServers && Object.keys(opts.mcpServers).length) || geminiHomeOverride()) {
+  if ((opts.mcpServers && Object.keys(opts.mcpServers).length) || geminiHomeOverride() || opts.denyTools) {
     const { acpOnce } = await import('../gemini-acp.js');
     const mcpServers = acpMcpServers(opts.mcpServers || {}, { ARIGAMI_TOKEN: String(env.ARIGAMI_TOKEN || '') }, opts.env || {});
-    return acpOnce({ cwd, env, timeoutMs: opts.timeoutMs, tag: opts.tag || 'oneshot' }, async (c) => {
+    return acpOnce({ cwd, env, timeoutMs: opts.timeoutMs, tag: opts.tag || 'oneshot', denyTools: opts.denyTools }, async (c) => {
       const r = await c.rpc('session/new', { cwd, mcpServers });
       const sessionId = r.result?.sessionId;
       if (r.error || !sessionId) throw new Error(`gemini: ${r.error?.message || 'no session'}`);
@@ -316,6 +326,8 @@ async function runGeminiOnce(prompt: string, opts: OneShotOptions): Promise<stri
       });
       const done = await c.rpc('session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
       if (done.error) throw new Error(`gemini: ${done.error.message}`);
+      const u = done.result?.usage;
+      if (u) opts.onUsage?.({ input: u.inputTokens || 0, output: (u.outputTokens || 0) + (u.thoughtTokens || 0) });
       return text;
     });
   }
@@ -358,7 +370,7 @@ async function runGeminiOnce(prompt: string, opts: OneShotOptions): Promise<stri
 
 // ---- engine routing ---------------------------------------------------------
 
-const ready = (e: OneShotEngine): boolean => (e === 'gemini' ? geminiReady() : hasCredentials(e));
+export const ready = (e: OneShotEngine): boolean => (e === 'gemini' ? geminiReady() : hasCredentials(e));
 
 /** Engine for a host-level utility: the default engine when it is signed in, else the first one that is. */
 export function hostEngine(): OneShotEngine {

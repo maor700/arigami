@@ -67,7 +67,7 @@ const txt=JSON.stringify(j.message);fs.appendFileSync(${JSON.stringify(ws)}+'/'+
 if(txt.includes('LIMIT')&&!fs.existsSync(lim)){fs.writeFileSync(lim,'1');out({type:'result',subtype:'error',session_id:'x',is_error:true,result:'You have hit your usage limit. Your limit resets 6:50pm.',num_turns:1});continue;}
 out({type:'assistant',message:{role:'assistant',content:[{type:'text',text:'ok'}],usage:{input_tokens:10,output_tokens:5,cache_creation_input_tokens:0,cache_read_input_tokens:600000}}});out({type:'result',subtype:'success',session_id:'x',is_error:false,result:'ok',num_turns:1});}});}
 else(async()=>{const prompt=codex?await new Response(Bun.stdin.stream()).text():argv[1];
-const text=/summarizing one Arigami host session/.test(prompt)?'{"episode":"EPISODE-TEXT","facts":["FACTLINE the build needs node"]}':/DIGEST|digest|compact/i.test(prompt)&&!prompt.startsWith('Explain')&&!prompt.startsWith('Review')&&!prompt.includes('STATUS BRIEF')&&!prompt.includes('message(s) came in')?'DIGEST-TEXT':null;
+const text=prompt.includes('the entry of one work session')?'{"goalChanged":true,"title":"BRIEF-TITLE","now":"n","tldr":"BRIEF-TEXT"}':/summarizing one Arigami host session/.test(prompt)?'{"episode":"EPISODE-TEXT","facts":["FACTLINE the build needs node"]}':/DIGEST|digest|compact/i.test(prompt)&&!prompt.startsWith('Explain')&&!prompt.startsWith('Review')&&!prompt.includes('message(s) came in')?'DIGEST-TEXT':null;
 fs.appendFileSync(${JSON.stringify(ws)}+'/oneshots.jsonl',JSON.stringify({text,secret:prompt.includes('RESTRICTED-CONTENT'),sandbox:E.ARIGAMI_SANDBOX||null,token:!!E.ARIGAMI_TOKEN,tools:codex?null:argv[argv.indexOf('--tools')+1],argv:argv.filter((a)=>a!==prompt)})+'\\n');
 if(text){console.log(codex?text:JSON.stringify({result:text}));process.exit(0);}
 const id=E.ARIGAMI_SESSION_ID,H={'content-type':'application/json',authorization:'Bearer '+E.ARIGAMI_TOKEN,accept:'application/json, text/event-stream'};
@@ -76,7 +76,6 @@ const post=(p,b)=>fetch(E.ARIGAMI_URL+'/__api/sessions/'+id+'/'+p,{method:'POST'
 let kind,r;
 if(prompt.startsWith('Explain')){kind='explain';r=await tool('set_changes_explanation',{language:'English',base:'x',mode:'uncommitted',files:[],features:[{title:'F',summary:'S',files:[]}]});}
 else if(prompt.startsWith('Review')){kind='review';r=await post('review/suggestions',{comments:[{path:'a.ts',body:'fix it'}]});}
-else if(prompt.includes('STATUS BRIEF')){kind='summary';r=await tool('set_status_summary',{text:'the brief',tldr:'t',at_seq:1});}
 else{kind='inbox';r=await post('inbox/enrich',{items:[{id:/id=(\\S+)/.exec(prompt)[1],explanation:'why',reply:null,fix:null}]});}
 fs.writeFileSync(${JSON.stringify(ws)}+'/'+id+'.'+kind+'.json',JSON.stringify({...rec,status:r.status,body:await r.text()}));
 console.log(JSON.stringify({result:'ok'}));process.exit(0);})();
@@ -264,10 +263,10 @@ for (const engine of ['claude', 'codex'])
     const rec = async () => (await api('GET', '')).json;
     await api('POST', '/changes/explain', { mode: 'uncommitted' });
     await api('POST', '/review/auto', { mode: 'uncommitted' });
+    await api('POST', '/message', { text: 'something to summarize' });
     await api('POST', '/summary', {});
-    await api('POST', '/summary/update?full=true'); // an idle stub has no transcript to fold
     await api('POST', '/inbox', { items: [{ source: { ref: 'r1', provider: 'x', kind: 'comment', author: 'a' }, body: 'please change this', signal: true }] });
-    for (const kind of ['explain', 'review', 'summary', 'inbox']) {
+    for (const kind of ['explain', 'review', 'inbox']) {
       const r = await ran(kind);
       expect([kind, r.status, r.sandbox, r.token === s.token, /"isError":true/.test(r.body)]).toEqual([kind, 200, 'sidecar', true, false]);
       expect(r.run).toMatch(/^run-/);
@@ -275,9 +274,9 @@ for (const engine of ['claude', 'codex'])
       if (engine === 'claude') expect(r.argv).toContain('--strict-mcp-config');
       else expect([r.hooks, /__mcp\/s\/arigami/.test(r.toml)]).toEqual([true, true]);
     }
-    const done = await rec();
+    const done = await until(async () => { const x = await rec(); return x.statusSummary?.text && x; });
     expect(JSON.stringify(done.changesExplanations ?? done.changesExplanation ?? (await api('GET', '?fields=changesExplanations')).json)).toContain('"F"');
-    expect(done.statusSummary?.text).toBe('the brief');
+    expect([done.statusSummary.text, done.brief.tldr]).toEqual(['BRIEF-TEXT', 'BRIEF-TEXT']);
     expect(JSON.stringify(done)).toContain('fix it');
     expect(JSON.stringify((await api('GET', '/inbox')).json)).toContain('"why"');
     await Bun.sleep(4000); // longer than the agent's grace for what a run left behind

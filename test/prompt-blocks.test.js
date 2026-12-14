@@ -17,7 +17,7 @@ test('defaults: every built-in renders on its turn, container and simple-mode on
     "emit({ids:pb.listBlocks().map(b=>b.id),first:pb.render('first-turn',{sharedDisplay:':99',capabilities:'CAPS',extensions:''})," +
       "firstDocker:pb.render('first-turn',{docker:true}),every:pb.render('every-turn',{}),simple:pb.render('every-turn',{simpleMode:true})});"
   );
-  expect(out.ids).toEqual(['links', 'login', 'host-rules', 'container', 'identity', 'simple-mode']);
+  expect(out.ids).toEqual(['links', 'login', 'host-rules', 'container', 'identity', 'simple-mode', 'turn-outcome', 'session-title', 'session-brief']);
   const order = ['Arigami links', 'Signing in anywhere', 'Temporary files go under $TMPDIR', 'You are the agent inside Arigami'].map((s) => out.first.indexOf(s));
   expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]))).toBe(true);
   // the order is code now (lib/sign-in.ts ladder): the block only points at sign_in, in three lines
@@ -35,7 +35,8 @@ test('defaults: every built-in renders on its turn, container and simple-mode on
   expect(out.firstDocker).toContain('passwordless sudo');
   expect(out.every).toBe('');
   expect(out.simple).toContain('Simple chat mode is ON');
-  expect((out.first.match(/<system-reminder>/g) || []).length).toBe(4); // links, login, host-rules, identity
+  expect((out.first.match(/<system-reminder>/g) || []).length).toBe(5); // links, login, host-rules, turn-outcome, identity
+  for (const background of ['Name this session so', 'Keep a short brief']) expect(out.first + out.every).not.toContain(background);
 });
 
 test("the owner's override replaces the text, enabled:false turns a block off, equal-to-default stores nothing", () => {

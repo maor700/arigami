@@ -974,10 +974,6 @@ function onTurnEnd(id: string): void {
   import('./claude.js')
     .then((m: any) => {
       try { m.kickAutoPlay(id); } catch { /* queued prompts are best-effort */ }
-      const cur = getSession(id);
-      if (cur?.statusSummary?.autoUpdate && !cur.summarizing) {
-        try { m.summarizeSession(id, { full: false }); } catch (e) { console.error('[summary] auto failed:', (e as Error)?.message || e); }
-      }
     })
     .catch(() => {});
 }

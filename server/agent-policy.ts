@@ -120,7 +120,7 @@ export const RESTRICTED_BUILTINS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'Noteb
 
 /** Host tools every session keeps regardless of the allowlist (cockpit plumbing + asking the human). */
 export const CORE_TOOLS = [
-  'set_title', 'set_color', 'set_status', 'set_metadata', 'set_progress', 'set_status_summary', 'allocate_port',
+  'set_title', 'set_color', 'set_status', 'set_metadata', 'set_progress', 'set_status_summary', 'turn_outcome', 'allocate_port',
   'request_action', 'request_review', 'propose_pull_request', 'request_setup', 'report_setup', 'check_setup',
   'memory_write', 'memory_search', 'memory_get', 'skill_propose',
   'list_agents', 'permission_prompt', 'report_to_master',

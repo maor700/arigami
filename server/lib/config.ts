@@ -253,6 +253,13 @@ export interface TelephonyConfig {
   outbound?: Record<string, unknown>; // stage 4a: calls/SMS to others — see OUTBOUND_DEFAULTS in server/voice-outbound.ts
 }
 
+/** The background call for session names and summaries (session-brief.ts). No engine = the first connected one, on its small model. */
+export interface BriefConfig {
+  enabled?: boolean;
+  engine?: EngineId | null;
+  model?: string | null;
+}
+
 export interface NotifyConfig {
   /** WhatsApp JID (…@s.whatsapp.net / …@lid / …@g.us) the host may message. */
   whatsappJid?: string;
@@ -414,6 +421,7 @@ export interface Config {
   // `deliver.whatsapp: true` and any extension notify() with no explicit JID
   // land there. Empty/absent = the channel is simply skipped.
   notify?: NotifyConfig;
+  brief?: BriefConfig;
   sandbox: SandboxConfig;
   configDir?: string;
   configFile?: string;
@@ -511,6 +519,7 @@ export const DEFAULTS: Config = {
     updateCheck: true,
     autoUpgrade: false,
   },
+  brief: { enabled: true, engine: null, model: null },
   notify: {
     whatsappJid: '',
   },
@@ -788,6 +797,12 @@ export const cfg: Config = {
 // else the relative path unchanged (the client prepends its own origin).
 export function publicUrl(p: string): string {
   return cfg.publicUrl ? cfg.publicUrl + (p.startsWith('/') ? p : '/' + p) : p;
+}
+
+export function updateBriefConfig(next: BriefConfig): BriefConfig {
+  ensureConfigFile();
+  writeConfigFile({ ...(loadFile() as Partial<Config>), brief: next } as any);
+  return (cfg.brief = next);
 }
 
 // Persist a partial auth config (Settings → Users; `bin/host` CLI). Same

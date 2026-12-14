@@ -132,11 +132,11 @@ test('the arigami tools work over the gateway, as the calling session', async ()
     expect(names).toContain('set_title');
     expect(names).toContain('sign_in');
     expect(names).not.toContain('request_login'); // internal to sign_in now
-    await c.callTool({ name: 'set_title', arguments: { title: 'renamed over http' } });
+    await c.callTool({ name: 'set_status', arguments: { status: 'Set over http' } });
   } finally {
     await c.close();
   }
-  expect((await person('GET', `/__api/sessions/${sids[0]}`)).json.title).toBe('renamed over http');
+  expect((await person('GET', `/__api/sessions/${sids[0]}`)).json.status).toBe('Set over http');
   expect((await person('GET', `/__api/sessions/${sids[1]}`)).json.title).toBe('two'); // the other session untouched
 });
 

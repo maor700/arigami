@@ -1,0 +1,63 @@
+// The start and the end of a turn, read from the chat log: every engine writes the same events there.
+import { getSession, rebroadcast, setStanding, titleSourceOf, type Session } from './state.js';
+import { factsOf, noteFacts } from './session-facts.js';
+import * as brief from './session-brief.js';
+import type { ErrorClass } from './supervisor.js';
+
+interface ChatEvent { kind: string; seq: number; text?: string; isError?: boolean }
+
+/** The first words of the first message, until the background call has a name. '' when the message is not the owner's own words. */
+export function firstWords(text: string): string {
+  const t = text.replace(/[\p{C}\s]+/gu, ' ').trim();
+  if (!t || /^[/[<]/.test(t)) return '';
+  if (t.length <= 60) return t;
+  const cut = t.slice(0, 60);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 30)).trimEnd()}…`;
+}
+
+const ends = new Map<string, number>(); // session → chat seq of its last finished turn
+
+export function noteChatEvent(id: string, ev: ChatEvent, errorClass: (text: string) => ErrorClass): void {
+  if (ev.kind !== 'user' && ev.kind !== 'result' && ev.kind !== 'error') return;
+  const s = getSession(id);
+  if (!s) return;
+  if (ev.kind === 'user') {
+    noteFacts(id, { turnStartedAt: new Date().toISOString(), error: null });
+    const words = titleSourceOf(s) === 'placeholder' && /^scratch-\d+$/.test(s.title) ? firstWords(String(ev.text || '')) : '';
+    if (words || s.outcome || s.ownerState || s.finishedAt) setStanding(id, { outcome: null, ownerState: null, finishedAt: null, ...(words ? { title: words, titleSource: 'placeholder' as const } : {}) });
+    brief.turnStarted(id);
+    return;
+  }
+  if (ev.kind === 'error' || ev.isError) {
+    noteFacts(id, { error: { cls: errorClass(String(ev.text || '')), at: new Date().toISOString() } });
+    return rebroadcast(id);
+  }
+  noteFacts(id, { error: null });
+  // An engine can start a turn by itself, with no message: what was declared before the last turn ended is about an older turn.
+  const stale = !!s.outcome && s.outcome.atSeq < (ends.get(id) || 0);
+  ends.set(id, ev.seq);
+  setStanding(id, { finishedAt: new Date().toISOString(), ...(stale ? { outcome: null } : {}) });
+  brief.turnEnded(id);
+  if (awaitsMerge(s)) void import('./api.js').then((m) => m.approvalContext(getSession(id))).catch(() => {});
+}
+
+/** The work moved after the approval, or the reviewers answered: worth another look (it asks GitHub when there is a pull request). */
+const awaitsMerge = (s: Session): boolean => (s.metadata?.review as any)?.state === 'approved' && !s.metadata?.merged;
+
+export function forgetTurns(id: string): void {
+  ends.delete(id);
+  brief.forget(id);
+}
+
+/** The supervisor's sweep read the slow facts. The error is taken only when no event told it: after a restart. */
+export function noteSweep(id: string, v: { lastErrorClass?: ErrorClass | null; accountsExhausted?: boolean; budgetExceeded?: boolean }): void {
+  const s = getSession(id);
+  const cls = v.lastErrorClass || null;
+  const known = factsOf(id).error?.cls || null;
+  const changed = noteFacts(id, {
+    accountsExhausted: !!v.accountsExhausted,
+    budgetExceeded: !!v.budgetExceeded,
+    ...(s && cls !== known ? { error: cls ? { cls, at: s.updatedAt } : null } : {}),
+  });
+  if (changed) rebroadcast(id);
+}

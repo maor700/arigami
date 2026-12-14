@@ -325,6 +325,23 @@ export function drain(): void {
   if (!queue.length && drainTimer) { clearInterval(drainTimer); drainTimer = null; }
 }
 
+/** Did a spend cap stop this session or one above it? */
+export function stopped(id: string): boolean {
+  const s = deps?.getSession(id);
+  return !!s?.profile && chainOf(s, deps!.getSession).some((a) => tripped.has(a.id));
+}
+
+/** Model use outside the session's own turns (its name and summary). It counts toward the same caps. */
+export function noteExtra(id: string, u: { usd?: number; tokens?: number }): void {
+  const s = deps?.getSession(id);
+  if (!s?.profile) return;
+  const m = meter(id);
+  m.up = [...new Set([...m.up, ...chainOf(s, deps!.getSession).map((a) => a.id)])];
+  m.usd += u.usd || 0;
+  m.tokens += u.tokens || 0;
+  check(id);
+}
+
 /** For GET /__api/sessions/<id>/policy (restricted sessions only). */
 export function usageOf(id: string) {
   if (!deps) return null;

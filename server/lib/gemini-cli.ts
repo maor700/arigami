@@ -149,6 +149,12 @@ export function utilityModel(rows: GeminiModelRow[]): string | null {
   return row ? (row.efforts.length ? `${row.id}-${row.efforts[0]}` : row.id) : null;
 }
 
+/** Pure: the cheapest way to run a small job: the utility model, else the first model at its lowest effort. */
+export function geminiUtilityModel(rows: GeminiModelRow[]): string | null {
+  const first = pickerRows(rows)[0];
+  return utilityModel(rows) || (first ? `${first.id}-${first.efforts[0]}` : null);
+}
+
 /** Pure: the effort levels a model family (none = Neon) is offered at. */
 export function effortsFor(model: string | null | undefined, available: AcpModel[]): string[] {
   const family = splitModelId(model || GEMINI_DEFAULT_MODEL).family;

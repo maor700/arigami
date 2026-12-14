@@ -47,7 +47,7 @@ beforeAll(async () => {
 const fs=require('node:fs');const argv=process.argv.slice(2);
 if(argv[0]!=='-p'||!argv[1]||argv[1].startsWith('--')){if(process.env.ARIGAMI_SESSION_ID)fs.writeFileSync(${JSON.stringify(dir)}+'/tok-'+process.env.ARIGAMI_SESSION_ID,process.env.ARIGAMI_TOKEN||'');setInterval(()=>{},1e6);}else{
 fs.appendFileSync(${JSON.stringify(rec)},JSON.stringify({prompt:argv[1],argv,token:process.env.ARIGAMI_TOKEN||null,cwd:process.cwd(),entries:fs.readdirSync('.').length})+'\\n');
-process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[],summaries:{},edges:[]})}));}
+process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[],summaries:{},edges:[],goalChanged:true,title:'t',now:'n',tldr:'d'})}));}
 `,
     { mode: 0o755 }
   );
@@ -84,7 +84,7 @@ test('callers: the jobs that held the host token get none; text jobs have no too
   await api('POST', `/__api/sessions/${sid}/report`, { state: 'done', summary: 'x' });
   await api('POST', '/__api/onboarding/health');
   await api('POST', '/__api/skills/analyze');
-  for (const marker of ['long-term memory store', 'single word: pong', 'skill system']) {
+  for (const marker of ['long-term memory store', 'single word: pong', 'skill system', 'the entry of one work session']) {
     const r = await run(marker);
     const reads = marker === 'skill system';
     expect(r.token).toBeNull();
@@ -97,15 +97,14 @@ test('callers: the jobs that held the host token get none; text jobs have no too
   }
 }, 60_000);
 
-test('callers: a session\'s own runs (summary, explain, review, inbox drafts) are unchanged — its token, MCP and tools', async () => {
+test('callers: a session\'s own runs (explain, review, inbox drafts) are unchanged — its token, MCP and tools', async () => {
   const sid = (await api('POST', '/__api/sessions', { title: 'r', cwd: ws, engine: 'claude' })).id;
   await api('POST', `/__api/sessions/${sid}/message`, { text: 'hello' });
   const token = await until(() => { try { return fs.readFileSync(path.join(dir, `tok-${sid}`), 'utf8'); } catch { return ''; } });
-  await api('POST', `/__api/sessions/${sid}/summary`, {});
   await api('POST', `/__api/sessions/${sid}/changes/explain`, { mode: 'uncommitted' });
   await api('POST', `/__api/sessions/${sid}/review/auto`, { mode: 'uncommitted' });
   await api('POST', `/__api/sessions/${sid}/inbox`, { items: [{ source: { ref: 'r1', provider: 'x', kind: 'comment', author: 'a' }, body: 'fix it', signal: true }] });
-  for (const marker of ['STATUS BRIEF', 'Explain this git worktree', 'Review this git worktree', 'came in from people']) {
+  for (const marker of ['Explain this git worktree', 'Review this git worktree', 'came in from people']) {
     const r = await run(marker);
     expect(r.token).toBe(token);
     expect(val(r, '--permission-mode')).toBe('bypassPermissions');

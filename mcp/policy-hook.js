@@ -22,6 +22,10 @@ for await (const chunk of process.stdin) raw += chunk;
 let ev = {};
 try { ev = JSON.parse(raw || '{}'); } catch {}
 const AGY = process.argv.includes('--agy');
+if (process.argv.includes('--no-tools')) {
+  process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'this run has no tools: answer from the text you were given' }));
+  process.exit(0);
+}
 const toolName = String(ev.tool_name || '');
 if (!AGY && (!SID || !toolName)) process.exit(0); // nothing to judge
 const post = (route, body) =>

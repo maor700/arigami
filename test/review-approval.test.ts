@@ -79,7 +79,7 @@ test('fetchPrFacts: reads author, viewer, permission and mergeability through gh
   const ref = ra.prRefOf(PR)!;
   const f = await ra.fetchPrFacts(ref, { run });
   expect(f).toEqual({ ok: true, author: 'bob', viewer: 'alice', permission: 'MAINTAIN', state: 'OPEN', draft: false, mergeable: 'MERGEABLE', base: 'develop', headSha: 'ff00' });
-  expect(calls[0]).toEqual(['pr', 'view', '42', '--repo', 'acme/widgets', '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid']);
+  expect(calls[0]).toEqual(['pr', 'view', '42', '--repo', 'acme/widgets', '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid,reviewDecision']);
   await ra.fetchPrFacts(ref, { run });
   expect(calls.length).toBe(3); // cached
   fail = true;
