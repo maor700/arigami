@@ -163,7 +163,7 @@ test('call: mint → offer → SDP answer with the ephemeral secret → listenin
   expect(hud).not.toContain('data-voice-dock-grip');
   expect(hud).toContain('data-voice-call-mute="off"');
   const mm = globalThis.matchMedia;
-  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  globalThis.matchMedia = (q) => ({ matches: !/light/.test(q), addEventListener() {}, removeEventListener() {} }); // a wide screen, not a light theme: prefs.js keeps the theme for the files that run after
   hud = render(h(VoiceHUD, {}));
   expect(hud).toContain('data-voice-dock="default"');
   expect(hud).toContain('data-voice-dock-grip');
