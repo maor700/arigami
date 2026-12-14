@@ -208,7 +208,7 @@ test('a ~600k conversation is COMPACTED (not resumed raw) when the ladder drops 
   expect(haikuSpawn).not.toContain('--resume');
   expect(flag(haikuSpawn!, '--session-id')).toBe(down.claude.sessionId);
   // The summarizer ran on the TARGET rung.
-  const oneshots = fs.readFileSync(path.join(argvDir, 'oneshot.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const oneshots = fs.readFileSync(path.join(argvDir, 'oneshot.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => !JSON.stringify(o).includes('the entry of one work session'));
   expect(oneshots.length).toBe(1);
   expect(flag(oneshots[0].argv, '--model')).toBe('haiku');
   expect(oneshots[0].prompt).toContain('BIG turn one about /repo/a.ts');

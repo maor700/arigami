@@ -40,6 +40,13 @@ describe('each state', () => {
     ['approved, only the merge is left', ONE.merge, { state: 'merge', reason: 'merge-pending', since: T(6), sourceEvent: 'review-approved' }],
     ['failed turn', ONE.fail, { state: 'fail', reason: 'turn-failed', since: T(6), sourceEvent: 'turn-error' }],
     ['usage limit', { view: { lastErrorClass: 'limit' } }, { state: 'fail', reason: 'limit' }],
+    ['usage limit, the quota comes back at a known time', { view: { lastErrorClass: 'limit', accountsExhausted: true }, quotaBackAt: T(50), errorAt: T(6) }, { state: 'wait', reason: 'limit', since: T(6), sourceEvent: 'turn-error' }],
+    ['the same after the host gave up on it', { view: { lastErrorClass: 'limit', escalated: true }, quotaBackAt: T(50) }, { state: 'wait', reason: 'limit' }],
+    ['the same while the supervisor is on', { view: { lastErrorClass: 'limit', accountsExhausted: true }, quotaBackAt: T(50), recovers: true }, { state: 'wait', reason: 'limit' }],
+    ['the quota is back and the lost turn needs the owner', { view: { lastErrorClass: 'limit' }, quotaBackAt: T(20) }, { state: 'fail', reason: 'limit' }],
+    ['the host moves the turn to another account', { view: { lastErrorClass: 'limit' }, switchesAccount: true, quotaBackAt: T(50) }, { state: 'work', reason: 'recovering' }],
+    ['a login that the host renews now', { view: { lastErrorClass: 'auth' }, recovers: true }, { state: 'work', reason: 'recovering' }],
+    ['a known reset time does not soften another failure', { view: { lastErrorClass: 'other' }, quotaBackAt: T(50) }, { state: 'fail', reason: 'turn-failed' }],
     ['dead process, nobody restarts it', { view: { claudeState: 'dead' } }, { state: 'fail', reason: 'process-died' }],
     ['dead login, nobody renews it', { view: { lastErrorClass: 'auth' } }, { state: 'fail', reason: 'auth' }],
     ['the host gave up', { view: { escalated: true }, escalatedAt: T(6) }, { state: 'fail', reason: 'escalated', since: T(6), sourceEvent: 'supervisor' }],
@@ -82,6 +89,8 @@ describe('priority', () => {
     }
 
   const rows: [string, Patch, string][] = [
+    ['a spent quota does not hide an approval', { cards: [{ kind: 'review', at: T(1) }], view: { lastErrorClass: 'limit' }, quotaBackAt: T(50) }, 'approve'],
+    ['a new turn hides the limit of the one before', { view: { claudeState: 'working', lastErrorClass: 'limit' }, quotaBackAt: T(50) }, 'work'],
     ['a question wins over a review card, whichever came first', { cards: [{ kind: 'review', at: T(1) }, { at: T(2) }] }, 'ask'],
     ['a turn that runs hides the failure before it', { view: { claudeState: 'working', lastErrorClass: 'auth' } }, 'work'],
     ['a turn that runs hides what the turn before it declared', { view: { claudeState: 'working' }, outcome: { kind: 'needs_answer', atSeq: 1 } }, 'work'],

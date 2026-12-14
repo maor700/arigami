@@ -185,3 +185,17 @@ test('a manager waits while its sessions are open, and its list entry is sent ag
   if (!r.ok) throw new Error(r.error);
   expect(r.out[0]).toEqual(['wait', 'wait', 'wait', 'quiet']);
 });
+
+test('a spent quota: waits while its reset is ahead, moves to another account when there is one, and needs the owner after the reset', () => {
+  const r = runInChild(
+    "const st=await import('./server/state.ts');const c=await import('./server/claude.js');const acc=await import('./server/accounts.js');const turns=await import('./server/session-turn.ts');const {cfg}=await import('./server/lib/config.ts');cfg.brief={enabled:false};" +
+      "const a=acc.addTokenAccount({label:'a',token:'sk-ant-oat01-'+'a'.repeat(40),trusted:true});const s=st.createSession({});const id=s.id;const out=[];const log=()=>{const x=st.sessionStateOf(st.getSession(id));out.push(x.state+':'+x.reason);};" +
+      "const inMs=(n)=>new Date(Date.now()+n).toISOString();c.appendChat(id,{kind:'user',text:'q'});acc.quarantine(a.id,inMs(400));c.appendChat(id,{kind:'error',text:'You have hit your usage limit',isError:true});log();" +
+      "c.appendChat(id,{kind:'error',text:'All accounts have hit their limit',isError:true});log();turns.noteSweep(id,{});const sent=[];(await import('./server/bus.js')).subscribe(m=>m.type==='session-updated'&&sent.push(m.session.sessionState.state));" +
+      "await Bun.sleep(450);turns.noteSweep(id,{});turns.noteSweep(id,{});log();acc.quarantine(a.id,inMs(60000));acc.addTokenAccount({label:'b',token:'sk-ant-oat01-'+'b'.repeat(40),trusted:true});log();emit({out,sent});",
+    { ARIGAMI_DIR: tmpDir('arigami-standing-q-'), ARIGAMI_PORT: '', ARIGAMI_FUNNEL_QUIET: '1', HOME: tmpDir('arigami-standing-qh-') }
+  );
+  if (!r.ok) throw new Error(r.error);
+  // the sweep sends the session again once, when time alone changed its state
+  expect(r.out[0]).toEqual({ out: ['wait:limit', 'wait:limit', 'fail:limit', 'work:recovering'], sent: ['fail'] });
+});

@@ -1,5 +1,5 @@
 // The start and the end of a turn, read from the chat log: every engine writes the same events there.
-import { getSession, rebroadcast, setStanding, titleSourceOf, type Session } from './state.js';
+import { getSession, rebroadcast, sessionStateOf, setStanding, titleSourceOf, type Session } from './state.js';
 import { factsOf, noteFacts } from './session-facts.js';
 import * as brief from './session-brief.js';
 import type { ErrorClass } from './supervisor.js';
@@ -29,7 +29,10 @@ export function noteChatEvent(id: string, ev: ChatEvent, errorClass: (text: stri
     return;
   }
   if (ev.kind === 'error' || ev.isError) {
-    noteFacts(id, { error: { cls: errorClass(String(ev.text || '')), at: new Date().toISOString() } });
+    const cls = errorClass(String(ev.text || ''));
+    const known = factsOf(id).error;
+    // After a limit the host adds its own error line about it. That is still the same limit.
+    if (!(known?.cls === 'limit' && cls === 'other')) noteFacts(id, { error: { cls, at: new Date().toISOString() } });
     return rebroadcast(id);
   }
   noteFacts(id, { error: null });
@@ -52,12 +55,12 @@ export function forgetTurns(id: string): void {
 /** The supervisor's sweep read the slow facts. The error is taken only when no event told it: after a restart. */
 export function noteSweep(id: string, v: { lastErrorClass?: ErrorClass | null; accountsExhausted?: boolean; budgetExceeded?: boolean }): void {
   const s = getSession(id);
-  const cls = v.lastErrorClass || null;
-  const known = factsOf(id).error?.cls || null;
+  if (!s) return;
   const changed = noteFacts(id, {
     accountsExhausted: !!v.accountsExhausted,
     budgetExceeded: !!v.budgetExceeded,
-    ...(s && cls !== known ? { error: cls ? { cls, at: s.updatedAt } : null } : {}),
+    ...(v.lastErrorClass && !factsOf(id).error ? { error: { cls: v.lastErrorClass, at: s.updatedAt } } : {}),
   });
-  if (changed) rebroadcast(id);
+  const { state, reason } = sessionStateOf(s);
+  if (noteFacts(id, { swept: `${state}/${reason}` }) || changed) rebroadcast(id);
 }

@@ -63,6 +63,10 @@ export interface StateFacts {
   /** The host itself will act on a dead process, a dead login or an empty account pool. */
   recovers?: boolean;
   errorAt?: string | null;
+  /** When the spent quota is back, if that is known. */
+  quotaBackAt?: string | null;
+  /** The host is moving the turn to another account right now. */
+  switchesAccount?: boolean;
   escalatedAt?: string | null;
   turnStartedAt?: string | null;
   /** When the last turn ended well. Empty while a turn runs, and after a stop. */
@@ -120,7 +124,11 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
 
   const sys = classify({ ...v, action: false, screenRequest: false, setupRequest: false, budgetExceeded: false, reviewRequested: false, mergePending: false, queued: 0, claudeState: blocked ? 'working' : v.claudeState, mcpDown: [] }, th);
   const running = blocked || ((v.claudeState === 'working' || v.claudeState === 'restarting') && v.procAlive !== false);
-  if (v.escalated && !running) add('fail', 'escalated', f.escalatedAt, 'supervisor');
+  const spent = !running && (v.lastErrorClass === 'limit' || !!v.accountsExhausted);
+  if (spent && f.switchesAccount) add('work', 'recovering', f.errorAt, 'turn-error');
+  // Nothing runs and nothing is asked of the owner until then. After it, the turn that was lost needs them: no host code sends it again.
+  else if (spent && f.quotaBackAt && Date.parse(f.quotaBackAt) > th.now) add('wait', 'limit', f.errorAt, 'turn-error');
+  else if (v.escalated && !running) add('fail', 'escalated', f.escalatedAt, 'supervisor');
   else if (!running && sys.state === 'BLOCKED_SYSTEM') {
     if (f.recovers) add('work', 'recovering', f.errorAt, 'turn-error');
     else add('fail', SYSTEM_REASON[sys.reason] || 'turn-failed', f.errorAt, 'turn-error');

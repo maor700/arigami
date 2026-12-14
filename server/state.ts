@@ -11,7 +11,7 @@ import { prRefOf } from './lib/review-approval.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { STATE_SCHEMA } from './lib/state-schemas.js';
-import { pickSessionAccount } from './accounts.js';
+import { listAccounts, pickSessionAccount } from './accounts.js';
 import { providerForEngine, PROVIDER_IDS, PROVIDERS } from './lib/providers.js';
 import { isEngineId } from './lib/engine-driver.js';
 import type { EngineId } from './lib/engine-driver.js';
@@ -640,6 +640,20 @@ const keepsWaiting = (s: Session | null | undefined): string | null => {
   return s && !s.archived && typeof master === 'string' && master && !isReported(s) ? master : null;
 };
 
+const SWITCH_MS = 60_000; // an account switch takes a second; later than this it did not happen
+
+/** The quota of a session whose last turn hit a limit. */
+function quotaOf(s: Session, errorAt: string): { quotaBackAt: string | null; switchesAccount: boolean } {
+  const provider = providerForEngine(s.engine || 'claude');
+  const { accounts, activeIds } = listAccounts();
+  const pool = accounts.filter((a: any) => a.pool && a.provider === provider);
+  const mine = s.claude?.accountId || activeIds[provider];
+  return {
+    switchesAccount: Date.now() - Date.parse(errorAt) < SWITCH_MS && pool.some((a: any) => a.id !== mine && a.available),
+    quotaBackAt: pool.map((a: any) => a.quarantineUntil).filter(Boolean).sort()[0] || null,
+  };
+}
+
 export function sessionStateOf(s: Session): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
@@ -668,6 +682,7 @@ export function sessionStateOf(s: Session): SessionState {
     waitsForReviewers: !!live.approval?.reviewers,
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,
+    ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),
     escalatedAt: md.supervisor?.at,
     turnStartedAt: live.turnStartedAt,
     finishedAt: s.finishedAt,

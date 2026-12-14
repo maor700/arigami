@@ -59,7 +59,7 @@ type Field = keyof typeof FIELDS;
 const NAME_FIELDS: Field[] = ['goalChanged', 'title'];
 const BRIEF_FIELDS: Field[] = ['now', 'tldr', 'goal', 'done', 'decided', 'open', 'next'];
 
-const jsonSchema = (fields: Field[]): object => ({
+export const jsonSchema = (fields: Field[]): object => ({
   type: 'object',
   additionalProperties: false,
   required: fields,

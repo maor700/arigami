@@ -10,6 +10,8 @@ export interface LiveFacts {
   permission?: { tool: string; at: string } | null;
   accountsExhausted?: boolean;
   budgetExceeded?: boolean;
+  /** The state at the last sweep: time alone can change it. */
+  swept?: string;
   /** What the last look at the approval said: does it still cover the work, and who is left. */
   approval?: { current: boolean; open: boolean; reviewers: boolean } | null;
 }
