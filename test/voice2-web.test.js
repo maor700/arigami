@@ -60,6 +60,7 @@ beforeAll(async () => {
   React = (await import(path.join(ROOT, 'web/node_modules/react/index.js'))).default;
   ({ renderToStaticMarkup: render } = await import(path.join(ROOT, 'web/node_modules/react-dom/server.js')));
   prefs = await import(web('lib/prefs.js'));
+  prefs.setPrefs({ language: 'en' }); // lib/effort.js keeps its labels in the language of its first import, for every file of the run
   voice = await import(web('lib/voice.js'));
   store = await import(web('lib/store.js'));
   VoiceHUD = (await import(web('components/VoiceHUD.jsx'))).default;
