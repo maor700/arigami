@@ -180,6 +180,21 @@ WS     {type:'sections-updated', sections}; the `state` message on connect carri
 A drop is one `rail/reorder` with the full content of each section and folder that changed. The host then numbers `sortOrder`
 over the whole root in the order of the screen, so a reader that knows no sections sees the same order. `root` is the older form.
 
+### The side of a session (`server/panel-cards.ts`)
+
+The side shows a summary, the machine, the outputs and the details of a session, and cards from two sources:
+- **The agent** (MCP `panel_card`): three at most, kept on the session. The body is OpenUI Lang, drawn by the same closed library as
+  `render_ui`. The owner can close a card for good: the host then refuses its id and its title.
+- **An extension** (manifest `cards`): a small page in the same sandbox and with the same bridge as an extension tab (docs/EXTENSIONS.md §4).
+
+```
+panelCards?      [{id, title, at}] on the list and the WS; + `ui` from GET …/overview. Absent = never had one
+GET    /__api/sessions/:id/overview            → {cards:[{id, title, ui, at}]}
+PUT    /__api/sessions/:id/panel-cards/:card   {title, ui}   adds or replaces. 409: a fourth card, or one the owner closed   (the session itself, or a person)
+DELETE /__api/sessions/:id/panel-cards/:card   by the session: takes its card down · by a person: closes it for good
+GET    /__api/sessions/:id/orchestration       → {plan, planError?, children:[{…, outputs:[{id, title, path, at}]}], outputs}     the project view
+```
+
 ### Name and summary (`server/session-brief.ts`)
 
 One call to a small model returns the name and the summary together. It gets the current name, the previous summary and the prose
@@ -354,6 +369,7 @@ render_ui({ui, title?, session_id?}) → {ok, event_id}                         
    // OpenUI Lang (skills/render-ui/SKILL.md, generated from web/src/openui/library.jsx);
    // the web card (OpenUICard.jsx) renders it with @openuidev/react-lang and shows a
    // quiet fallback on bad input. Button/Form actions POST …/message like an ext-card.
+panel_card({id, title, ui} | {id, remove:true})   // a card beside the chat, always the caller's own session; see "The side of a session"
 share_artifact({artifact_id, days?, session_id?}) → {share_url, expires_at, version, warnings[]}   (K2)
 unshare_artifact({artifact_id, session_id?})      → {revoked}                                        (K2)
    // Snapshot a static file/folder and serve it host-relative (A1). NEVER print
@@ -394,7 +410,7 @@ Responsibility is fixed and never ambiguous:
    normal `session-updated`). Nothing else can stamp it.
 3. **After approval the merge is one click for the human OR one tool call for the
    master/PM** — `POST /__api/sessions/:id/merge` (web: the Merge button on the
-   review panel / Changes tab / master's Orchestration card) or `merge_session`.
+   review panel / Changes tab / master's project view) or `merge_session`.
    The HOST runs the git merge in the base checkout (the master's worktree/cwd,
    else the repo's main worktree): `git merge --no-ff` (or `--squash` + commit)
    with a generated message. It refuses when the base checkout has tracked
@@ -416,7 +432,7 @@ Web: `metadata.review.state==='approved' && !metadata.merged` renders the Merge
 panel (strategy select · "delete branch & worktree" · Merge, disabled with the
 host's `reason` when it can't merge) at the end of the chat and above the
 Changes diff; the Changes header shows an "Approved · not merged" / "Merged
-<sha>" / "Merge conflict" pill; the master's Orchestration cards show the same
+<sha>" / "Merge conflict" pill; the master's project view shows the same
 pill for each child.
 
 

@@ -660,6 +660,7 @@ const OWN_ROUTES: [RegExp, string | ((m: string, sub: string) => string | null)]
   [/^artifacts$/, 'publish_artifact'],
   [/^artifacts\/[^/]+\/share$/, (m) => (m === 'DELETE' ? 'unshare_artifact' : 'share_artifact')],
   [/^ui$/, 'render_ui'],
+  [/^panel-cards\/[^/]+$/, 'panel_card'],
   [/^action$/, 'request_action'],
   [/^pull-request$/, (m) => (m === 'POST' ? '*' : null)], // a card for the owner; nothing counts until they confirm it
   [/^summary\/result$/, 'set_status_summary'],

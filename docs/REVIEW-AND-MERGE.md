@@ -84,7 +84,7 @@ loaded on top of it.
 
 `GET /sessions/:id/merge/status` answers for the requesting viewer. Its
 `offer: {show, reason}` field gates the Merge control in the chat, the Changes
-tab, and the Orchestration tab:
+tab, and the project view:
 
 | Session | Merge shown when | Merged by |
 |---|---|---|

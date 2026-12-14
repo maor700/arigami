@@ -207,8 +207,8 @@ respawn; after `maxAttempts`, mark `blocked` + `request_action` to the human.
 ### 4.4 `GET /sessions/:id/orchestration` — bounded read for the UI
 
 Returns the parsed `ORCHESTRATION.json` **plus** a bounded summary per child
-(`id, title, status, claude_state, metadata.result`). The Orchestration tab (6.2)
-renders from this; it **never** reads worker chat.
+(`id, title, status, claude_state, metadata.result`, and its published outputs). The
+project view (6.2) renders from this; it **never** reads worker chat.
 
 ### 4.5 `config.json` additions (decision 10)
 
@@ -255,16 +255,18 @@ keeping its existing status / color / progress / port / listener indicators. Onl
 new sectioning logic over the existing row component. Depends only on
 `metadata.master` (stable), so it's safe to build immediately.
 
-### 6.2 Orchestration tab (decisions 18 = A, 19 = C)
+### 6.2 The project view
 
-A **built-in** tab (like Changes) that auto-appears on any session with children.
-Renders `GET …/orchestration` as a **state-grouped list** (Running / Ready /
-Blocked / Done) with **dep chips**, each node's worker **clickable to jump to that
-session**, the ready-set highlighted, escalations called out, and per-node
-**kill / retry** controls. List-first; a drawn node-edge graph is a later nicety.
+A **built-in** tab on any session that manages a project, shown beside its chat by
+default. It renders `GET …/orchestration` and the state of each session: the goal,
+the summary, the progress, what **waits for the owner** (one action each), what
+works now, what comes **next** and after what, what is finished, and the outputs.
+Each task is in one group only. A task whose branch waits for the owner or for a
+merge is not finished, whatever the plan says. **Retry** and **stop** are in the
+menu of the row.
 
 Escalations surface via the existing `request_action` bar (on the worker *and*
-mirrored as "needs you" in the parent's Orchestration tab). The worker-watchdog
+under "Waits for you" in the parent's project view). The worker-watchdog
 shows through the existing listener indicators.
 
 ---

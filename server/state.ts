@@ -8,6 +8,7 @@ import { sessionState, type SessionState, type TurnOutcome } from './session-sta
 import { factsOf, forgetFacts } from './session-facts.js';
 import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
+import type { PanelCard, PanelCards } from './panel-cards.js';
 import { prRefOf } from './lib/review-approval.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
@@ -363,6 +364,8 @@ export interface Session {
   ownerState?: { stateId: string; at: string } | null; // one of the owner's own states, set by hand until the next turn
   finishedAt?: string | null; // when the last turn ended well
   seenAt?: string | null; // when the owner last opened the session
+  panelCards?: PanelCard[]; // the agent's own cards beside the chat (panel-cards.ts); the wire carries them without `ui`
+  panelDismissed?: PanelCards['panelDismissed'];
   sessionState?: SessionState; // wire-only (session-state.ts): computed on every send, never stored
   color: string;
   status: string;
@@ -720,8 +723,10 @@ function briefOf(s: Session): Brief | null {
 export const withComputed = (s: Session): Session => ({ ...s, sessionState: sessionStateOf(s), titleSource: titleSourceOf(s), brief: briefOf(s) });
 
 export function toWireSession(s: Session): Session {
-  const { brief, ...computed } = withComputed(s);
-  let out: Session = { ...computed, brief: brief ? ({ now: brief.now, tldr: brief.tldr, atSeq: brief.atSeq, at: brief.at } as Brief) : null };
+  const { brief, panelCards, panelDismissed: _closed, ...computed } = withComputed(s);
+  // An empty list is sent too: the client merges sessions, so a missing key would keep the last card on its screen.
+  const cards = panelCards ? { panelCards: panelCards.map(({ ui: _ui, ...c }) => c as PanelCard) } : {};
+  let out: Session = { ...computed, ...cards, brief: brief ? ({ now: brief.now, tldr: brief.tldr, atSeq: brief.atSeq, at: brief.at } as Brief) : null };
   if (s.claude?.capabilities) out = { ...out, claude: { ...s.claude, capabilities: slimCapabilities(s.claude.capabilities) } };
   // LADDER1: the rail row + chat header badge, derived once here so both agree.
   if (s.claude) {
@@ -1257,7 +1262,7 @@ export function setSummarizing(id: string, on: boolean): Session | null {
  * The host's own write of the fields the state and the list entry are made of. `updatedAt` stays: the supervisor reads it
  * as "the session moved", and opening a session or renaming it is not that.
  */
-export function setStanding(id: string, patch: Partial<Pick<Session, 'title' | 'titleSource' | 'brief' | 'outcome' | 'ownerState' | 'finishedAt' | 'seenAt' | 'statusSummary'>>): Session | null {
+export function setStanding(id: string, patch: Partial<Pick<Session, 'title' | 'titleSource' | 'brief' | 'outcome' | 'ownerState' | 'finishedAt' | 'seenAt' | 'statusSummary' | 'panelCards' | 'panelDismissed'>>): Session | null {
   const s = getSession(id);
   if (!s) return null;
   Object.assign(s, patch);

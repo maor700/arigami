@@ -126,6 +126,7 @@ export const CORE_TOOLS = [
   'list_agents', 'permission_prompt', 'report_to_master',
   'send_batch', // files a card; every item is checked against this agent's allowlist by the host
   'render_ui', // OPENUI: a chat card, no side effects — same standing as request_action
+  'panel_card', // the same block, kept beside the chat
   'mcp_tools', // GEMINI MCP bridge: read-only schema lookup, filtered by this agent's allowlist
 ];
 

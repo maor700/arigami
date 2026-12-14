@@ -422,7 +422,7 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
   // The trusted tier is a REQUEST here, nothing more — whether it is granted is
   // read from extensions.json by the loader (see loadOne).
   if (m.trusted !== undefined && typeof m.trusted !== 'boolean') errors.push('trusted must be true or false');
-  else if (m.trusted === true && !(m.tabs || []).length) warnings.push('trusted is only about tabs, and this manifest declares none');
+  else if (m.trusted === true && !(m.tabs || []).length && !(m.cards || []).length) warnings.push('trusted is only about tabs and cards, and this manifest declares none');
 
   const file = (rel: string, what: string) => {
     const full = rel ? insideDir(dir, rel) : null;
@@ -456,6 +456,14 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
       warnings.push(
         `tabs[${t.id}] opens from the launcher but the manifest does not request "host:create-session" — it will be able to list and pick, but not to start anything`
       );
+  }
+
+  for (const c of m.cards || []) {
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(str(c.id))) errors.push(`cards[]: id "${c.id}" must match ^[a-z0-9][a-z0-9-]*$, 40 characters at most`);
+    if (!str(c.title)) errors.push(`cards[${c.id}]: title is required`);
+    const full = file(str(c.entry), `cards[${c.id}].entry`);
+    if (full && !full.startsWith(path.join(dir, 'ui') + path.sep)) errors.push(`cards[${c.id}].entry must live under ui/`);
+    if (c.height !== undefined && !Number.isFinite(c.height)) errors.push(`cards[${c.id}].height must be a number of pixels`);
   }
 
   for (const rel of m.mods || []) {
@@ -683,7 +691,7 @@ export interface ExtEntry {
   mtime: number;
   /** the extension's own npm dependencies (package.json → node_modules) */
   deps: DepsStatus;
-  contributions: { tools: number; listeners: number; docs: number; tabs: number; hooks: number; gates: number; channels: number; webhooks: number };
+  contributions: { tools: number; listeners: number; docs: number; tabs: number; cards: number; hooks: number; gates: number; channels: number; webhooks: number };
   // live, not serialised
   unsubs: (() => void)[];
   gates: Record<string, (ev: any, ctx: HookCtx) => any>;
@@ -751,6 +759,7 @@ export function listExtensions() {
       secretKeys: Object.keys(st.secrets[e.name] || {}),
       contributions: e.contributions,
       tabs: (e.manifest?.tabs || []).map((t) => ({ id: t.id, title: t.title, icon: t.icon || null, entry: t.entry, openFrom: t.openFrom || [] })),
+      cards: (e.manifest?.cards || []).map((c) => ({ id: c.id, title: c.title, entry: c.entry, height: c.height ?? null })),
       listenerTypes: e.listenerTypes,
       docs: (e.manifest?.docs || []).map((d) => ({ skill: d.skill, description: d.description })),
       toolServers: e.state === 'loaded' ? Object.keys(serversFor(e)) : [],
@@ -836,7 +845,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
     warnings: [],
     mtime: 0,
     deps: NO_DEPS,
-    contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
+    contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
     unsubs: [],
     gates: {},
     channels: {},
@@ -918,6 +927,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
   entry.contributions.tools = (manifest.tools || []).length;
   entry.contributions.docs = (manifest.docs || []).length;
   entry.contributions.tabs = (manifest.tabs || []).length;
+  entry.contributions.cards = (manifest.cards || []).length;
   entry.contributions.webhooks = (manifest.webhooks || []).length;
   entry.state = 'loaded';
   void settings;
@@ -996,7 +1006,7 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
           name, dir: extDirOf(name), manifest: prev?.manifest || null, enabled: isBundled(name) ? st.enabled[name] === true : st.enabled[name] !== false,
           state: 'error', trustRequested: false, trusted: false, error: (e as Error).message, warnings: [], mtime: newestMtime(watchedFiles(extDirOf(name), prev?.manifest || null)),
           deps: depsStatus(name, extDirOf(name), st),
-          contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
+          contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
           unsubs: [], gates: {}, channels: {}, listenerTypes: [],
         };
       }
@@ -1485,6 +1495,7 @@ function hostHas(feature: string): boolean {
     case 'listeners':
     case 'gates':
     case 'tabs':
+    case 'cards':
       return true;
     case 'daemons':
       return false;

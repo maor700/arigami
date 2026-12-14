@@ -570,6 +570,23 @@ export async function createArigamiServer(env = process.env) {
       run: (a) => api('POST', `/__api/sessions/${sid(a)}/ui`, { ui: a.ui, title: a.title }),
     },
     {
+      name: 'panel_card',
+      description:
+        'Keep a small live card beside the chat (the side of the session): a status, a table of results, links that the owner wants in sight while they read the conversation. ' +
+        'The same id replaces the card in place, so update it when the facts change. Three cards at most. `ui` is OpenUI Lang, the same as render_ui, in a panel 320 px wide: keep it short. ' +
+        'Not for an answer (write it in the chat), not for progress (set_progress) and not for a whole page (publish_artifact). When the owner closed a card, do not show it again.',
+      inputSchema: obj({
+        id: { type: 'string', description: 'A short slug: a-z, 0-9 and "-"' },
+        title: { type: 'string', description: 'Up to 60 characters. Required, except with remove' },
+        ui: { type: 'string', description: 'OpenUI Lang source. Required, except with remove' },
+        remove: { type: 'boolean', description: 'Take the card down' },
+      }, ['id']),
+      run: (a) => {
+        const at = `/__api/sessions/${sid({})}/panel-cards/${encodeURIComponent(a.id)}`;
+        return a.remove ? api('DELETE', at) : api('PUT', at, { title: a.title, ui: a.ui });
+      },
+    },
+    {
       name: 'share_artifact',
       description:
         'Mint an expiring public link for an already-published artifact (its CURRENT version). Anyone with the link can open that one artifact — ' +

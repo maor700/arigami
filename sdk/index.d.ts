@@ -41,6 +41,17 @@ export interface ManifestTab {
   openFrom?: string[];
 }
 
+/** A small page in the side of every session, next to the summary. The same sandbox and the same `window.arigami` as a tab. */
+export interface ManifestCard {
+  /** unique among the extension's cards: a-z, 0-9 and "-" */
+  id: string;
+  title: string;
+  /** path inside the extension dir, must live under ui/ */
+  entry: string;
+  /** pixels, 60 to 480 (default 160). The side is about 300 px wide */
+  height?: number;
+}
+
 export interface ManifestListener {
   /** globally unique listener type (prefix with the extension name when in doubt) */
   type: string;
@@ -128,6 +139,7 @@ export interface Manifest {
    */
   trusted?: boolean;
   tabs?: ManifestTab[];
+  cards?: ManifestCard[];
   listeners?: ManifestListener[];
   tools?: ManifestTool[];
   docs?: ManifestDoc[];
