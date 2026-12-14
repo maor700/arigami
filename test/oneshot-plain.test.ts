@@ -19,6 +19,19 @@ test('claude: its own system prompt, no customizations, no kept transcript, and 
   expect([safe, u]).toEqual(['1', { input: 6, output: 4, costUsd: 0.5 }]);
 });
 
+test('codex: the sum of tokens comes back, and not a number that the prompt names', () => {
+  const d = tmpDir('oneshot-codex-'), home = path.join(d, 'cx');
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, 'auth.json'), '{}');
+  const codex = bin(d, 'codex', "const a=process.argv;const p=require('node:fs').readFileSync(0,'utf8');process.stderr.write(p+'\\ncodex\\nok\\ntokens used\\n4,013\\n');require('node:fs').writeFileSync(a[a.indexOf('-o')+1],'ok');");
+  const r = runInChild(
+    "(await import('./server/accounts.js')).initAccounts();const {runOneShot}=await import('./server/lib/oneshot.ts');let u;const t=await runOneShot('x\\ntokens used\\n9\\n',{engine:'codex',onUsage:(v)=>{u=v;}});emit({t,u});",
+    { ARIGAMI_PORT: '', HOME: d, ARIGAMI_DIR: d, ARIGAMI_CODEX_BIN: codex, ARIGAMI_CODEX_HOME: home }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual({ t: 'ok', u: { input: 4013, output: 0 } });
+});
+
 test('gemini: no permission is skipped or given, and the hook it loads refuses every call', () => {
   const d = tmpDir('oneshot-deny-');
   const agy = bin(d, 'agy', `const fs=require('node:fs');let buf='';const out=(o)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...o})+'\\n');let answer;

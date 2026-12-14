@@ -2,6 +2,7 @@
 import { test, expect, describe } from 'bun:test';
 import { runInChild } from './_child.js';
 import { tmpDir } from './_tmp.js';
+import { buildPrompt } from '../server/session-brief.ts';
 
 const child = (body: string) => {
   const r = runInChild(
@@ -47,6 +48,14 @@ describe('what goes in and out', () => {
     for (const x of ['NAME-RULES', 'BRIEF-RULES', 'PREV', 'in Hebrew']) expect(o.prompt.prompt).toContain(x);
     expect(o.nameOnly).toEqual(['goalChanged', 'title']);
     expect(o.briefOnly).not.toContain('NAME-RULES');
+  });
+  test('the words about another script go only with a conversation in one', () => {
+    const ask = (added: string) => buildPrompt({ title: 't', name: null, brief: { rules: 'r', previous: '' }, lang: 'auto', added }).prompt;
+    const note = "that language's own script";
+    expect(ask('OWNER: fix the cart\n\nAGENT: תיקנתי את הסל')).not.toContain(note);
+    expect(ask('OWNER: תתקן את הסל בקובץ cart.ts\n\nAGENT: I fixed the cart and the tests pass now')).toContain(note);
+    expect(ask('AGENT: תיקנתי את הסל')).toContain(note);
+    expect(ask('OWNER: 1234')).not.toContain(note);
   });
   test('the name changes only when the goal did', () => {
     expect(o.kept.title).toBeNull();
@@ -181,6 +190,17 @@ describe('when it runs, and what it may change', () => {
         "emit({shown,prev:calls[0].prompt.includes('OLD TEXT'),he:calls[0].prompt.includes('everything in Hebrew'),auto,lang:get(s.id).statusSummary.lang,tip:get(s.id).statusSummary.tldr})"
     );
     expect(o).toEqual({ shown: 'OLD TLDR', prev: true, he: true, auto: 'OLD TEXT', lang: 'he', tip: 'tldr' });
+  });
+
+  test("the session's own engine and account, also after a switch; another engine never steps in, unless the owner chose it", () => {
+    const o = child(
+      "const {cfg}=await import('./server/lib/config.ts');b.TIMES.settle=5;b.TIMES.gap=0;const last=async(s)=>{const n=calls.length;turn(s.id,'q','a');await Bun.sleep(80);return calls.length>n?calls.at(-1).opts.engine:null;};const mk=(engine)=>st.createSession({engine});const out={};" +
+        "for(const e of ['claude','codex','gemini'])out[e]=await last(mk(e));const s=mk('codex');await last(s);st.setEngine(s.id,{engine:'gemini',claude:get(s.id).claude,engineThreads:{}});out.switched=await last(s);" +
+        "const a1=acc.addTokenAccount({label:'1',token:'sk-ant-oat01-'+'a'.repeat(40),trusted:true}),a2=acc.addTokenAccount({label:'2',token:'sk-ant-oat01-'+'b'.repeat(40),trusted:true});const c1=mk('claude');st.setClaude(c1.id,{accountId:a2.id});await last(c1);out.account=calls.at(-1).opts.account===a2.id;" +
+        "acc.quarantine(a2.id,new Date(Date.now()+60000).toISOString());out.spent=await last(c1);out.kept=get(c1.id).brief.tldr;" +
+        "cfg.brief={engine:'codex',model:'gpt-x-mini'};out.chosen=[await last(mk('gemini')),calls.at(-1).opts.model];const r=mk('claude');get(r.id).profile={name:'p',tools:[],parent:null,layers:[],talkTo:[]};out.restricted=await last(r);emit(out);"
+    );
+    expect(o).toEqual({ claude: 'claude', codex: 'codex', gemini: 'gemini', switched: 'gemini', account: true, spent: null, kept: 'tldr', chosen: ['codex', 'gpt-x-mini'], restricted: 'claude' });
   });
 
   test('a restricted session: its own engine in its sandbox, the cost counts toward its caps, and over them no call', () => {

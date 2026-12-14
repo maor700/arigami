@@ -80,6 +80,7 @@ async function refreshActiveToken(opts: OneShotOptions): Promise<boolean> {
 
 export type OneShotEngine = 'claude' | 'codex' | 'gemini';
 
+/** codex tells only the sum: it is in `input`. */
 export interface OneShotUsage { input: number; output: number; costUsd?: number }
 
 export interface OneShotOptions {
@@ -108,7 +109,7 @@ export interface OneShotOptions {
     claudeArgs: string[]; // its policy: --disallowedTools, --strict-mcp-config, the hook; a text job: no account connectors
     codexHooks: string; // hooks.json: the same hook
   };
-  onUsage?: (u: OneShotUsage) => void; // claude, and gemini with denyTools
+  onUsage?: (u: OneShotUsage) => void; // claude, codex, and gemini with denyTools
   // claude: this system prompt and nothing else. Its own one, the user's CLAUDE.md, plugins and hooks are several
   // times the size of a short job. No transcript is kept either.
   plain?: string;
@@ -291,6 +292,8 @@ async function runCodexOnce(prompt: string, opts: OneShotOptions): Promise<strin
           const line = err.trim().split('\n').filter((l) => /error/i.test(l)).pop() || err.trim().split('\n').pop() || '';
           return reject(new Error(`codex exited ${c}${line ? ': ' + line.slice(0, 500) : ''}`));
         }
+        const used = [...err.matchAll(/^tokens used\s*\n\s*([\d,]+)\s*$/gm)].pop(); // its last words; the prompt, repeated above them, may say the same
+        if (used) opts.onUsage?.({ input: Number(used[1].replaceAll(',', '')), output: 0 });
         resolve();
       });
     });
@@ -373,7 +376,7 @@ async function runGeminiOnce(prompt: string, opts: OneShotOptions): Promise<stri
 
 // ---- engine routing ---------------------------------------------------------
 
-export const ready = (e: OneShotEngine): boolean => (e === 'gemini' ? geminiReady() : hasCredentials(e));
+const ready = (e: OneShotEngine): boolean => (e === 'gemini' ? geminiReady() : hasCredentials(e));
 
 /** Engine for a host-level utility: the default engine when it is signed in, else the first one that is. */
 export function hostEngine(): OneShotEngine {
