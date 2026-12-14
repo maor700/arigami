@@ -23,7 +23,7 @@ export function SessionItem({ session, row, child = false, home = null, named = 
       home={home}
       child={child}
       faded={faded}
-      parentName={parent && !parent.self ? parent.name : undefined}
+      parentName={parent?.name}
       parentOwner={parent?.owner || null}
       zone={over?.kind === 'session' && over.id === session.id ? over.zone : null}
       draggable={draggable}

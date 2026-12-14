@@ -115,7 +115,7 @@ export function nextWaiting({ sessions, folders, sections }, selectedId) {
 export function parentInfo(s, { folderById, sessionById }) {
   if (s.folderId && folderById.has(s.folderId)) {
     const f = folderById.get(s.folderId);
-    return { name: f.name, owner: sessionById.get(f.controllerSessionId) || null, self: f.controllerSessionId === s.id };
+    return { name: f.name, owner: sessionById.get(f.controllerSessionId) || null };
   }
   const m = s.metadata?.master ? sessionById.get(String(s.metadata.master)) : null;
   return m && m.id !== s.id ? { name: sessionTitle(m), owner: m } : null;
