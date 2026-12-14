@@ -38,11 +38,13 @@ export function lookOf(session, states) {
   return { state, label, need, hot: need || (state === 'done' && !!label), icon: def?.icon || state, color: COLORS[def?.color] || COLORS.wait };
 }
 
-/** The host's reason code as a sentence. */
+/** The host's reason code as a sentence. A code that this cockpit does not know, from a newer host, gives the word of the state. */
 export function reasonText(sessionState) {
   if (!sessionState?.reason) return '';
   const { state, reason } = sessionState;
-  return t(state === 'fail' && reason === 'limit' ? 'state.reason.limitLost' : `state.reason.${reason}`);
+  const key = state === 'fail' && reason === 'limit' ? 'state.reason.limitLost' : `state.reason.${reason}`;
+  const text = t(key);
+  return text !== key ? text : STATE_IDS.includes(state) ? t(`state.${state}`) : '';
 }
 
 /** The one line that says what is going on: what is asked, what it waits for, or what the summary says happens now. */

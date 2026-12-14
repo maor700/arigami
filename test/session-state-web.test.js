@@ -85,6 +85,13 @@ test('a session nobody named yet is "New session"; the first words of the owner 
   expect(look.sessionTitle({ title: '' })).toBe('New session');
 });
 
+test('a reason that this cockpit does not know shows the word of the state, never the code', () => {
+  expect(look.reasonText({ state: 'approve', reason: 'sign-in' })).toBe('A sign-in waits for you');
+  expect(look.reasonText({ state: 'approve', reason: 'something-new' })).toBe('Approve');
+  expect(look.nowText(at('approve', { sessionState: { state: 'approve', reason: 'something-new' } }))).toBe('Approve');
+  expect(look.reasonText({ state: 'quiet', reason: 'something-new' })).toBe('');
+});
+
 test('every reason of the host has a sentence in both languages', async () => {
   const src = await Bun.file(path.join(ROOT, 'server/session-state.ts')).text();
   const reasons = [...src.slice(src.indexOf('export type StateReason'), src.indexOf('export type StateEvent')).matchAll(/'([\w-]+)'/g)].map((m) => m[1]);
