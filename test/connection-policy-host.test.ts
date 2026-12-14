@@ -66,7 +66,7 @@ const out=(o)=>process.stdout.write(JSON.stringify(o)+'\\n');let buf='';process.
 const txt=JSON.stringify(j.message);fs.appendFileSync(${JSON.stringify(ws)}+'/'+E.ARIGAMI_SESSION_ID+'.in',txt+'\\n');const lim=${JSON.stringify(ws)}+'/'+E.ARIGAMI_SESSION_ID+'.limited';
 if(txt.includes('LIMIT')&&!fs.existsSync(lim)){fs.writeFileSync(lim,'1');out({type:'result',subtype:'error',session_id:'x',is_error:true,result:'You have hit your usage limit. Your limit resets 6:50pm.',num_turns:1});continue;}
 out({type:'assistant',message:{role:'assistant',content:[{type:'text',text:'ok'}],usage:{input_tokens:10,output_tokens:5,cache_creation_input_tokens:0,cache_read_input_tokens:600000}}});out({type:'result',subtype:'success',session_id:'x',is_error:false,result:'ok',num_turns:1});}});}
-else(async()=>{const prompt=codex?await new Response(Bun.stdin.stream()).text():argv[1];
+else(async()=>{const prompt=await new Response(Bun.stdin.stream()).text();
 const text=prompt.includes('the entry of one work session')?'{"goalChanged":true,"title":"BRIEF-TITLE","now":"n","tldr":"BRIEF-TEXT"}':/summarizing one Arigami host session/.test(prompt)?'{"episode":"EPISODE-TEXT","facts":["FACTLINE the build needs node"]}':/DIGEST|digest|compact/i.test(prompt)&&!prompt.startsWith('Explain')&&!prompt.startsWith('Review')&&!prompt.includes('message(s) came in')?'DIGEST-TEXT':null;
 fs.appendFileSync(${JSON.stringify(ws)}+'/oneshots.jsonl',JSON.stringify({text,secret:prompt.includes('RESTRICTED-CONTENT'),sandbox:E.ARIGAMI_SANDBOX||null,token:!!E.ARIGAMI_TOKEN,tools:codex?null:argv[argv.indexOf('--tools')+1],argv:argv.filter((a)=>a!==prompt)})+'\\n');
 if(text){console.log(codex?text:JSON.stringify({result:text}));process.exit(0);}

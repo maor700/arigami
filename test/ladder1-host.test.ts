@@ -97,8 +97,8 @@ beforeAll(async () => {
 const fs=require('node:fs');
 const AD=${JSON.stringify(argvDir)};
 const argv=process.argv.slice(2);
-if(argv[0]==='-p'&&argv[1]&&!argv[1].startsWith('--')){
-  fs.appendFileSync(AD+'/oneshot.jsonl',JSON.stringify({argv,prompt:argv[1]})+'\\n');
+if(argv[0]==='-p'&&!argv.includes('--input-format')){
+  fs.appendFileSync(AD+'/oneshot.jsonl',JSON.stringify({argv,prompt:fs.readFileSync(0,'utf8')})+'\\n');
   process.stdout.write(JSON.stringify({type:'result',is_error:false,result:'DIGEST-FROM-STUB: the older turns, summarized on the target rung.'})+'\\n');
   process.exit(0);
 }

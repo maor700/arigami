@@ -45,8 +45,8 @@ beforeAll(async () => {
     stub,
     `#!/usr/bin/env bun
 const fs=require('node:fs');const argv=process.argv.slice(2);
-if(argv[0]!=='-p'||!argv[1]||argv[1].startsWith('--')){if(process.env.ARIGAMI_SESSION_ID)fs.writeFileSync(${JSON.stringify(dir)}+'/tok-'+process.env.ARIGAMI_SESSION_ID,process.env.ARIGAMI_TOKEN||'');setInterval(()=>{},1e6);}else{
-fs.appendFileSync(${JSON.stringify(rec)},JSON.stringify({prompt:argv[1],argv,token:process.env.ARIGAMI_TOKEN||null,cwd:process.cwd(),entries:fs.readdirSync('.').length})+'\\n');
+if(argv[0]!=='-p'||argv.includes('--input-format')){if(process.env.ARIGAMI_SESSION_ID)fs.writeFileSync(${JSON.stringify(dir)}+'/tok-'+process.env.ARIGAMI_SESSION_ID,process.env.ARIGAMI_TOKEN||'');setInterval(()=>{},1e6);}else{
+fs.appendFileSync(${JSON.stringify(rec)},JSON.stringify({prompt:fs.readFileSync(0,'utf8'),argv,token:process.env.ARIGAMI_TOKEN||null,cwd:process.cwd(),entries:fs.readdirSync('.').length})+'\\n');
 process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[],summaries:{},edges:[],goalChanged:true,title:'t',now:'n',tldr:'d'})}));}
 `,
     { mode: 0o755 }

@@ -151,7 +151,7 @@ export async function runOneShot(prompt: string, opts: OneShotOptions = {}): Pro
 
 function runOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   const bin = claudeBin();
-  const args = ['-p', prompt, '--permission-mode', opts.tools === 'all' ? 'bypassPermissions' : 'dontAsk', '--output-format', 'json'];
+  const args = ['-p', '--permission-mode', opts.tools === 'all' ? 'bypassPermissions' : 'dontAsk', '--output-format', 'json'];
   args.push('--model', opts.model || 'sonnet');
   if (opts.tools !== 'all') args.push('--strict-mcp-config', '--tools', opts.tools ? 'Read,Grep,Glob' : '', ...(opts.addDirs || []).flatMap((d) => ['--add-dir', d]));
   if (opts.mcpServers) args.push('--mcp-config', JSON.stringify({ mcpServers: opts.mcpServers }), '--strict-mcp-config');
@@ -161,10 +161,13 @@ function runOnce(prompt: string, opts: OneShotOptions): Promise<string> {
   return new Promise((resolve, reject) => {
     const built = { bin, args, env: { ...runEnv(opts), ...accountEnv(opts), ...(opts.plain ? { CLAUDE_CODE_SAFE_MODE: '1' } : {}) }, cwd: runCwd(opts) };
     const run = opts.sandboxed ? opts.sandboxed.launch(built) : built;
-    const child = spawn(run.bin, run.args, { cwd: run.cwd, env: run.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(run.bin, run.args, { cwd: run.cwd, env: run.env, stdio: ['pipe', 'pipe', 'pipe'] });
     supervise(child, opts.tag || 'oneshot');
     let out = '';
     let err = '';
+    child.stdin.on('error', () => {}); // it exited before it read everything: 'close' says why
+    child.stdin.end(prompt); // not an argument: Linux refuses one over 128 KB
+    child.stdout.setEncoding('utf8'); // a letter of two bytes may be cut between two chunks
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err = (err + d).slice(-STDERR_CAP); });
     // killTree, not child.kill: a one-shot run has its own MCP/tool children.
