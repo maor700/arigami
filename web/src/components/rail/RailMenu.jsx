@@ -67,6 +67,8 @@ export function useRailMenu() {
       },
       onPointerUp: cancel,
       onPointerCancel: cancel,
+      // Without this the browser follows the long press with a mouse click, and the menu is now under the finger.
+      onTouchEnd: (e) => swallow.current && e.cancelable && e.preventDefault(),
       onClickCapture: (e) => {
         if (!swallow.current) return;
         swallow.current = false;

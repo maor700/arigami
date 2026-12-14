@@ -172,6 +172,7 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
       await p.settle(520);
       expect(p.$('[data-row-menu]').textContent).toContain('Found the gap.');
       await p.fire(target, 'pointerup', { pointerType: 'touch' });
+      expect((await p.fire(target, 'touchend')).defaultPrevented).toBe(true); // no click on the item that came up under the finger
       await p.click(target);
       expect(location.hash).toBe('#/session/a');
       // a finger that moves is a scroll
