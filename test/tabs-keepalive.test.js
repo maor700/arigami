@@ -58,14 +58,15 @@ test('App renders the pool keyed per session, in a stable order, hidden ones ine
 });
 
 test('a hidden SessionView renders no tab bar and no chat, stands its tabs down, and freezes their bodies', () => {
-  const sv = src('web/src/components/SessionView.jsx');
+  const dir = 'web/src/components/session';
+  const sv = [src('web/src/components/SessionView.jsx'), ...['TabBody.jsx', 'useActiveTab.js', 'useKeepAlive.js'].map((f) => src(`${dir}/${f}`))].join('\n');
   expect(sv).toContain('onRestore, visible = true }) {');
   expect(sv).toMatch(/\{visible && \(\s*<TabBar/);
-  expect(sv).toContain("tab.type === 'session' && !visible ? null :");
-  expect(sv).toContain('const live = active && visible;');
+  expect(sv).toMatch(/if \(tab\.type === 'session'\) \{\s*if \(!visible\) return null;/);
+  expect(sv).toContain('live={active && visible}');
   for (const tag of ['<ChangesTab key={session.id} session={session} active={live} />', '<OrchestrationTab session={session} active={live} />', '<UrlTab tab={tab} active={live} session={session} />'])
     expect(sv).toContain(tag);
-  expect(sv).toContain('if (!visible && frozenRef.current) bodies = frozenRef.current;');
+  expect(sv).toContain('if (!visible && frozenRef.current) return frozenRef.current;');
   // unaddressed window commands go to the visible session only
   expect(sv.match(/\? (e|ev)\.detail\.sessionId !== session\.id : !visible\) return;/g)).toHaveLength(2);
   // tabs hide with content-visibility (layout + scroll kept), not display:none

@@ -95,7 +95,7 @@ test('wiring: --chat-scale on <html>, scaled transcript/composer/menus, header m
   expect(css).toMatch(/\.chat-scaled-pop\s*{[^}]*92vw/);
   expect(read('components/Composer.jsx')).toContain('chat-scaled');
   expect(read('components/SlashCommands.jsx').match(/chat-scaled-pop/g).length).toBe(2);
-  expect(read('components/SessionView.jsx')).toContain('<ChatTextSizeSub />');
+  expect(read('components/session/SessionHeader.jsx')).toContain('<ChatTextSizeSub />');
   expect(read('main.jsx')).toContain('installChatTextShortcuts()');
   expect(read('components/ShortcutsHelp.jsx')).toContain('scChatTextSize');
   expect(read('components/settings/Appearance.jsx')).toContain('<ChatTextSize />');

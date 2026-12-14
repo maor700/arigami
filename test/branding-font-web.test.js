@@ -98,10 +98,10 @@ test('the mark is on the pairing screen, the empty screen and the Settings heade
 });
 
 test('rail header row: the mark + wordmark; rail/login/settings chrome measured in rem, not px text sizes', () => {
-  const rail = fs.readFileSync(web('components/Rail.jsx'), 'utf8');
+  const rail = fs.readFileSync(web('components/rail/RailHeader.jsx'), 'utf8');
   expect(rail).toContain('<Logo size="1.25rem" />');
   expect(rail).toContain('>Arigami</span>');
-  for (const f of ['components/Rail.jsx', 'components/Login.jsx', 'components/FirstRun.jsx', 'components/TabBar.jsx', 'components/Settings.jsx', 'components/settings/shared.jsx', 'components/settings/Appearance.jsx']) {
+  for (const f of ['components/Rail.jsx', ...fs.readdirSync(web('components/rail')).map((f) => `components/rail/${f}`), 'components/Login.jsx', 'components/FirstRun.jsx', 'components/TabBar.jsx', 'components/Settings.jsx', 'components/settings/shared.jsx', 'components/settings/Appearance.jsx']) {
     const src = fs.readFileSync(web(f), 'utf8');
     const px = (src.match(/text-\[\d+(?:\.\d+)?px\]/g) || []).filter((m) => m !== 'text-[16px]'); // 16px inputs stay px (iOS zoom guard)
     expect({ f, px }).toEqual({ f, px: [] });

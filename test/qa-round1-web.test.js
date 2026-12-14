@@ -274,20 +274,21 @@ test('the terminal gear carries the reading group: chat view, text size, directi
   const src = read('components/TermControls.jsx');
   // D10: the header no longer has a gear — only the agent home (no composer) keeps TermControls
   // the context meter lives in the composer only (data-composer-context); the header no longer repeats it
-  expect(read('components/SessionView.jsx')).not.toContain('<ContextChip');
+  expect(read('components/session/SessionHeader.jsx')).not.toContain('<ContextChip');
   expect(read('components/Composer.jsx')).toContain('data-composer-context');
-  expect(read('components/SessionView.jsx').match(/<TermControls/g).length).toBe(1);
-  expect(read('components/SessionView.jsx')).toContain("restartSession(session)");
+  expect(read('components/session/ChatTab.jsx').match(/<TermControls/g).length).toBe(1);
+  expect(read('components/session/SessionHeader.jsx')).not.toContain('<TermControls');
+  expect(read('components/session/SessionHeader.jsx')).toContain("restartSession(session)");
   expect(src).toContain('export function ChatDisplayItems');
   expect(src).toContain('<ChatModeItems');
   expect(src).toContain('<ChatTextSizeSub />');
   expect(src).toContain("value={t(`common.${view.dir}`)}");
   expect(src).toContain("value={t(`common.${view.theme}`)}");
-  expect(read('components/SessionView.jsx')).toContain('<ChatTextSizeSub />'); // still in the header "…" menu
+  expect(read('components/session/SessionHeader.jsx')).toContain('<ChatTextSizeSub />'); // still in the header "…" menu
 });
 
 test('Triggers and New agent show a visible label; Open in VS Code is a visible Changes button', () => {
-  const rail = read('components/Rail.jsx');
+  const rail = read('components/rail/PendingSection.jsx') + read('components/rail/TeamSection.jsx');
   expect(rail).toContain("<Zap /> <span className=\"capitalize\">{t('rail.triggers')}</span>");
   expect(rail).toMatch(/<Plus \/> <span className="truncate">\{t\('rail\.teamNewAgent'\)/);
   expect(read('components/ChangesTab.jsx')).toContain('data-action="open-editor"');

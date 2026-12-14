@@ -146,7 +146,7 @@ function BackupOptions({ memory, setMemory, force, setForce, disabled }) {
 
 // Desktop shell only: the entry point for linking a second Arigami — another
 // computer, a VPS over Tailscale — and the only way in until one exists. Once
-// there are two, the rail's brand row grows a switcher (Rail.jsx › MachineChip)
+// there are two, the rail's brand row grows a switcher (rail/RailHeader.jsx › MachineChip)
 // and this stays as the place to add, rename or forget one.
 //
 // The list, and the window that edits it, both live in the shell
