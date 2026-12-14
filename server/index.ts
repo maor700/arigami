@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { COMPRESS_MIN, compress, compressibleType, pickEncoding } from './lib/http-compress.js';
 import { resourceRoot } from './lib/resource-root.js';
-import { cfg, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify } from './state.js';
+import { startChatIndex } from './chat-index.js';
+import { cfg, CHAT_DIR, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify } from './state.js';
 import * as api from './api.js';
 import * as bus from './bus.js';
 import { trackSocket } from './org-access.js';
@@ -567,6 +568,10 @@ server.listen(cfg.port, cfg.bind, () => {
       }))
     )
     .catch((e: any) => console.error('[host] health log failed to start:', e?.message));
+  startChatIndex({
+    chatDir: CHAT_DIR,
+    sessions: () => listSessions({ archived: true }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((s) => s.id),
+  });
   // EXT: load the installed extensions BEFORE the listener scheduler, so an
   // extension's listener type is registered by the time the first tick polls a
   // listener rehydrated from state.json.

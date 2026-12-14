@@ -46,13 +46,13 @@ export const TMP_DIR = path.join(ARIGAMI_DIR, 'tmp');
 /**
  * Top-level entries of $ARIGAMI_DIR that a full backup leaves out: host-bound
  * (run/ = pid + lock of THIS process), regenerable (user-plugin/ is a symlink
- * shim, chrome-base/ is rebuilt from the saved logins), huge caches
+ * shim, chrome-base/ is rebuilt from the saved logins, chat-index/ from chat/), huge caches
  * (chrome-sessions/), logs, our own scratch space and previous restores.
  */
 // EXT: `ext-plugin/` joins the list for the same reason as `user-plugin/` — it
 // is GENERATED from the installed extensions' docs on every load, so restoring
 // a stale copy would only shadow the real thing.
-export const EXCLUDES = ['run', 'chrome-sessions', 'chrome-base', 'logs', 'user-plugin', 'ext-plugin', 'tmp', 'backups', 'node_modules'];
+export const EXCLUDES = ['run', 'chrome-sessions', 'chrome-base', 'chat-index', 'logs', 'user-plugin', 'ext-plugin', 'tmp', 'backups', 'node_modules'];
 // A2: an agent's persistent Chrome profile is a cache like chrome-base (cookies, huge) — never exported.
 // M1 (RESEARCH-ARIGAMI-NATIVE-MCP §4.5): Claude Code's `.credentials.json` holds
 // the `mcpOAuth` grants in PLAINTEXT and they are bound to this machine's

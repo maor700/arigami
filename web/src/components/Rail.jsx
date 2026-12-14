@@ -9,7 +9,7 @@ import { indexWaiting, matches, parentInfo, railLayout, statusSections } from '.
 import { dropZone, insertAt, useRailDrag } from './rail/drag.jsx';
 import ResizeHandle from './rail/ResizeHandle.jsx';
 import RailHeader from './rail/RailHeader.jsx';
-import { SearchResults } from './rail/RailSearch.jsx';
+import { matchingFolders, SearchFooter, SearchResults, useRailSearch } from './rail/RailSearch.jsx';
 import { EndSlot, FolderItem, NeedsYouStrip, SessionItem } from './rail/RailList.jsx';
 import SessionRow from './rail/SessionRow.jsx';
 import { GroupHeader, SectionToggle } from './rail/SectionHeading.jsx';
@@ -77,8 +77,10 @@ export default function Rail({
   // Team section still gets the FULL list so an agent that is mid-turn in its
   // home chat still reads as "working".
   const workSessions = sessions.filter((s) => !s.metadata?.agentHome);
-  const active = workSessions.filter((s) => !s.archived && matches(s, q));
-  const archived = workSessions.filter((s) => s.archived && matches(s, q));
+  const search = useRailSearch(q);
+  const hit = (s) => matches(s, q) || search.ids.has(s.id);
+  const active = workSessions.filter((s) => !s.archived && hit(s));
+  const archived = workSessions.filter((s) => s.archived && hit(s));
 
   const layout = railLayout(workSessions, folders);
 
@@ -212,10 +214,8 @@ export default function Rail({
             {canDragSessions && <EndSlot over={drag.over} />}
           </>
         )}
-        {active.length === 0 && (
-          <div className="px-2 py-4 text-center text-xs text-muted-foreground">
-            {q ? t('rail.noSessionsMatch') : t('rail.noActiveSessions')}
-          </div>
+        {active.length === 0 && !q && (
+          <div className="px-2 py-4 text-center text-xs text-muted-foreground">{t('rail.noActiveSessions')}</div>
         )}
 
         {/* A1: the Team section — below folders/free sessions, above archived */}
@@ -253,6 +253,15 @@ export default function Rail({
                 </div>
               ))}
           </div>
+        )}
+
+        {q.trim() && (
+          <SearchFooter
+            search={search}
+            found={active.length + archived.length + matchingFolders(folders, q).length > 0}
+            sessions={sessions}
+            onSelect={onSelect}
+          />
         )}
       </div>
 

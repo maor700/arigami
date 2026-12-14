@@ -55,6 +55,7 @@ function fakeInstance(dir: string) {
   w('run/host.json', '{}');
   w('chrome-sessions/s1/Default/Cookies', 'cookies');
   w('chrome-base/Default/Cookies', 'cookies');
+  w('chat-index/chats.sqlite', 'an index of chat/');
   w('logs/host.log', 'log');
   w('config.json.bak-1', '{}');
   w('mcp-logs.txt', 'root-level log (F4 #7)');
@@ -158,7 +159,7 @@ test('full export: manifest at the root, secrets kept as-is, run/chrome/logs/.ba
   expect(entries).toContain('agents/sales/connections.json');
   for (const bad of entries) {
     expect(bad.startsWith('run/') || bad === 'run').toBe(false);
-    expect(bad.startsWith('chrome-sessions') || bad.startsWith('chrome-base') || bad.startsWith('logs') || bad.startsWith('tmp')).toBe(false);
+    expect(bad.startsWith('chrome-sessions') || bad.startsWith('chrome-base') || bad.startsWith('chat-index') || bad.startsWith('logs') || bad.startsWith('tmp')).toBe(false);
     expect(/\.bak-/.test(bad)).toBe(false);
   }
 }, 60_000);

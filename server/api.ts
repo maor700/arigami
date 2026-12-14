@@ -17,6 +17,7 @@ import { skillDir, NAME_RE as SKILL_NAME_RE } from './skills.js';
 import { updateScreenConfig, updateAuthConfig, updateDefaultEngine, defaultEngine, updateVoiceConfig } from './lib/config.js';
 import { syncComposioKey } from './lib/mcp-servers.js';
 import { auth, canReadFullList, requestPath } from './auth.js';
+import { maySearch, search } from './search.js';
 import { COMPRESS_MIN, compress, pickEncoding } from './lib/http-compress.js';
 import { WIRE_V2, slimHeavy } from './lib/wire-resume.js';
 import * as screens from './screenshots.js';
@@ -7282,6 +7283,10 @@ export async function handle(
       if (full) return json(res, state.listSessions({ archived }).map(state.withComputed));
       const list = state.listSessionsForWire({ archived });
       return json(res, Number(u.searchParams.get('wire')) >= WIRE_V2 ? list.map(slimHeavy) : list);
+    }
+    if (p === '/__api/search' && m === 'GET') {
+      if (!maySearch((req as any).auth ?? null) || restrictedCaller(req)) return json(res, { error: 'search is not open to this caller' }, 403);
+      return json(res, search(u.searchParams.get('q') || '', u.searchParams.get('chats') === '1', state.listSessions({ archived: true })));
     }
     // The ticket launcher's plan panel: the worktree, branch and (reserved) port a
     // `provision` launch will get. Re-post with the returned `reservation` to keep

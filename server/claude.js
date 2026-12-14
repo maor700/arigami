@@ -23,6 +23,7 @@ import * as sessionMcp from './lib/session-mcp.js';
 import * as scratch from './lib/scratch.js';
 import { cfg, CHAT_DIR, getSession, patchSession, setClaude, setBg, listSessions, untildify, setChangesExplaining, setAutoReviewing, removePendingPrompt, addPendingPrompt, playablePrompts, flushState, autoPlayHold, listInbox, patchInboxItem } from './state.js';
 import { broadcast } from './bus.js';
+import { chatChanged } from './chat-index.js';
 import { expirePendingPermissions, expirePendingScreenRequests, detachPendingSetupRequests } from './api.js';
 import { tokenForSession, quarantine, nextAvailable, getActiveId, getAccount, setActive, resolveRefreshToken, claudeBaseEnv, claudeAuthEnv } from './accounts.js';
 import { refreshOne } from './oauth-login.js';
@@ -453,6 +454,7 @@ export function appendChat(id, ev) {
   } catch (e) {
     console.error('[chat] append failed:', e.message);
   }
+  chatChanged(id, ev.kind);
   broadcast({ type: `chat:${id}`, event: ev });
   noteChatEvent(id, ev, (text) => errorClassOf(id, text));
   return ev;
