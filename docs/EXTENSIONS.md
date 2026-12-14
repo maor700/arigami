@@ -151,6 +151,7 @@ so a fresh box still gets history.
 | `hooks.channels` | notification channels next to Web Push and WhatsApp | — |
 | `webhooks[]` | a custom webhook `ext-<name>-<id>` routed to a listener's `onWebhook` | a wake, like a poll |
 | `tabs[]` | static pages at `/__ext/<name>/…` (sandboxed, or trusted — §7.1) | `open_tab({type:'ext', ext})` |
+| `cards[]` | small pages in the side of every session, in the same sandbox as a tab | — |
 | `settings.schema` | a form in Settings → Extensions | `ctx.settings`, `EXT_SETTINGS` |
 | `proxy.sites` | more origins a proxied site's tab reaches through the proxy (needs `proxy:sites`) | — (the tab just works) |
 | `daemons[]` | **parsed, not run** in this version | — |
@@ -243,6 +244,16 @@ unchanged: omitting the mode used to mean `'queue'` and now means `'auto'`; a
 page that passes `'queue'` explicitly behaves exactly as it did. An extension
 that holds only `session:prompts` never takes the "now" path — `'auto'` queues
 for it (with auto-play) instead.
+
+### A card in the side of a session
+
+`"cards": [{ "id": "deploys", "title": "Deploys", "entry": "ui/card.html", "height": 140 }]` puts a small page in the side of every
+session, under the summary. It is the same kind of page as a tab: the same sandbox (or the trusted tier, §7.1), the same
+`window.arigami` and the same permissions. Three things are different:
+
+* The side is about 300 px wide. `height` is fixed: 60 to 480 px, 160 by default.
+* The page loads when the owner can see the card, and goes away when they fold it. Keep nothing in it that you cannot load again.
+* A card is not a tab, so `setStatus` and `close` are refused.
 
 ### A tab in the LAUNCHER — creation flows that are not the core's
 

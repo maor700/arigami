@@ -10,6 +10,7 @@
 // old binary until someone restarts the host — that is how Fable 5.1 went
 // missing from the picker while `claude --version` in a shell already had it.
 import fs from 'node:fs';
+import path from 'node:path';
 import { isWin, which, extraBinDirs } from './platform.js';
 
 // How often a call may re-resolve (a few statSyncs; the login-shell fallback is
@@ -44,21 +45,27 @@ function fromLoginShell() {
   return shellFound;
 }
 
-function resolveNow() {
+function onDisk() {
   if (OVERRIDE && fs.existsSync(OVERRIDE)) return OVERRIDE;
   // which() honours PATHEXT, so this finds claude.exe / claude.cmd on Windows.
-  return which('claude', EXTRA_BINS) || fromLoginShell() || 'claude'; // bare name: let spawn surface ENOENT if truly absent
+  return which('claude', EXTRA_BINS);
 }
+const there = (bin) => path.isAbsolute(bin) && fs.existsSync(bin);
 
 /**
  * Absolute path of the `claude` CLI to spawn right now. Re-resolved at most
  * once per RECHECK_MS (always with `force`, e.g. the picker's manual refresh),
  * so a CLI that moved or was reinstalled is picked up without a host restart.
+ * While there is no CLI, every call looks on disk again: an install shows at
+ * once. Only the login shell keeps to RECHECK_MS.
  */
 export function claudeBin({ force = false } = {}) {
   const now = Date.now();
-  if (!resolved || force || now - resolved.at >= RECHECK_MS) {
-    const bin = resolveNow();
+  const due = !resolved || force || now - resolved.at >= RECHECK_MS;
+  if (due || !there(resolved.bin)) {
+    const found = onDisk() || (due ? fromLoginShell() : null);
+    if (!due && !found) return resolved.bin;
+    const bin = found || 'claude'; // bare name: let spawn surface ENOENT if truly absent
     if (resolved && bin !== resolved.bin) console.log(`[claude] CLI moved: ${resolved.bin} → ${bin}`);
     resolved = { bin, at: now };
     if (bin !== 'claude') process.env.ARIGAMI_CLAUDE_BIN = bin;

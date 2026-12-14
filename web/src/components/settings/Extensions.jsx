@@ -356,7 +356,7 @@ function SettingsForm({ ext }) {
 
 /* ---------- one extension ------------------------------------------------- */
 
-const CONTRIB_KEYS = ['tools', 'listeners', 'docs', 'tabs', 'hooks', 'gates', 'channels', 'webhooks'];
+const CONTRIB_KEYS = ['tools', 'listeners', 'docs', 'tabs', 'cards', 'hooks', 'gates', 'channels', 'webhooks'];
 
 export function ExtensionCard({ ext }) {
   const t = useT();

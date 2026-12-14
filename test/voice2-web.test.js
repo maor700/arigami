@@ -46,7 +46,7 @@ beforeAll(async () => {
     start() {}
     stop() { this.state = 'inactive'; this.onstop?.(); }
   };
-  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  globalThis.matchMedia = (q) => ({ matches: !/light/.test(q), addEventListener() {}, removeEventListener() {} }); // a wide screen, not a light theme: prefs.js keeps the theme for the files that run after
   globalThis.WebSocket = class { close() {} };
   globalThis.fetch = async (url, init) => {
     const u = String(url);
@@ -60,6 +60,7 @@ beforeAll(async () => {
   React = (await import(path.join(ROOT, 'web/node_modules/react/index.js'))).default;
   ({ renderToStaticMarkup: render } = await import(path.join(ROOT, 'web/node_modules/react-dom/server.js')));
   prefs = await import(web('lib/prefs.js'));
+  prefs.setPrefs({ language: 'en' }); // lib/effort.js keeps its labels in the language of its first import, for every file of the run
   voice = await import(web('lib/voice.js'));
   store = await import(web('lib/store.js'));
   VoiceHUD = (await import(web('components/VoiceHUD.jsx'))).default;

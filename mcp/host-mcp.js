@@ -117,12 +117,14 @@ export async function createArigamiServer(env = process.env) {
       description:
         'Create a new host session (spawns an agent process — claude or codex — in cwd). Returns {id, url} — `url` is a host-RELATIVE path ' +
         '(/__host/?session=<id>) that works from any device; show it as-is, never prefix it with http://localhost.\n' +
-        'DISPATCH (orchestration): pass `kind` to spawn a CHILD under you — you (the caller) automatically become ' +
-        'its master, and the host places it in your project folder (auto-created on first spawn). Kinds: ' +
-        '"mutating" = thin worker with a host-made `dispatch/<subtask>` worktree+branch off `base`; ' +
-        '"readonly" = thin worker in your repo, no worktree; ' +
-        '"full" = a REGULAR session (project-folder child) — no thinning, it provisions itself (pass `skill` to have ' +
-        'it run a specific bundled skill, e.g. from a ticket) and the human works with it like any session. ' +
+        'DISPATCH (orchestration): pass `kind` to spawn a CHILD under you — you (the caller) automatically become its master. Kinds: ' +
+        '"mutating" = a SUB-AGENT (helper) with a host-made `dispatch/<subtask>` worktree+branch off `base`; ' +
+        '"readonly" = a SUB-AGENT in your repo, no worktree. A sub-agent shows in YOUR session (the owner sees it beside ' +
+        'your chat and can write to it), never in the session list or a project; it never gets more permission than you; ' +
+        'it cannot start another session or sub-agent; stopping or archiving you stops it. ' +
+        '"full" = a REGULAR session that joins your project folder (auto-created on the first full child) — no thinning, ' +
+        'it provisions itself (pass `skill` to have it run a specific bundled skill, e.g. from a ticket) and the human works ' +
+        'with it like any session. ' +
         'Global caps apply across the whole tree — if at capacity you get `{deferred:true, reason:"at-capacity"}` and ' +
         'NO session is created (leave the node ready and retry next wake). Children report back via report_to_master; ' +
         'task a RUNNING child later with task_session.',
@@ -136,7 +138,7 @@ export async function createArigamiServer(env = process.env) {
         effort: { type: 'string', description: 'Reasoning effort (low | medium | high | xhigh | max, plus whatever the model adds). claude: `--effort` (low…max). codex: the `model_reasoning_effort` config key, and its ladder is per-model — gpt-5.6-terra adds `ultra`, gpt-5.5 stops at `xhigh`. Omit for the model\'s own default.' },
         permission_mode: { type: 'string', enum: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] },
         metadata: { type: 'object' },
-        kind: { type: 'string', enum: ['mutating', 'readonly', 'full'], description: 'Spawn as your child: thin dispatch worker (mutating/readonly) or full regular session (full)' },
+        kind: { type: 'string', enum: ['mutating', 'readonly', 'full'], description: 'Spawn as your child: a sub-agent of your session (mutating/readonly) or a full regular session in your project (full)' },
         subtask: { type: 'string', description: 'ORCHESTRATION.json node id this worker owns (names its branch/worktree)' },
         base: { type: 'string', description: 'Branch/ref to fork the worktree off (default = your current branch)' },
         worktree: { type: ['boolean', 'string'], description: 'full only: true (default when `subtask` is given) → the HOST creates <reposDir>/<repo>-wt-<subtask> on branch <prefix>/<subtask>-<id> off `base`, stamps metadata.worktree/branch/base/cleanup and starts the child IN it (its Changes tab works at once; after human approval you merge it with merge_session). A string = explicit worktree path. false → the child provisions itself (legacy).' },
@@ -144,7 +146,7 @@ export async function createArigamiServer(env = process.env) {
         needs_server: { type: 'boolean', description: 'Worker needs a dev server — host allocates a free port from the pool into metadata.port and passes it to the worker as $PORT' },
         needs_screen: { type: 'boolean', description: 'Session will drive a browser/machine — host allocates a per-session desktop (Xvfb+VNC) up front instead of lazily on the first request_screen/capture_screen/browser open' },
         agent: { type: 'string', description: 'Slug of an agent (see list_agents) the session is born from: it inherits the agent\'s engine and default model (unless `engine` / `model` are given), persona (system prompt), referenced skills, memory namespace and rail emoji/color, and carries metadata.agent. Unknown slug → error.' },
-        folder_name: { type: 'string', description: 'Project folder name (trimmed, exact match); creates it if missing. folder_id takes precedence. Dispatch children inherit their master folder.' },
+        folder_name: { type: 'string', description: 'Project folder name (trimmed, exact match); creates it if missing. folder_id takes precedence. A full child goes to its master\'s project folder; a sub-agent (mutating/readonly) is in no folder.' },
         folder_id: { type: 'string', description: 'Project-folder rail id to place the new session in at creation time (same effect as dragging it into that folder afterward). Works regardless of which other fields are set — an unknown id is silently ignored (session lands at root). Not needed for `kind` dispatch: that already places the child in your own project folder.' },
       }),
       run: async (a) => {
@@ -366,7 +368,7 @@ export async function createArigamiServer(env = process.env) {
         const all = await api('GET', '/__api/sessions?archived=true&full=1');
         return all.map((s) => ({
           id: s.id, title: s.title, status: s.status, color: s.color, cwd: s.cwd, engine: s.engine || 'claude',
-          archived: s.archived, claude_state: s.claude?.state, metadata: s.metadata,
+          archived: s.archived, claude_state: s.claude?.state, state: s.sessionState?.state, metadata: s.metadata,
         }));
       },
     },
@@ -444,7 +446,10 @@ export async function createArigamiServer(env = process.env) {
       name: 'set_title',
       description: 'Set the session title shown in the host rail.',
       inputSchema: obj({ title: { type: 'string' }, ...SID_PROP }, ['title']),
-      run: (a) => patchSession(a, { title: a.title }),
+      run: async (a) => {
+        const s = await api('PATCH', `/__api/sessions/${sid(a)}`, { title: a.title });
+        return s?.titleSource === 'owner' ? { ok: true, title: s.title, note: 'the owner wrote this name, so it stays' } : { ok: true };
+      },
     },
     {
       name: 'set_color',
@@ -567,6 +572,23 @@ export async function createArigamiServer(env = process.env) {
       run: (a) => api('POST', `/__api/sessions/${sid(a)}/ui`, { ui: a.ui, title: a.title }),
     },
     {
+      name: 'panel_card',
+      description:
+        'Keep a small live card beside the chat (the side of the session): a status, a table of results, links that the owner wants in sight while they read the conversation. ' +
+        'The same id replaces the card in place, so update it when the facts change. Three cards at most. `ui` is OpenUI Lang, the same as render_ui, in a panel 320 px wide: keep it short. ' +
+        'Not for an answer (write it in the chat), not for progress (set_progress) and not for a whole page (publish_artifact). When the owner closed a card, do not show it again.',
+      inputSchema: obj({
+        id: { type: 'string', description: 'A short slug: a-z, 0-9 and "-"' },
+        title: { type: 'string', description: 'Up to 60 characters. Required, except with remove' },
+        ui: { type: 'string', description: 'OpenUI Lang source. Required, except with remove' },
+        remove: { type: 'boolean', description: 'Take the card down' },
+      }, ['id']),
+      run: (a) => {
+        const at = `/__api/sessions/${sid({})}/panel-cards/${encodeURIComponent(a.id)}`;
+        return a.remove ? api('DELETE', at) : api('PUT', at, { title: a.title, ui: a.ui });
+      },
+    },
+    {
       name: 'share_artifact',
       description:
         'Mint an expiring public link for an already-published artifact (its CURRENT version). Anyone with the link can open that one artifact — ' +
@@ -674,6 +696,25 @@ export async function createArigamiServer(env = process.env) {
       run: (a) => api('POST', `/__api/sessions/${sid(a)}/summary/result`, {
         text: a.text, tldr: a.tldr, atSeq: a.at_seq,
       }),
+    },
+    {
+      name: 'turn_outcome',
+      // claude hides MCP tools behind a search when there are many: this one is needed in every turn
+      _meta: { 'anthropic/alwaysLoad': true },
+      description:
+        'Say how this turn ended. Call it once, as the last thing in the turn, together with your final message. ' +
+        'needs_answer: you cannot go on without the owner (put the question in ask). waiting: something else must happen first (name it in on). ' +
+        'finished: the request is done. Not for "anything else?". When unsure, say finished. Your text in the chat is still the answer: this only tells the list where the session stands.',
+      inputSchema: obj({
+        outcome: { type: 'string', enum: ['needs_answer', 'waiting', 'finished'] },
+        ask: { type: 'string', description: 'needs_answer: the question, one short sentence' },
+        on: { type: 'string', description: 'waiting: the session, pull request or time you wait for' },
+        state_id: { type: 'string', description: "One of the owner's own states, when one fits better" },
+      }, ['outcome']),
+      run: async (a) => {
+        await api('POST', `/__api/sessions/${sid({})}/outcome`, { kind: a.outcome, ask: a.ask, on: a.on, stateId: a.state_id });
+        return { ok: true, note: 'End the turn now. Do not write another message.' };
+      },
     },
     {
       name: 'request_action',
@@ -1552,7 +1593,7 @@ export async function createArigamiServer(env = process.env) {
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     await refreshHidden();
     return {
-      tools: TOOLS.filter((t) => !isHidden(t.name) && (!t.restrictedOnly || env.ARIGAMI_PROFILE)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      tools: TOOLS.filter((t) => !isHidden(t.name) && (!t.restrictedOnly || env.ARIGAMI_PROFILE)).map(({ name, description, inputSchema, _meta }) => ({ name, description, inputSchema, ...(_meta ? { _meta } : {}) })),
     };
   });
 
@@ -1576,7 +1617,20 @@ export async function createArigamiServer(env = process.env) {
     }
   });
 
-  await refreshListenerTypes();
+  // The owner's own states, as they are when the session starts.
+  async function refreshStates() {
+    try {
+      const r = await api('GET', '/__api/states');
+      const own = (r?.states || []).filter((s) => String(s.id).startsWith('own_'));
+      const prop = TOOLS.find((t) => t.name === 'turn_outcome').inputSchema.properties;
+      if (!own.length) delete prop.state_id;
+      else prop.state_id.description += `: ${own.map((s) => `${s.id} = "${s.name}"${s.when ? ` (${s.when})` : ''}`).join('; ')}`;
+    } catch {
+      /* host not ready: the tool works without them */
+    }
+  }
+
+  await Promise.all([refreshListenerTypes(), refreshStates()]);
   return server;
 }
 

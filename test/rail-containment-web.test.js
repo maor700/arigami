@@ -32,7 +32,7 @@ beforeAll(async () => {
     body: {}, querySelector: () => null, addEventListener() {}, removeEventListener() {},
   };
   globalThis.navigator = { language: 'en-US', userAgent: 'test' };
-  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  globalThis.matchMedia = (q) => ({ matches: !/light/.test(q), addEventListener() {}, removeEventListener() {} }); // a wide screen, not a light theme: prefs.js keeps the theme for the files that run after
   globalThis.WebSocket = class { close() {} };
   globalThis.fetch = async (url) => {
     const u = String(url);
@@ -112,20 +112,17 @@ test('a folder with kids renders as one card: header and both children fall insi
   expect(out).toMatch(/Child A[\s\S]*?data-rail-child(?:(?!data-rail-child)[\s\S])*?Child B/);
 });
 
-test('a collapsed folder keeps the card, the child count and per-child state dots — the children\'s own rows disappear', async () => {
+test('a collapsed folder keeps its row and its count, and names what it hides on hover; the rows of its sessions disappear', async () => {
   FOLDERS = [{ id: 'f1', name: 'Dots Folder', collapsed: true, sortOrder: 0 }];
   const sessions = [
-    { id: 's1', title: 'Working one', folderId: 'f1', metadata: {}, claude: { state: 'working' } },
+    { id: 's1', title: 'Working one', folderId: 'f1', metadata: {}, claude: { state: 'working' }, sessionState: { state: 'work', reason: 'turn' } },
     { id: 's2', title: 'Idle one', folderId: 'f1', metadata: {}, claude: { state: 'idle' } },
   ];
   const out = await renderRail(sessions);
-  // collapsed: no child ROW renders (no child marker at all) — the names only
-  // still show up folded into the header's own meta line.
   expect(out).not.toContain('data-rail-child');
   expect(out).toMatch(/Dots Folder[\s\S]*?>2</);
-  // one state dot per kid
-  const dots = out.match(/size-\[0\.3125rem\]/g) || []; // 5px, in rem (BRAND: the rail scales with --ui-scale)
-  expect(dots.length).toBe(2);
+  expect(out).toContain('data-folder-mark');
+  expect(out).toContain('aria-expanded="false"');
 });
 
 test('a plain folder (no controller) still gets the card treatment, just without the manager chip', async () => {
@@ -146,8 +143,7 @@ test('a PM child with no folder of its own gets a chip naming its master, linkin
   const out = await renderRail(sessions);
   // the chip's tooltip is built from the parent's name — it can only appear
   // once this specific chip renders.
-  expect(out).toContain('Part of PM Session');
-  expect(out).toMatch(/<button[^>]*aria-label="Part of PM Session"[^>]*>/);
+  expect(out).toMatch(/<button[^>]*aria-label="Part of PM Session"[^>]*>[\s\S]*?data-project-mark/);
 });
 
 test('a PM child whose master session no longer exists gets no chip (no dangling reference)', async () => {
@@ -185,27 +181,34 @@ test('dropZone reads before/after/into from where the pointer sits over the row 
   expect(dropZone(evt(135), true)).toBe('after'); // 87.5%
 });
 
-test('redesign: sessions waiting for the human are pinned in a "Needs you" group on top, and stay in their own place too', async () => {
+test('what waits for the owner is counted once on top, and stays in its own place', async () => {
   const sessions = [
     { id: 'a', title: 'Calm one', color: '#1F9C82', metadata: {}, claude: { state: 'idle' } },
-    { id: 'b', title: 'Asking one', color: '#CE8324', metadata: {}, claude: { state: 'awaiting-input' } },
+    { id: 'b', title: 'Asking one', color: '#CE8324', metadata: {}, claude: { state: 'awaiting-input' }, sessionState: { state: 'ask', reason: 'question' } },
   ];
   const out = await renderRail(sessions);
-  expect(out).toContain('data-rail-needs');
-  expect(out).toContain('Needs you');
-  const pinned = out.slice(out.indexOf('data-rail-needs'));
-  expect(pinned.indexOf('data-needs-row="b"')).toBeGreaterThan(-1);
-  // the normal row is still there (one data-session-row for b)
-  expect(out).toContain('data-session-row="b"');
-  // nothing pinned when nobody is waiting
-  const calm = await renderRail([sessions[0]]);
-  expect(calm).not.toContain('data-rail-needs');
+  expect(out).toMatch(/data-rail-next[^>]*>[\s\S]*?1 waiting for you/);
+  expect(out.match(/data-session-row="b"/g).length).toBe(1);
+  expect(await renderRail([sessions[0]])).not.toContain('data-rail-next');
 });
 
-test('redesign: a row shows its branch and PR chips when the session has them', async () => {
+test('a row shows its pull request; the branch only when the row layout puts it on a line', async () => {
   const sessions = [{ id: 'a', title: 'Has PR', color: '#1F9C82', metadata: { branch: 'fix/x', prNumber: 482 }, claude: { state: 'idle' } }];
   const out = await renderRail(sessions);
-  expect(out).toContain('data-row-branch');
-  expect(out).toContain('fix/x');
-  expect(out).toMatch(/data-row-pr[^>]*>#482</);
+  expect(out).toMatch(/data-row-pr[^>]*>[\s\S]*?<bdi>482<\/bdi>/);
+  expect(out).not.toContain('data-row-branch');
+  const layout = prefs.getPrefs().rowLayout;
+  prefs.setPrefs({ rowLayout: { ...layout, bottom: [...layout.bottom, { id: 'branch', form: 'wide' }], hidden: layout.hidden.filter((x) => x.id !== 'branch') } });
+  try {
+    expect(await renderRail(sessions)).toMatch(/data-row-branch[\s\S]*?fix\/x/);
+  } finally {
+    prefs.setPrefs({ rowLayout: null });
+  }
 });
+
+test('a Hebrew name in an English list keeps its own direction, so it is cut at its end and not at its start', async () => {
+  const sessions = [{ id: 'h', title: 'תיקון פער של אגורה בין הסל לקבלה בכל הזמנה שיש בה הנחה', metadata: { ticket: 'ACME-214' }, claude: { state: 'idle' } }];
+  const out = await renderRail(sessions);
+  expect(out).toMatch(/dir="rtl" data-row-title=""[^>]*line-clamp-2[^>]*>תיקון פער/);
+});
+

@@ -57,17 +57,14 @@ test('isBlankFrame: a uniformly dark frame is idle; any content, or a lit unifor
   expect(isBlankFrame(rgba(dimGradient))).toBe(false); // dark but not uniform (a dark theme window)
 });
 
-test('the request renders once: an open request does not open the side panel; only the human does', () => {
+test('the request renders once: the machine card points at the chat card and has no second copy of it', () => {
   const s = {
     sessions: [{ id: 's1', claude: { screenRequest: { requestId: 'r1' } } }],
     chats: { s1: [{ kind: 'screen-request', requestId: 'r1', prompt: 'log in' }] },
-    screen: { controlRequestId: null, panel: null, modal: false },
+    screen: { controlRequestId: null, modal: false },
   };
   expect(store.openScreenRequest(s, 's1')).toBeTruthy();
-  expect(store.screenPanelOpen(s, 's1')).toBe(false);
-  expect(store.screenPanelOpen({ ...s, screen: { ...s.screen, panel: true } }, 's1')).toBe(true);
-  // and the panel has no second copy of the prompt / Cancel / Take over buttons
-  const panel = read('components/ScreenSidePanel.jsx');
+  const panel = read('components/side/MachineCard.jsx');
   expect(panel).not.toContain('cancelScreenRequest');
   expect(panel).not.toContain('req.prompt');
   expect(panel).toContain("t('screen.requestInChat')");
@@ -98,7 +95,7 @@ test('a plain machine view opens in Watch with an owner badge and an explicit Ta
   expect(modal).toContain('disabled={!interactive}');
   expect(modal).toContain('(!typed && !enter) || !interactive');
   // "My browser" is opened in order to drive it — it opens already in control
-  expect(read('components/Rail.jsx')).toContain('setScreenModal({ control: true })');
+  expect(read('components/rail/RailFooter.jsx')).toContain('setScreenModal({ control: true })');
   expect(store.setScreenModal).toBeTypeOf('function');
 });
 

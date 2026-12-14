@@ -120,12 +120,13 @@ export const RESTRICTED_BUILTINS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'Noteb
 
 /** Host tools every session keeps regardless of the allowlist (cockpit plumbing + asking the human). */
 export const CORE_TOOLS = [
-  'set_title', 'set_color', 'set_status', 'set_metadata', 'set_progress', 'set_status_summary', 'allocate_port',
+  'set_title', 'set_color', 'set_status', 'set_metadata', 'set_progress', 'set_status_summary', 'turn_outcome', 'allocate_port',
   'request_action', 'request_review', 'propose_pull_request', 'request_setup', 'report_setup', 'check_setup',
   'memory_write', 'memory_search', 'memory_get', 'skill_propose',
   'list_agents', 'permission_prompt', 'report_to_master',
   'send_batch', // files a card; every item is checked against this agent's allowlist by the host
   'render_ui', // OPENUI: a chat card, no side effects — same standing as request_action
+  'panel_card', // the same block, kept beside the chat
   'mcp_tools', // GEMINI MCP bridge: read-only schema lookup, filtered by this agent's allowlist
 ];
 

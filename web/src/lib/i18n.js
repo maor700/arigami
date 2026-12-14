@@ -10,6 +10,10 @@ import { strings as chromeEn } from '../locales/en/chrome.js';
 import { strings as chromeHe } from '../locales/he/chrome.js';
 import { strings as railEn } from '../locales/en/rail.js';
 import { strings as railHe } from '../locales/he/rail.js';
+import { strings as sessionsEn } from '../locales/en/sessions.js';
+import { strings as sessionsHe } from '../locales/he/sessions.js';
+import { strings as sideEn } from '../locales/en/side.js';
+import { strings as sideHe } from '../locales/he/side.js';
 import { strings as launcherEn } from '../locales/en/launcher.js';
 import { strings as launcherHe } from '../locales/he/launcher.js';
 import { strings as chatEn } from '../locales/en/chat.js';
@@ -37,8 +41,8 @@ import { strings as permHe } from '../locales/he/permissions.js';
 
 // Core (settings/common) + per-module fragments. Fragments are authored per
 // area so localization work never collides on one file.
-const en = { ...coreEn, ...chromeEn, ...railEn, ...launcherEn, ...chatEn, ...dialogsEn, ...brainEn, ...hostEn, ...wizardEn, ...telemetryEn, ...setupEn, ...agentsEn, ...memoryEn, ...extEn, ...permEn };
-const he = { ...coreHe, ...chromeHe, ...railHe, ...launcherHe, ...chatHe, ...dialogsHe, ...brainHe, ...hostHe, ...wizardHe, ...telemetryHe, ...setupHe, ...agentsHe, ...memoryHe, ...extHe, ...permHe };
+const en = { ...coreEn, ...chromeEn, ...railEn, ...sessionsEn, ...sideEn, ...launcherEn, ...chatEn, ...dialogsEn, ...brainEn, ...hostEn, ...wizardEn, ...telemetryEn, ...setupEn, ...agentsEn, ...memoryEn, ...extEn, ...permEn };
+const he = { ...coreHe, ...chromeHe, ...railHe, ...sessionsHe, ...sideHe, ...launcherHe, ...chatHe, ...dialogsHe, ...brainHe, ...hostHe, ...wizardHe, ...telemetryHe, ...setupHe, ...agentsHe, ...memoryHe, ...extHe, ...permHe };
 
 const DICTS = { en, he };
 

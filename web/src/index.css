@@ -1024,6 +1024,21 @@ samp {
   }
 }
 
+/* One colour per session state, on its icon and word only (components/session-state). */
+.st-ask { color: oklch(0.51 0.19 280); }
+.st-approve { color: oklch(0.53 0.12 65); }
+.st-merge { color: oklch(0.52 0.17 305); }
+.st-fail { color: oklch(0.54 0.19 27); }
+.st-work { color: oklch(0.53 0.15 245); }
+.st-done { color: oklch(0.51 0.13 155); }
+.st-wait { color: var(--hb-fgdim); }
+[data-theme="dark"] .st-ask { color: oklch(0.78 0.12 285); }
+[data-theme="dark"] .st-approve { color: oklch(0.82 0.14 80); }
+[data-theme="dark"] .st-merge { color: oklch(0.78 0.13 310); }
+[data-theme="dark"] .st-fail { color: oklch(0.74 0.15 25); }
+[data-theme="dark"] .st-work { color: oklch(0.77 0.12 240); }
+[data-theme="dark"] .st-done { color: oklch(0.79 0.14 160); }
+
 /* numbers that line up */
 .num,
 .tabular-nums {

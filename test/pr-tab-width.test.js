@@ -26,6 +26,6 @@ test('phones (≤600px) get tighter padding and a smaller title', () => {
 });
 
 test('a url tab address is isolated LTR inside a Hebrew cockpit', () => {
-  const sv = fs.readFileSync(path.resolve(import.meta.dir, '../web/src/components/SessionView.jsx'), 'utf8');
+  const sv = fs.readFileSync(path.resolve(import.meta.dir, '../web/src/components/session/UrlTab.jsx'), 'utf8');
   expect(sv).toContain('<span dir="ltr">{tab.url}</span>');
 });

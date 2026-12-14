@@ -25,14 +25,31 @@ export type EnginePermissions =
   | { kind: 'rpc-request' } // the engine asks over its own RPC (codex app-server, gemini ACP)
   | { kind: 'none' };
 
+/** What an engine can do with a stored conversation, beyond running its next turn. */
+export interface EngineConversation {
+  /** Continues its own stored conversation in a new process. */
+  resume: boolean;
+  /** Copies a stored conversation up to one point and continues the copy. The value says which id names that point. */
+  forkAt: 'message-uuid' | 'turn-id' | null;
+  /** Starts a new conversation from a history that the host writes in front of the first message. */
+  replay: boolean;
+}
+
+/** A point in a stored conversation, as `forkAt` names it. */
+export interface ConversationPoint {
+  conversation: string;
+  point: string;
+}
+
 export interface EngineDriver {
   readonly id: EngineId;
+  readonly conversation: EngineConversation;
   /** Declares that this engine runs inside the sandbox (lib/sandbox.ts). Absent = a restricted session on it is refused. */
   readonly sandbox?: true;
   /** Runs synchronously before spawn (codex writes $CODEX_HOME/config.toml here); claude's is a no-op. */
   prepare(session: Session, opts: { resume: boolean }): void;
   /** sessionId is already resolved by the caller; this only arranges it into argv. */
-  buildSpawn(session: Session, opts: { resume: boolean; sessionId: string | null }): BuiltSpawn;
+  buildSpawn(session: Session, opts: { resume: boolean; sessionId: string | null; fork?: ConversationPoint | null }): BuiltSpawn;
   /** One raw stdout event -> zero or more appendChat() calls plus engine-local bookkeeping; not a pure normalize() since claude's bookkeeping needs claude-shaped fields directly (see note below). */
   handleEvent(sessionId: string, rawEvent: unknown): void;
   /** Writes one already-composed turn (see composeTurnText in claude.js) to the process in the engine's wire format. */
@@ -94,4 +111,10 @@ export function pickEngine(session?: Pick<Session, 'engine'> | null): EngineDriv
   const driver = registry.get(id);
   if (!driver) throw new Error(`engine not implemented: ${id}`);
   return driver;
+}
+
+/** The engine's declaration in one place. A restricted profile is enforced only inside the sandbox, so `sandbox` answers for it. */
+export function engineCan(id: EngineId): EngineConversation & { restrictedProfile: boolean } {
+  const driver = pickEngine({ engine: id });
+  return { ...driver.conversation, restrictedProfile: driver.sandbox === true };
 }

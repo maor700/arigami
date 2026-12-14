@@ -82,6 +82,7 @@ function PermissionCardView({ props: { sessionId, event, live: isLive, stale } }
   }, [live]);
   return (
     <CardFrame ref={cardRef} tone="accent" live={!frozen} label={t('chat.permissionRequest')} meta={source ? <span className={ACCENT.dim}>{source}</span> : null} data-permission-card={answered || (expired ? 'expired' : stale ? 'stale' : 'open')} data-live={live || undefined}>
+      {event.subagent?.title && <div data-permission-subagent={event.subagent.id} dir="auto" className="mt-1.5 text-xs font-medium text-[var(--term-fg)]">{t('sub.askedBy', { name: event.subagent.title })}</div>}
       <div className="mt-1.5 text-[13px] text-[var(--term-fg)]">
         {t('chat.permissionWants')} <span dir="ltr" className="font-medium text-[var(--term-strong)]" title={toolName}>{action}</span>
       </div>
@@ -147,7 +148,7 @@ export const PermissionCardDef = defineHostComponent({
     sessionId: z.string(),
     live: bool,
     stale: bool,
-    event: loose({ requestId: str, request_id: str, toolName: str, tool_name: str, name: str, input: any, answered: str, answeredMessage: str }),
+    event: loose({ requestId: str, request_id: str, toolName: str, tool_name: str, name: str, input: any, answered: str, answeredMessage: str, subagent: any }),
   }),
   component: PermissionCardView,
 });

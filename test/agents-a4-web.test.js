@@ -46,6 +46,7 @@ beforeAll(async () => {
   slash = await import(web('components/SlashCommands.jsx'));
   ({ DelegatedLine } = await import(web('components/DelegatedLine.jsx')));
 });
+afterAll(() => prefs.setPrefs({ language: 'en' })); // the other files of the run share the prefs
 
 // ---- parsing ---------------------------------------------------------------------
 

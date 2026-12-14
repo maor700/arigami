@@ -253,6 +253,13 @@ export interface TelephonyConfig {
   outbound?: Record<string, unknown>; // stage 4a: calls/SMS to others — see OUTBOUND_DEFAULTS in server/voice-outbound.ts
 }
 
+/** The background call for session names and summaries (session-brief.ts). No engine = each session's own, on its small model. */
+export interface BriefConfig {
+  enabled?: boolean;
+  engine?: EngineId | null;
+  model?: string | null;
+}
+
 export interface NotifyConfig {
   /** WhatsApp JID (…@s.whatsapp.net / …@lid / …@g.us) the host may message. */
   whatsappJid?: string;
@@ -414,6 +421,7 @@ export interface Config {
   // `deliver.whatsapp: true` and any extension notify() with no explicit JID
   // land there. Empty/absent = the channel is simply skipped.
   notify?: NotifyConfig;
+  brief?: BriefConfig;
   sandbox: SandboxConfig;
   configDir?: string;
   configFile?: string;
@@ -511,6 +519,7 @@ export const DEFAULTS: Config = {
     updateCheck: true,
     autoUpgrade: false,
   },
+  brief: { enabled: true, engine: null, model: null },
   notify: {
     whatsappJid: '',
   },
@@ -661,6 +670,7 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_CODEX_TRANSPORT) o.codexTransport = E.ARIGAMI_CODEX_TRANSPORT as Config['codexTransport'];
   if (E.ARIGAMI_CODEX_APPROVALS) o.codexApprovals = E.ARIGAMI_CODEX_APPROVALS as Config['codexApprovals'];
   const sup: Partial<SupervisorConfig> = {};
+  if (E.ARIGAMI_BRIEF) o.brief = { ...(o.brief || DEFAULTS.brief), enabled: /^(1|true|yes|on)$/i.test(E.ARIGAMI_BRIEF) };
   if (E.ARIGAMI_SUPERVISOR != null && E.ARIGAMI_SUPERVISOR !== '')
     sup.enabled = /^(1|true|yes|on)$/i.test(E.ARIGAMI_SUPERVISOR);
   if (num(E.ARIGAMI_SUPERVISOR_TICK_SEC)) sup.tickSec = num(E.ARIGAMI_SUPERVISOR_TICK_SEC)!;
@@ -790,6 +800,12 @@ export function publicUrl(p: string): string {
   return cfg.publicUrl ? cfg.publicUrl + (p.startsWith('/') ? p : '/' + p) : p;
 }
 
+export function updateBriefConfig(next: BriefConfig): BriefConfig {
+  ensureConfigFile();
+  writeConfigFile({ ...(loadFile() as Partial<Config>), brief: next } as any);
+  return (cfg.brief = next);
+}
+
 // Persist a partial auth config (Settings → Users; `bin/host` CLI). Same
 // merge pattern as updateScreenConfig. Note the live `cfg.auth` object is
 // PATCHED in place (not replaced) because server/auth.ts holds a reference.
@@ -879,6 +895,15 @@ export function updateHostConfig(patch: Partial<HostConfig>): HostConfig {
 let engineReady: ((e: EngineName) => boolean) | null = null;
 export function setEngineReadiness(fn: ((e: EngineName) => boolean) | null): void {
   engineReady = fn;
+}
+
+/** Is this engine installed and signed in here? Before onboarding.ts registers its probes every engine counts as connected. */
+export function engineConnected(e: EngineName): boolean {
+  try {
+    return engineReady ? engineReady(e) : true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -359,8 +359,8 @@ test('Gemini mcp_tools + mcp_call discover and invoke overflow arigami tools and
     expect(schema.tools[0].inputSchema.properties.q.type).toBe('string');
 
     // 3. Direct arigami tool call works through bridge wrapper
-    await cg.callTool({ name: 'set_title', arguments: { title: 'renamed-direct' } });
-    expect((await person('GET', `/__api/sessions/${geminiSid}`)).json.title).toBe('renamed-direct');
+    await cg.callTool({ name: 'set_status', arguments: { status: 'set-direct' } });
+    expect((await person('GET', `/__api/sessions/${geminiSid}`)).json.status).toBe('set-direct');
 
     // 4. Overflow arigami tool call via mcp_call works
     const sessList = JSON.parse(text(await cg.callTool({ name: 'mcp_call', arguments: { server: 'arigami', tool: 'list_sessions', arguments: {} } })));

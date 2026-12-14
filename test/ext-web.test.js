@@ -61,7 +61,7 @@ beforeAll(async () => {
     body: {}, querySelector: () => null, getElementById: () => null, addEventListener() {}, removeEventListener() {},
   };
   globalThis.navigator = { language: 'en-US', userAgent: 'test' };
-  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  globalThis.matchMedia = (q) => ({ matches: !/light/.test(q), addEventListener() {}, removeEventListener() {} }); // a wide screen, not a light theme: prefs.js keeps the theme for the files that run after
   globalThis.WebSocket = class { close() {} };
   globalThis.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
   globalThis.fetch = async (url) => ({ ok: true, status: 200, url: String(url), json: async () => ({}), text: async () => '{}' });

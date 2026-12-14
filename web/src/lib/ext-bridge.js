@@ -31,7 +31,7 @@ const V = 1;
  *                       `null` for a LAUNCHER tab: there is no session yet, so
  *                       every session-scoped method refuses and `runTool` /
  *                       `createSession` are what the tab has.
- * @param tabId          the tab's own id (setStatus/close act on it alone)
+ * @param tabId          the tab's own id (setStatus/close act on it alone), null for a card of the side
  * @param extension      the extension name (scopes runTool)
  * @param getWindow      () => the iframe's contentWindow (may be null before mount)
  * @param getPermissions () => manifest permissions, read live so a reload applies
@@ -77,6 +77,12 @@ export function createExtBridge({
   const needsSession = (method) => {
     if (!sessionless) return;
     throw new Error(`${method} needs a session — this tab was opened from the launcher, before one exists`);
+  };
+
+  // A card of the side has a session and no tab.
+  const needsTab = (method) => {
+    if (tabId) return;
+    throw new Error(`${method} needs a tab: this page is a card`);
   };
 
   const sendInit = () => {
@@ -170,6 +176,7 @@ export function createExtBridge({
       }
       case 'setStatus': {
         needsSession('setStatus');
+        needsTab('setStatus');
         const patch = {};
         for (const k of ['badge', 'color', 'title']) if (k in (args || {})) patch[k] = args[k];
         await api.patch(`/sessions/${sessionId}/tabs/${tabId}`, patch);
@@ -289,7 +296,7 @@ export function createExtBridge({
   async function closeTab() {
     // Nothing to close: a launcher tab is not a tab record, it is a mode in the
     // launcher. The human closes it by picking another mode.
-    if (sessionless) return;
+    if (sessionless || !tabId) return;
     if (!hasPermission(getPermissions(), 'session:tabs')) return;
     try {
       await api.del(`/sessions/${sessionId}/tabs/${tabId}`);

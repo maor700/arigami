@@ -5,7 +5,14 @@ import { requestOrigin } from './lib/proxy-headers.js';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { isWin, which, shellArgs, toPosixPath, HOME } from './lib/platform.js';
 import * as state from './state.js';
+import { noteFacts } from './session-facts.js';
+import * as ownStates from './own-states.js';
+import * as sections from './sections.js';
+import { KIND_OF_GROUP } from './session-state.js';
+import * as brief from './session-brief.js';
 import * as orchestration from './orchestration.js';
+import * as subagents from './subagents.js';
+import { capPermission, HELPER_KINDS, masterOf } from './lib/subagents.js';
 import * as claude from './claude.js';
 import { broadcast, emitLocal } from './bus.js';
 import { cfg, nano, untildify } from './state.js';
@@ -13,6 +20,7 @@ import { skillDir, NAME_RE as SKILL_NAME_RE } from './skills.js';
 import { updateScreenConfig, updateAuthConfig, updateDefaultEngine, defaultEngine, updateVoiceConfig } from './lib/config.js';
 import { syncComposioKey } from './lib/mcp-servers.js';
 import { auth, canReadFullList, requestPath } from './auth.js';
+import { maySearch, search } from './search.js';
 import { COMPRESS_MIN, compress, pickEncoding } from './lib/http-compress.js';
 import { WIRE_V2, slimHeavy } from './lib/wire-resume.js';
 import * as screens from './screenshots.js';
@@ -34,6 +42,7 @@ import * as ticketProvision from './ticket-provision.js';
 import * as browserActions from './lib/browser-actions.js';
 import * as sharedDesktop from './lib/shared-desktop.js';
 import * as caps from './capabilities.js';
+import * as panelCards from './panel-cards.js';
 import * as vp from './voice-providers.js';
 import * as agents from './agents.js';
 import * as policy from './agent-policy.js';
@@ -394,6 +403,11 @@ function spoolUpload(req: IncomingMessage, dir: string): Promise<string> {
 // multipart/form-data single-file post, so curl -F works too.
 // OPENUI: cap on one render_ui block (the web card refuses the same size).
 const OPENUI_MAX_CHARS = 64 * 1024;
+const uiProblem = (ui: string): string | null =>
+  !ui.trim() ? 'ui (OpenUI Lang source) required'
+  : ui.length > OPENUI_MAX_CHARS ? `ui too long (${ui.length} > ${OPENUI_MAX_CHARS} chars)`
+  : !/^\s*root\s*=/m.test(ui) ? 'ui must define `root = Stack([...])`'
+  : null;
 const ATTACHMENT_MAX_BYTES = Number(process.env.ARIGAMI_ATTACHMENT_MAX_BYTES) > 0 ? Number(process.env.ARIGAMI_ATTACHMENT_MAX_BYTES) : 200 * 1024 * 1024; // env: tests only
 
 function spoolAttachment(
@@ -685,8 +699,12 @@ export function openPermission(
       });
     }, ms);
     pendingPermissions.set(requestId, { resolve, timer, sessionId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
+    // One of the engine's own helpers asks: the session shows which one, and the owner answers it here (decision 23).
+    const helper = subagents.helperOfTool(sessionId, toolUseId);
+    const sub = helper ? { subagent: { id: helper.id, title: helper.title } } : {};
+    noteFacts(sessionId, { permission: { tool: toolName, at: new Date().toISOString(), ...sub } });
     state.setClaude(sessionId, { state: 'awaiting-input' });
-    claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
+    claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}), ...sub });
     broadcast({ type: `permission-request:${sessionId}`, requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
   });
 }
@@ -957,7 +975,7 @@ async function openScreenRequest(
     pendingScreenRequests.set(requestId, { resolve, timer, sessionId });
     state.setClaude(sessionId, {
       state: 'awaiting-input',
-      screenRequest: { requestId, ...(reason ? { reason } : {}), ...(shared ? { shared: true } : {}) },
+      screenRequest: { requestId, at: new Date().toISOString(), ...(reason ? { reason } : {}), ...(shared ? { shared: true } : {}) },
     });
     claude.appendChat(sessionId, {
       kind: 'screen-request',
@@ -2171,7 +2189,7 @@ async function handleSetupRequest(res: ServerResponse, body: Record<string, unkn
     const r: SetupResult = { state: 'auto', id: entry.id, capability, detail: entry.detail, mode: 'auto', playbook: cap.playbook };
     return json(res, r);
   }
-  state.setClaude(sessionId!, { state: 'awaiting-input', setupRequest: { id: entry.id, capability } } as any);
+  state.setClaude(sessionId!, { state: 'awaiting-input', setupRequest: { id: entry.id, capability, at: new Date().toISOString() } });
   // CHAT1: long-poll legs — a 15-minute card outlives any single request.
   await respondBlocking(res, body, sessionId!, new Promise<SetupResult>((resolve) => entry.waiters.push(resolve)));
 }
@@ -3139,6 +3157,7 @@ export function startTicketSession(opts: {
     prompt += `\n\n## Additional instructions\n${opts.injectPrompt.trim()}`;
   const s = state.createSession({
     title: opts.title && opts.title !== id ? opts.title : id,
+    titleSource: 'agent',
     cwd: opts.cwd || (cfg as any).reposDir || cfg.defaultCwd,
     // Autonomous runs must never hit a permission prompt (nobody to answer it).
     permissionMode: opts.autonomous ? 'bypassPermissions' : opts.permissionMode || 'bypassPermissions',
@@ -3241,6 +3260,23 @@ export function startEmptySession(opts: {
 // plays as soon as the current turn ends. Used by the task_session channel
 // (controller → child) and by cron's 'existing:<sessionId>' sessionMode.
 /** What the mods runtime (server/mods.ts) needs of a session: its id, its cwd, its agent env, a way to post a card. */
+/**
+ * MODS prompt.submit: Claude runs the mods itself; for every other engine the host is the adapter — the prompt goes
+ * through the mods here, before the engine sees it.
+ */
+async function throughMods(s: state.Session, text: string): Promise<{ text: string } | { drop: string }> {
+  if (!text.trim() || (await import('./lib/oneshot.js')).sessionEngine(s) === 'claude') return { text };
+  const mods = await import('./mods.js');
+  if (!mods.hasMods()) return { text };
+  const out = await mods.promptSubmit(modsCtx(s), text);
+  if ('drop' in out) {
+    claude.appendChat(s.id, { kind: 'ext-card', ext: 'mods', title: 'Prompt dropped by a mod', body: out.drop });
+    return out;
+  }
+  if (out.text !== text) claude.appendChat(s.id, { kind: 'ext-card', ext: 'mods', title: 'Prompt rewritten by a mod', body: 'The agent got the rewritten prompt.' });
+  return out;
+}
+
 export function modsCtx(s: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null }) {
   const cwd = String((s.metadata?.worktree as string) || s.cwd || '');
   return {
@@ -3378,9 +3414,19 @@ async function onArchived(s: any, worktree: boolean): Promise<reap.ReapReport | 
   import('./lib/desktop-control.js').then((m) => m.desktopRelease(id)).catch(() => {});
   sharedDesktop.get().forget(id);
   triggerMemoryEpisode(id, 'archive');
+  await stopHostHelpers(id);
   // The session's processes stop with it — including dev servers the agent detached, which killing the agent alone
   // never reached. Files stay unless the operator asked for the worktree to go.
   return reap.reapSession(s, { processes: true, worktree });
+}
+
+/** Archiving or deleting a session stops the helpers the host runs for it (decision 23). Their records and worktrees stay. */
+async function stopHostHelpers(id: string): Promise<void> {
+  for (const c of state.hostHelpersOf(id)) {
+    if (c.archived) continue;
+    state.patchSession(c.id, { archived: true });
+    await onArchived(c, false).catch((e) => console.error(`[subagents] stopping ${c.id} failed:`, (e as Error).message));
+  }
 }
 
 // A trial run (Settings › Permissions) ends by itself, whatever became of the page that started it — and of this host.
@@ -3398,6 +3444,7 @@ setInterval(() => {
 export async function destroySession(id: string): Promise<reap.ReapReport | null> {
   const s = state.getSession(id);
   if (!s) return null;
+  await stopHostHelpers(id); // they come back to the list, archived: nothing they did is lost
   claude.kill(id);
   expirePendingSetupRequests(id, 'session deleted');
   profiles.revokeShared(id);
@@ -3419,7 +3466,7 @@ export async function destroySession(id: string): Promise<reap.ReapReport | null
   // dies with it too. Dynamically imported: codex.ts imports this module.
   import('./codex.js').then((m) => m.removeCodexSession(id)).catch(() => {});
   // A gemini session's hooks/skills dir and the conversations agy kept for it.
-  if (s.engine === 'gemini') {
+  if (s.engine === 'gemini' || (s.claude as any)?.acpSessions) {
     const conversations = [...new Set([...(((s.claude as any)?.acpSessions || []) as string[]), ...(s.claude?.sessionId ? [s.claude.sessionId] : [])])];
     import('./gemini-acp.js').then((m) => m.removeGeminiSession(id, conversations)).catch(() => {});
   }
@@ -3967,7 +4014,10 @@ export async function approvalContext(s: any, o: { fresh?: boolean } = {}) {
   const mode = approval.approvalMode(md, facts);
   const sha = mode === 'pr-review' ? facts?.headSha || null : reviewedCommit(s)?.sha || null;
   const actionAt = reviewCardAt(s);
-  return { ref, facts, mode, sha, current: approval.approvalCurrent(md, { sha, mode, actionAt }) };
+  const current = approval.approvalCurrent(md, { sha, mode, actionAt });
+  // an unreachable GitHub says nothing: the last known facts stay
+  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current, open: !facts || facts.state === 'OPEN', reviewers: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(String(facts?.decision)) } })) state.rebroadcast(s.id);
+  return { ref, facts, mode, sha, current };
 }
 
 const reviewCard = (s: any): any => state.pendingCards(s).find((c) => c.kind === 'review') || null;
@@ -4303,6 +4353,7 @@ function ensureProjectFolder(masterId: string) {
   const folder = state.createFolder({
     name: state.uniqueFolderName(master.title || masterId),
     ...(master.sortOrder != null ? { sortOrder: master.sortOrder } : {}),
+    sectionId: master.sectionId,
   });
   state.patchFolder(folder.id, { controllerSessionId: masterId });
   state.patchSession(masterId, { folderId: folder.id });
@@ -4341,8 +4392,10 @@ function childSummary(c: any) {
     result: c.metadata?.result ?? null,
     review: c.metadata?.review ?? null,
     merged: c.metadata?.merged ?? null,
+    outputs: outputsOf(c),
   };
 }
+const outputsOf = (s: any) => ((s.artifacts || []) as state.Artifact[]).map((a) => ({ id: a.id, title: a.title, path: a.path, at: a.updatedAt }));
 
 function capResult(body: any): {
   state: string;
@@ -4493,6 +4546,50 @@ async function restrictedDesktopGate(req: IncomingMessage, res: ServerResponse, 
     return json(res, { error: 'restricted session: this host gives it no display of its own, and it never falls back to the shared desktop' }, 409), true;
   return false;
 }
+
+async function applyRailReorder(body: any): Promise<void> {
+  const moves: any[] = Array.isArray(body?.moves) ? body.moves : [];
+  // Snapshot pre-move membership: dragging a session in/out of a PROJECT
+  // folder changes the controller's authority, so it gets a thin wake.
+  const pre = new Map<string, string | null>(
+    moves.map((mv) => [
+      String(mv.sessionId),
+      state.getSession(String(mv.sessionId))?.folderId || null,
+    ])
+  );
+  state.railReorder(body || {});
+  try {
+    const listeners = await import('./listeners.js');
+    for (const mv of moves) {
+      const sid = String(mv.sessionId);
+      const before = pre.get(sid) || null;
+      const after = state.getSession(sid)?.folderId || null;
+      if (before === after) continue;
+      const sess: any = state.getSession(sid);
+      const label = sess?.metadata?.ticket || sess?.title || sid;
+      const beforeCtl = before ? state.getFolder(before)?.controllerSessionId : null;
+      const afterCtl = after ? state.getFolder(after)?.controllerSessionId : null;
+      if (afterCtl && afterCtl !== sid)
+        listeners.enqueueWake(
+          afterCtl,
+          `adopted: session ${sid} ("${label}") joined your project folder — you can task it now`,
+          `adopt:${sid}`
+        );
+      if (beforeCtl && beforeCtl !== sid && beforeCtl !== afterCtl)
+        listeners.enqueueWake(
+          beforeCtl,
+          `removed: session ${sid} ("${label}") left your project folder — it is no longer yours to task`,
+          `remove:${sid}`
+        );
+    }
+  } catch {}
+}
+
+/** The owner (or anybody signed in) asks, and no session or host token speaks. */
+const isPerson = (req: IncomingMessage): boolean => {
+  const me = ((req as any).auth ?? null) as import('./auth.js').Principal | null;
+  return (me?.kind === 'user' || me?.kind === 'off') && !auth.callerSession(req, me);
+};
 
 /** A blocking /__mcp/* call from a restricted session must be about itself. Answers 403 and returns false if not. */
 function bindsCaller(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): boolean {
@@ -5071,11 +5168,41 @@ export async function handle(
       }
       return notFound(res);
     }
+    // How the session states look, and the owner's own ones (own-states.ts).
+    if (p === '/__api/states' || p.startsWith('/__api/states/')) {
+      if (m === 'GET') return json(res, { states: ownStates.listStates(), icons: ownStates.ICONS, colors: ownStates.COLORS });
+      if (!isPerson(req) || !auth.isAdmin((req as any).auth)) return json(res, { error: 'admin only' }, 403);
+      const sid = decodeURIComponent(p.slice('/__api/states/'.length));
+      const body = m === 'DELETE' ? {} : (((await readBody(req).catch(() => null)) || {}) as Record<string, unknown>);
+      try {
+        let changed: unknown = null;
+        if (p === '/__api/states') {
+          if (m === 'POST') changed = ownStates.addState(body);
+          else if (m === 'DELETE') { ownStates.resetLooks(); changed = true; }
+        } else if (m === 'PATCH') changed = ownStates.patchState(sid, body);
+        else if (m === 'DELETE') changed = ownStates.removeState(sid);
+        if (!changed) return notFound(res);
+        broadcast({ type: 'states', states: ownStates.listStates() });
+        // an own state may have moved to another group, or be gone
+        for (const x of state.listSessions()) if (x.outcome?.stateId || x.ownerState) state.rebroadcast(x.id);
+        return json(res, { ok: true, states: ownStates.listStates(), ...(typeof changed === 'object' ? { state: changed } : {}) }, m === 'POST' ? 201 : 200);
+      } catch (e) {
+        if (e instanceof ownStates.StateError) return badRequest(res, e.message);
+        throw e;
+      }
+    }
     if (p === '/__api/prompts' || p.startsWith('/__api/prompts/')) {
       const me = (req as any).auth as import('./auth.js').Principal | null;
       if (!auth.isAdmin(me)) return json(res, { error: 'admin only' }, 403);
       const pb = await import('./prompt-blocks.js');
       if (p === '/__api/prompts' && m === 'GET') return json(res, { blocks: pb.listBlocks() });
+      // The name and summary prompts on a real session, with nothing saved.
+      if (p === '/__api/prompts/try' && m === 'POST') {
+        const body = (await readBody(req).catch(() => ({}))) as any;
+        if (!state.getSession(String(body?.session || ''))) return notFound(res, 'no such session');
+        const rules = Object.fromEntries(['session-title', 'session-brief'].filter((k) => typeof body?.texts?.[k] === 'string').map((k) => [k, String(body.texts[k]).slice(0, 20_000)]));
+        try { return json(res, await brief.tryPrompts(String(body.session), rules)); } catch (e) { return json(res, { error: (e as Error).message }, 502); }
+      }
       if (p === '/__api/prompts/preview' && m === 'GET') {
         const qe = u.searchParams.get('engine');
         const engine = qe === 'codex' || qe === 'gemini' ? qe : 'claude';
@@ -5358,6 +5485,15 @@ export async function handle(
       if (jid && !/^\d+@(s\.whatsapp\.net|lid|g\.us)$/.test(jid)) return badRequest(res, 'whatsappJid must look like <number>@s.whatsapp.net, <number>@lid or <id>@g.us (or be empty)');
       const { updateNotifyConfig } = await import('./lib/config.js');
       return json(res, { notify: updateNotifyConfig({ whatsappJid: jid }) });
+    }
+    if (p === '/__api/config/brief' && (m === 'GET' || m === 'POST')) {
+      if (!auth.isAdmin((req as any).auth)) return json(res, { error: 'admin only' }, 403);
+      if (m === 'GET') return json(res, { brief: brief.briefConfig() });
+      const body = (await readBody(req)) as any;
+      if (body?.engine != null && !['claude', 'codex', 'gemini'].includes(body.engine)) return badRequest(res, 'engine must be claude, codex or gemini');
+      if (body?.model != null && !/^[\w.:[\]-]{1,80}$/.test(String(body.model))) return badRequest(res, 'invalid model');
+      const { updateBriefConfig } = await import('./lib/config.js');
+      return json(res, { brief: updateBriefConfig({ enabled: body?.enabled !== false, engine: body?.engine || null, model: body?.engine && body?.model ? String(body.model) : null }) });
     }
     // ---- Auth (C1) ------------------------------------------------------------
     if (p.startsWith('/__api/auth/')) return await handleAuth(req, res, u, p, m || 'GET');
@@ -7070,51 +7206,46 @@ export async function handle(
     if (p === '/__api/folders' && m === 'POST') {
       const body = (await readBody(req)) as any;
       try {
-        return json(res, state.createFolder({ name: body?.name, sortOrder: body?.sortOrder }), 201);
+        return json(res, state.createFolder({ name: body?.name, sortOrder: body?.sortOrder, sectionId: body?.sectionId }), 201);
       } catch (e) {
         if (e instanceof state.FolderNameTakenError) return json(res, { error: e.message, existingId: e.existingId }, 409);
         throw e;
       }
     }
+    // ---- sections of the list (sections.ts) ----
+    if (p === '/__api/sections' || p.startsWith('/__api/sections/')) {
+      if (p === '/__api/sections' && m === 'GET') return json(res, { sections: sections.listSections() });
+      if (!isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+      const sid = decodeURIComponent(p.slice('/__api/sections/'.length));
+      const body = m === 'DELETE' ? {} : (((await readBody(req).catch(() => null)) || {}) as any);
+      const sent = () => broadcast({ type: 'sections-updated', sections: sections.listSections() });
+      try {
+        if (p === '/__api/sections' && m === 'POST') {
+          const section = sections.addSection(body);
+          sent();
+          if (Array.isArray(body.items)) await applyRailReorder({ sections: { [section.id]: body.items }, moves: body.items.filter((x: any) => x?.type === 'session').map((x: any) => ({ sessionId: String(x.id), folderId: null })) });
+          return json(res, { section }, 201);
+        }
+        if (sid && m === 'PATCH') {
+          const section = sections.patchSection(sid, body);
+          if (!section) return notFound(res, 'no such section');
+          sent();
+          return json(res, { section });
+        }
+        if (sid && m === 'DELETE') {
+          const moved = state.deleteSection(sid);
+          return moved ? json(res, { ok: true, moved }) : notFound(res, 'no such section');
+        }
+      } catch (e) {
+        if (e instanceof sections.SectionError) return badRequest(res, e.message);
+        throw e;
+      }
+      return notFound(res);
+    }
     // Atomic drop application (membership + root order + in-folder order) — one
     // broadcast burst, no half-applied drops. Must precede the folder-id matcher.
     if (p === '/__api/rail/reorder' && m === 'POST') {
-      const body = (await readBody(req)) as any;
-      const moves: any[] = Array.isArray(body?.moves) ? body.moves : [];
-      // Snapshot pre-move membership: dragging a session in/out of a PROJECT
-      // folder changes the controller's authority, so it gets a thin wake.
-      const pre = new Map<string, string | null>(
-        moves.map((mv) => [
-          String(mv.sessionId),
-          state.getSession(String(mv.sessionId))?.folderId || null,
-        ])
-      );
-      state.railReorder(body || {});
-      try {
-        const listeners = await import('./listeners.js');
-        for (const mv of moves) {
-          const sid = String(mv.sessionId);
-          const before = pre.get(sid) || null;
-          const after = state.getSession(sid)?.folderId || null;
-          if (before === after) continue;
-          const sess: any = state.getSession(sid);
-          const label = sess?.metadata?.ticket || sess?.title || sid;
-          const beforeCtl = before ? state.getFolder(before)?.controllerSessionId : null;
-          const afterCtl = after ? state.getFolder(after)?.controllerSessionId : null;
-          if (afterCtl && afterCtl !== sid)
-            listeners.enqueueWake(
-              afterCtl,
-              `adopted: session ${sid} ("${label}") joined your project folder — you can task it now`,
-              `adopt:${sid}`
-            );
-          if (beforeCtl && beforeCtl !== sid && beforeCtl !== afterCtl)
-            listeners.enqueueWake(
-              beforeCtl,
-              `removed: session ${sid} ("${label}") left your project folder — it is no longer yours to task`,
-              `remove:${sid}`
-            );
-        }
-      } catch {}
+      await applyRailReorder((await readBody(req)) as any);
       return json(res, { ok: true });
     }
     // Upgrade a folder to a PROJECT folder: spawn a dedicated controller session
@@ -7225,9 +7356,15 @@ export async function handle(
         const fam = (full ? state.listSessions({ archived }) : state.listSessionsForWire({ archived })).filter((x: any) => profiles.inFamily(rme as any, x));
         return json(res, fam);
       }
-      if (full) return json(res, state.listSessions({ archived }));
+      if (full) return json(res, state.listSessions({ archived }).map(state.withComputed));
       const list = state.listSessionsForWire({ archived });
       return json(res, Number(u.searchParams.get('wire')) >= WIRE_V2 ? list.map(slimHeavy) : list);
+    }
+    if (p === '/__api/search' && m === 'GET') {
+      if (!maySearch((req as any).auth ?? null) || restrictedCaller(req)) return json(res, { error: 'search is not open to this caller' }, 403);
+      // A helper is not a session of the list, so the search does not find it (docs/SPEC.md "Sub-agents").
+      const exists = (x: string) => !!state.getSession(x);
+      return json(res, search(u.searchParams.get('q') || '', u.searchParams.get('chats') === '1', state.listSessions({ archived: true }).filter((x) => !masterOf(x, exists))));
     }
     // The ticket launcher's plan panel: the worktree, branch and (reserved) port a
     // `provision` launch will get. Re-post with the returned `reservation` to keep
@@ -7274,6 +7411,14 @@ export async function handle(
         if (typeof body.profile === 'object' && 'connections' in body.profile) return json(res, { error: 'connections are set in a named profile, by an admin' }, 403);
       }
       const callerSid = (req as any).auth?.kind === 'session' ? String((req as any).auth.sessionId) : null;
+      // One level (decision 20): a helper starts no session of its own, and nobody starts a child under a helper.
+      {
+        const exists = (x: string) => !!state.getSession(x);
+        const caller = callerSid ? state.getSession(callerSid) : null;
+        const under = body.master ? state.getSession(String(body.master)) : null;
+        if ((caller && masterOf(caller, exists)) || (under && body.kind && masterOf(under, exists)))
+          return json(res, { error: 'a sub-agent cannot start another session or sub-agent: report to the session that started you (report_to_master)' }, 403);
+      }
       // Permissions adjusted for this one session: a policy, so an admin person's alone; only on top of a profile.
       if (body.adjust !== undefined) {
         const bad = adjustRefusal(req, body.adjust, body.profile);
@@ -7328,6 +7473,7 @@ export async function handle(
         body.kind === 'mutating' || body.kind === 'readonly' || body.kind === 'full'
           ? body.kind
           : null;
+      const helperKind = !!body.master && !!kind && HELPER_KINDS.has(kind);
       if (body.master && kind) {
         const wired =
           kind === 'full'
@@ -7335,7 +7481,8 @@ export async function handle(
             : await wireWorker(String(body.master), kind, body);
         if ('deferred' in wired) return json(res, wired); // at-capacity → no session
         body.cwd = wired.cwd;
-        body.permissionMode = wired.permissionMode;
+        // A helper never gets more rights than the session it works for (decision 23).
+        body.permissionMode = kind === 'full' ? wired.permissionMode : capPermission(wired.permissionMode, state.getSession(String(body.master))?.claude?.permissionMode);
         body.metadata = { ...(body.metadata || {}), ...wired.metadata };
         if ((wired.metadata as any)?.forkPending) hostMd.forkPending = (wired.metadata as any).forkPending;
       }
@@ -7382,6 +7529,7 @@ export async function handle(
       if (body.trial === true) body.metadata = { ...(body.metadata || {}), trialUntil: Date.now() + TRIAL_MS };
       const s = state.createSession({
         title: body.title,
+        titleSource: isPerson(req) && !body.metadata?.ticket ? 'owner' : 'agent',
         cwd: body.cwd,
         permissionMode: body.permissionMode,
         metadata: body.metadata,
@@ -7395,7 +7543,8 @@ export async function handle(
         // isolated runs, ticket sessions). The dispatch path below still wins
         // when both are given — spawning a master/kind child always lands it
         // in that master's project folder.
-        folderId: body.folderId,
+        // A helper (kind mutating | readonly) is in no folder: it shows in its session, not in the list (decision 22).
+        folderId: helperKind ? undefined : body.folderId,
         folderName: body.master && kind ? undefined : body.folderName,
         // Restricted run mode: only passed when the caller asked for (or is under) one — undefined keeps Full as is.
         ...(body.profile !== undefined && body.profile !== null ? { profile: body.profile } : {}),
@@ -7430,10 +7579,12 @@ export async function handle(
         } catch {}
       }
       if (body.master && kind) {
-        // Spawning children makes the master a project-folder controller; the
-        // new child lands inside its folder (tree mode's replacement).
-        const pf = ensureProjectFolder(String(body.master));
-        if (pf) state.patchSession(s.id, { folderId: pf.id });
+        // A full child makes the master a project-folder controller and lands inside its folder. A helper does neither:
+        // starting a helper must not turn a session into a project (decision 22).
+        if (!helperKind) {
+          const pf = ensureProjectFolder(String(body.master));
+          if (pf) state.patchSession(s.id, { folderId: pf.id });
+        }
         // Auto-arm the worker watchdog (crash/stall backstop) targeting the master.
         try {
           const listeners = await import('./listeners.js');
@@ -7470,8 +7621,8 @@ export async function handle(
       // RESUME: ?fields=changesExplanations,claude.capabilities — just the heavy
       // parts the cockpit fetches on demand for the OPEN session (an old host
       // ignores the param and returns everything, which the client also reads).
-      if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(s, u.searchParams.get('fields')!));
-      if (m === 'GET') return json(res, s);
+      if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(state.withComputed(s), u.searchParams.get('fields')!));
+      if (m === 'GET') return json(res, state.withComputed(s));
       if (m === 'PATCH') {
         let body = (await readBody(req)) as any;
         // Restricted run mode: its own cockpit fields only — never archive/folder/action, never an authority key.
@@ -7517,6 +7668,13 @@ export async function handle(
         // host acts on when the owner presses the button — they are raised by the host's routes only, never PATCHed in.
         if (body.action && typeof body.action === 'object' && [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, 'review', ...HOST_KINDS, ...(restrictedCaller(req) ? [CALL_QUESTION_KIND] : [])].includes(String((body.action as any).kind)))
           return json(res, { error: 'this card is raised by the host only' }, 403);
+        // A name the owner wrote is theirs until they release it. Any other one, an agent may change.
+        delete body.titleSource;
+        if (typeof body.title === 'string') {
+          const person = isPerson(req);
+          if (!person && s.titleSource === 'owner') delete body.title;
+          else body.titleSource = person ? 'owner' : 'agent';
+        }
         const updated = state.patchSession(id, body);
         if (body.archived === true && !wasArchived) {
           const cleanup = await onArchived(s, u.searchParams.get('runCleanup') === 'true');
@@ -7726,7 +7884,8 @@ export async function handle(
       const rmeT = restrictedCaller(req);
       if (rmeT && (from !== rmeT.id || !profiles.mayMessage(rmeT as any, s as any))) return json(res, { error: 'restricted session: it may only task its own children, as itself' }, 403);
       const folder = s.folderId ? state.getFolder(s.folderId as string) : null;
-      if (!folder || folder.controllerSessionId !== from)
+      const ownHelper = masterOf(s, (x) => !!state.getSession(x)) === from; // a session tasks its own helpers
+      if (!ownHelper && (!folder || folder.controllerSessionId !== from))
         return json(
           res,
           { error: `not authorized: session ${id} is not in your project folder` },
@@ -7862,21 +8021,9 @@ export async function handle(
         : [];
       if (!text.trim() && !attachments.length)
         return badRequest(res, 'text or attachments required');
-      // MODS prompt.submit: Claude runs the mods itself; for every other engine the host is the adapter — the
-      // prompt goes through the mods here, before the engine sees it.
-      let sendText = text;
-      if (text.trim() && (await import('./lib/oneshot.js')).sessionEngine(s) !== 'claude') {
-        const mods = await import('./mods.js');
-        if (mods.hasMods()) {
-          const out = await mods.promptSubmit(modsCtx(s), text);
-          if ('drop' in out) {
-            claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: 'Prompt dropped by a mod', body: out.drop });
-            return json(res, { error: `Prompt dropped by a mod: ${out.drop}`, mod: true }, 403);
-          }
-          if (out.text !== text) claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: 'Prompt rewritten by a mod', body: 'The agent got the rewritten prompt.' });
-          sendText = out.text;
-        }
-      }
+      const modded = await throughMods(s, text);
+      if ('drop' in modded) return json(res, { error: `Prompt dropped by a mod: ${modded.drop}`, mod: true }, 403);
+      const sendText = modded.text;
       try {
         claude.sendMessage(id, sendText, attachments);
       } catch (e) {
@@ -8869,12 +9016,31 @@ export async function handle(
     if (sub === 'ui' && m === 'POST') {
       const body = (await readBody(req, 256e3)) as any;
       const ui = typeof body.ui === 'string' ? body.ui : '';
-      if (!ui.trim()) return badRequest(res, 'ui (OpenUI Lang source) required');
-      if (ui.length > OPENUI_MAX_CHARS) return badRequest(res, `ui too long (${ui.length} > ${OPENUI_MAX_CHARS} chars)`);
-      if (!/^\s*root\s*=/m.test(ui)) return badRequest(res, 'ui must define `root = Stack([...])`');
+      const bad = uiProblem(ui);
+      if (bad) return badRequest(res, bad);
       const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : undefined;
       const ev = claude.appendChat(id, { kind: 'openui', ui, ...(title ? { title } : {}) });
       return json(res, { ok: true, event_id: ev.id }, 201);
+    }
+    // ---- the side of the session: the agent's own cards (panel-cards.ts) ----
+    if (sub === 'overview' && m === 'GET') return json(res, { cards: s.panelCards || [] });
+    if (parts[3] === 'panel-cards' && parts[4] && (m === 'PUT' || m === 'DELETE')) {
+      const owner = isPerson(req);
+      if (!owner && auth.callerSession(req, (req as any).auth ?? null) !== id) return json(res, { error: 'a session shows its own cards only' }, 403);
+      if (m === 'DELETE') {
+        const left = panelCards.dropCard(s, parts[4], owner);
+        if (left) state.setStanding(id, left);
+        return left ? json(res, { ok: true }) : notFound(res, 'no such card');
+      }
+      const body = (await readBody(req, 256e3)) as any;
+      const ui = typeof body.ui === 'string' ? body.ui : '';
+      const title = brief.cleanLine(body.title, 60);
+      const bad = title ? uiProblem(ui) : 'title required';
+      if (bad) return badRequest(res, bad);
+      const r = panelCards.putCard(s, { id: parts[4], title, ui }, new Date().toISOString());
+      if ('error' in r) return json(res, { error: r.error }, r.status);
+      state.setStanding(id, r.patch);
+      return json(res, { ok: true });
     }
     // ---- Published artifacts (A1) — publish_artifact tool + card buttons ----
     if (sub === 'artifacts' && m === 'GET') return json(res, artifacts.list(id));
@@ -9037,6 +9203,8 @@ export async function handle(
       return json(res, { ok: true, path: real, warning: 'this session now runs that folder\'s git config, hooks, package scripts and binaries with your rights; host-side git there stays sandboxed' });
     }
     if (sub === 'interrupt' && m === 'POST') {
+      // Stopping a session stops the helpers that work for it (decision 23). The engine's own stop with its turn.
+      for (const c of state.hostHelpersOf(id)) if (!c.archived && c.claude?.state !== 'idle') claude.interrupt(c.id);
       return json(res, { ok: claude.interrupt(id) });
     }
     // Kill + respawn the claude proc in place (--resume) — worktree, metadata
@@ -9125,6 +9293,39 @@ export async function handle(
         return json(res, { error: error.message }, 500);
       }
     }
+    // The session continues on another engine (server/engine-switch.ts). The owner decides this, never a session.
+    if (sub === 'engine' && (m === 'GET' || m === 'POST')) {
+      const sw = await import('./engine-switch.js');
+      if (m === 'GET') return json(res, sw.engineChoices(id));
+      if (auth.callerSession(req, (req as any).auth ?? null)) return json(res, { error: 'only the owner switches the engine of a session' }, 403);
+      const { engine, model } = (await readBody(req)) as any;
+      try {
+        return json(res, { ok: true, session: state.toWireSession(await sw.switchEngine(id, { engine, model })) });
+      } catch (e) {
+        const { message, status = 500, code } = e as Error & { status?: number; code?: string };
+        return json(res, { error: message, ...(code ? { code } : {}) }, status);
+      }
+    }
+    // Editing a sent message, its versions, and a new session from it (server/rewind.ts). The owner's alone, never a session's.
+    if ((sub === 'edit' && (m === 'GET' || m === 'POST')) || ((sub === 'version' || sub === 'fork') && m === 'POST')) {
+      if (auth.callerSession(req, (req as any).auth ?? null)) return json(res, { error: 'only the owner edits or forks a conversation' }, 403);
+      const rw = await import('./rewind.js');
+      try {
+        if (m === 'GET') return json(res, await rw.editInfo(id, Number(u.searchParams.get('seq'))));
+        const body = (await readBody(req)) as any;
+        if (sub === 'fork') return json(res, state.toWireSession(await rw.forkSession(id, body)), 201);
+        if (sub === 'version') rw.showVersion(id, body);
+        else {
+          const modded = await throughMods(s, typeof body.text === 'string' ? body.text : '');
+          if ('drop' in modded) return json(res, { error: `Prompt dropped by a mod: ${modded.drop}`, mod: true }, 403);
+          await rw.editMessage(id, { seq: body.seq, text: modded.text });
+        }
+        return json(res, { ok: true, session: state.toWireSession(s) });
+      } catch (e) {
+        const { message, status = 500, code, budget } = e as Error & { status?: number; code?: string; budget?: unknown };
+        return json(res, { error: message, ...(code ? { code } : {}), ...(budget ? { budget } : {}) }, status);
+      }
+    }
     if (sub === 'account' && m === 'POST') {
       const { accountId } = (await readBody(req)) as any;
       try {
@@ -9150,7 +9351,7 @@ export async function handle(
         const beforeSeq = Number(u.searchParams.get('before')) || Infinity;
         return json(res, (claude as any).getChatPage(id, { limit, beforeSeq, clip }));
       }
-      const evs = claude.getChat(id, Number(u.searchParams.get('since')) || 0);
+      const evs = claude.chatSince(id, Number(u.searchParams.get('since')) || 0);
       return json(res, clip ? (claude as any).clipEvents(evs, clip) : evs);
     }
     if (sub === 'cleanup' && m === 'GET') {
@@ -9245,6 +9446,21 @@ export async function handle(
       }
       return json(res, { ok: true, master, delivered: 'queued' });
     }
+    // The helpers of a session (docs/SPEC.md "Sub-agents"): the list, one helper with what it said, and a stop.
+    if (sub === 'subagents' && m === 'GET') return json(res, { subagents: state.subagentsOf(s) });
+    const subm = /^subagents\/([^/]+)(\/stop)?$/.exec(sub);
+    if (subm) {
+      const helper = state.subagentsOf(s).find((x) => x.id === subm[1]);
+      if (!helper) return notFound(res, `no such sub-agent: ${subm[1]}`);
+      if (!subm[2] && m === 'GET')
+        return json(res, { subagent: helper, ...(helper.native ? { events: subagents.helperLog(id, helper.id) } : { session: helper.id }) });
+      if (subm[2] && m === 'POST') {
+        // The engine runs its own helpers inside the session's turn: only stopping the session stops them.
+        if (helper.native) return json(res, { error: 'the engine runs this helper: stop the session to stop it', reason: 'native' }, 409);
+        return json(res, { ok: claude.interrupt(helper.id) });
+      }
+      return notFound(res);
+    }
     // Dispatcher: bounded read for the Orchestration tab — the plan + per-child
     // summaries. NEVER reads a worker's chat (the one hard rule).
     if (sub === 'orchestration' && m === 'GET') {
@@ -9253,7 +9469,7 @@ export async function handle(
         .listSessions({ archived: true })
         .filter((c: any) => c.metadata?.master === id)
         .map(childSummary);
-      return json(res, { id, plan, ...(planError ? { planError } : {}), children });
+      return json(res, { id, plan, ...(planError ? { planError } : {}), children, outputs: outputsOf(s) });
     }
     if (sub === 'open-editor' && m === 'POST') {
       // Open the session's worktree (or cwd) in the local desktop editor. The
@@ -9340,6 +9556,37 @@ export async function handle(
       const { status, ...payload } = r;
       return json(res, payload, status || 200);
     }
+    // ---- where the session stands (session-state.ts) ----
+    if (sub === 'outcome' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (auth.callerSession(req, me) !== id && !(auth.isAdmin(me) && !auth.callerSession(req, me))) return json(res, { error: 'a session declares its own outcome only' }, 403);
+      const body = (await readBody(req)) as any;
+      const own = body?.stateId ? ownStates.ownStates().find((x) => x.id === body.stateId) : null;
+      if (body?.stateId && !own) return badRequest(res, `no such state: ${brief.cleanLine(String(body.stateId), 40)}. ${ownStates.describeOwn() || 'The owner has no states of their own.'}`);
+      const kind = own ? KIND_OF_GROUP[own.group] : body?.kind;
+      if (!['needs_answer', 'waiting', 'finished'].includes(kind)) return badRequest(res, 'kind must be needs_answer, waiting or finished');
+      const ask = brief.cleanLine(body.ask, 300);
+      const on = brief.cleanLine(body.on, 200);
+      state.setStanding(id, { outcome: { kind, ...(own ? { stateId: own.id } : {}), ...(ask ? { ask } : {}), ...(on ? { on } : {}), atSeq: claude.chatSeq(id) } });
+      return json(res, { ok: true });
+    }
+    if ((sub === 'seen' || sub === 'title/auto' || sub === 'state') && !isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+    if (sub === 'seen' && m === 'POST') {
+      const at = new Date().toISOString();
+      state.setStanding(id, { seenAt: at });
+      return json(res, { ok: true, seenAt: at });
+    }
+    if (sub === 'title/auto' && m === 'POST') {
+      state.setStanding(id, { titleSource: 'auto' });
+      return json(res, brief.refresh(id, { newName: true, manual: true }));
+    }
+    if (sub === 'state' && m === 'PUT') {
+      const body = (await readBody(req)) as any;
+      const stateId = body?.stateId == null ? null : String(body.stateId);
+      if (stateId && !ownStates.groupOf(stateId)) return badRequest(res, 'no such state');
+      state.setStanding(id, { ownerState: stateId ? { stateId, at: new Date().toISOString() } : null });
+      return json(res, { ok: true, sessionState: state.sessionStateOf(state.getSession(id)!) });
+    }
     // ---- status summary ----
     // Enable + generate (first run reads the whole transcript). body.autoUpdate
     // seeds the checkbox.
@@ -9353,7 +9600,8 @@ export async function handle(
         atSeq: s.statusSummary?.atSeq ?? 0,
       });
       try {
-        return json(res, claude.summarizeSession(id, { full: !s.statusSummary }));
+        state.setBriefOff(id, false);
+        return json(res, brief.refresh(id, { full: !s.brief && !s.statusSummary?.text, manual: true }));
       } catch (e) {
         return badRequest(res, (e as Error).message);
       }
@@ -9361,7 +9609,7 @@ export async function handle(
     // Regenerate now (fold the delta; ?full=true forces a fresh whole-transcript read).
     if (sub === 'summary/update' && m === 'POST') {
       try {
-        return json(res, claude.summarizeSession(id, { full: u.searchParams.get('full') === 'true' }));
+        return json(res, brief.refresh(id, { full: u.searchParams.get('full') === 'true', manual: true }));
       } catch (e) {
         return badRequest(res, (e as Error).message);
       }
@@ -9375,24 +9623,29 @@ export async function handle(
         tldr: typeof body.tldr === 'string' ? body.tldr : undefined,
         atSeq: Number.isFinite(body.atSeq) ? Number(body.atSeq) : s.statusSummary?.atSeq ?? 0,
       });
+      // The list and the side read the brief, so what the agent wrote itself shows there too, until the next call folds it in.
+      const tldr = brief.cleanLine(body.tldr || text, 500);
+      if (s.brief && tldr) state.setStanding(id, { brief: { ...s.brief, tldr, at: new Date().toISOString() } });
       return updated ? json(res, { ok: true }) : notFound(res);
     }
     // Toggle auto-update without regenerating.
     if (sub === 'summary' && m === 'PATCH') {
       const body = (await readBody(req)) as any;
-      let updated: unknown = s.statusSummary ? s : null;
+      let updated: unknown = s.statusSummary || s.brief ? s : null;
       if ('autoUpdate' in body) updated = state.setSummaryAutoUpdate(id, !!body.autoUpdate);
       if (typeof body.lang === 'string') {
-        updated = state.setSummaryLang(id, body.lang === 'en' || body.lang === 'he' ? body.lang : 'auto');
+        updated = state.setSummaryLang(id, body.lang);
         // Regenerate in the new language (full, so a Hebrew brief isn't folded
         // into an English one or vice-versa) so the switch is immediately visible.
-        if (updated) { try { claude.summarizeSession(id, { full: true }); } catch {} }
+        if (updated) { brief.refresh(id, { full: true, manual: true }); }
       }
       return updated ? json(res, { ok: true }) : notFound(res, 'no summary to toggle');
     }
     // Turn the feature off.
     if (sub === 'summary' && m === 'DELETE') {
+      brief.forget(id);
       state.clearStatusSummary(id);
+      state.setBriefOff(id, true);
       return json(res, { ok: true });
     }
     if (sub === 'changes/explain' && m === 'POST') {

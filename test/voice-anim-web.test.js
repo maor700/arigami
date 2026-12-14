@@ -87,6 +87,7 @@ beforeAll(async () => {
   ({ renderToStaticMarkup: render } = await import(path.join(ROOT, 'web/node_modules/react-dom/server.js')));
   lvl = await import(web('lib/audioLevel.js'));
   prefs = await import(web('lib/prefs.js'));
+  prefs.setPrefs({ language: 'en' }); // lib/effort.js keeps its labels in the language of its first import, for every file of the run
   speak = await import(web('lib/speak.js'));
   voice = await import(web('lib/voice.js'));
   handsfree = await import(web('lib/handsfree.js'));

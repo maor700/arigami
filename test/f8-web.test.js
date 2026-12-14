@@ -70,8 +70,9 @@ test('Launcher source: the ticket tab is always there but never the default with
 
 test('Rail source: Pending/Triggers and Usage are hidden until a session exists', () => {
   const src = fs.readFileSync(web('components/Rail.jsx'), 'utf8');
-  expect(src).toMatch(/\{\(serverCount > 0 \|\| \(pending \|\| \[\]\)\.length > 0\) && \(\s*<PendingSection/);
-  expect(src).toMatch(/\{serverCount > 0 && <UsageMini/);
+  const footer = fs.readFileSync(web('components/rail/RailFooter.jsx'), 'utf8');
+  expect(src).toContain('const hasQueue = pending?.length > 0 || (serverCount > 0 && (triggers?.length > 0 || queue?.autoplay));');
+  expect(footer).toMatch(/\{serverCount > 0 && <UsageMini/);
 });
 
 test('one-engine gate + P1-11: Start needs either engine; usage, Connections and Health are not Claude-only', () => {
@@ -80,7 +81,7 @@ test('one-engine gate + P1-11: Start needs either engine; usage, Connections and
   expect(setup).toMatch(/<EngineConnect /); // the engines as equal cards
   expect(fs.readFileSync(web('components/setup/EngineConnect.jsx'), 'utf8')).toMatch(/id: 'codex'.*flow: 'codex'/);
   expect(fs.readFileSync(web('components/Wizard.jsx'), 'utf8')).toMatch(/ENGINE_STEPS\.has\(step\.id\)/);
-  const rail = fs.readFileSync(web('components/Rail.jsx'), 'utf8');
+  const rail = fs.readFileSync(web('components/rail/RailFooter.jsx'), 'utf8');
   expect(rail).toMatch(/activeProvider !== 'claude'/); // codex and gemini read their own provider's active account
   expect(rail).toMatch(/<UsageMini usage=\{activeUsage\} provider=\{activeProvider\} \/>/);
   expect(fs.readFileSync(web('components/settings/Connections.jsx'), 'utf8')).toMatch(/OWN_SECTION = new Set\(\[[^\]]*'codex'/);

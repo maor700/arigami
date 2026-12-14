@@ -171,7 +171,7 @@ test('manual: request_setup blocks, card posted, human POSTs the payload → age
   expect(card.requestId).toBe(card.id);
   const s = (await api('GET', `/__api/sessions/${sid}`)).json;
   expect(s.claude.state).toBe('awaiting-input');
-  expect(s.claude.setupRequest).toEqual({ id: card.id, capability: 'identity' });
+  expect(s.claude.setupRequest).toMatchObject({ id: card.id, capability: 'identity' });
   expect((await api('GET', `/__api/setup/pending?session=${sid}`)).json.pending.map((p: any) => p.id)).toEqual([card.id]);
 
   // The connect-identity skill (or the human) lands the identity through the manual route.

@@ -115,7 +115,7 @@ virtual path `agents/<slug>/…`).
 
 ## Web
 
-- **Rail → Team** (`TeamSection` in `Rail.jsx`): collapsible, rendered below folders/free
+- **Rail → Team** (`TeamSection` in `rail/TeamSection.jsx`): collapsible, rendered below folders/free
   sessions and above archived (hidden while searching). Row = emoji avatar in the agent color,
   name, status (`working` when any live session of the agent is mid-turn, else its **work**-session
   count / `idle`), skills line, ⋯ → home / runs / persona. Click → the **agent surface**
@@ -711,7 +711,7 @@ doing.* Tabs (horizontal, scrollable on a phone; each deep-linkable):
 
 | tab | |
 |---|---|
-| **Home** | the DM chat, embedded (`AgentHomeChat` in `SessionView.jsx`: transcript + composer, no tab bar, no `claude-code` header). Opening the tab is what get-or-creates the home session |
+| **Home** | the DM chat, embedded (`AgentHomeChat` in `session/ChatTab.jsx`: transcript + composer, no tab bar, no `claude-code` header). Opening the tab is what get-or-creates the home session |
 | Persona / Memory / Connections / Routine / Activity | A1–A3, unchanged (Activity lost its sessions list to Runs) |
 | **Runs** | every session born from the agent with its state and cost — `sessions[]` of `GET /agents/:slug/activity` now carries `tokens`/`costUsd`/`turns` per session, summed over the WHOLE ledger so an old run still shows what it cost |
 

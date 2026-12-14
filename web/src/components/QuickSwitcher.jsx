@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Truncate } from './Truncate.jsx';
 import { Command as CommandIcon } from 'lucide-react';
 import { Dot, sessionLabel } from './ui.jsx';
-import { needsAttention } from '../lib/store.js';
+import { needsOwner } from './session-state/look.js';
 import { useT } from '../lib/i18n.js';
 import { Icon } from '../lib/icons.js';
 import { StatusDot } from './ui/badge.jsx';
@@ -52,7 +52,7 @@ export default function QuickSwitcher({ sessions, selectedId, onSelect, onClose,
   const sessionsGroup = sessionMatches.length > 0 && (
     <CommandGroup heading={t('rail.sessionsGroup')} key="sessions">
       {sessionMatches.map((s) => {
-        const attn = needsAttention(s);
+        const attn = needsOwner(s);
         const working = s.claude?.state === 'working';
         return (
           <CommandItem key={`s:${s.id}`} value={`s:${s.id}`} onSelect={run(() => onSelect(s.id))} data-palette-session={s.id}>

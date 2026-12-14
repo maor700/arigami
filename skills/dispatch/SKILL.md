@@ -1,5 +1,5 @@
 ---
-description: Arigami master/worker orchestration — decompose a large task into a tree of worker sessions, spawn them (read-only or mutating-with-worktree), read thin results, decide what's next, and integrate. One skill, role-branched: you act master-side toward children and worker-side toward your parent, possibly both at once. Loaded by any session that needs to farm work out, or that was spawned as a worker.
+description: Arigami master/worker orchestration — decompose a large task into workers (sub-agents of your session, one level), spawn them (read-only or mutating-with-worktree), read thin results, decide what's next, and integrate. One skill, role-branched: you act master-side toward your workers, or worker-side toward your master. Loaded by any session that needs to farm work out, or that was spawned as a worker.
 argument-hint: [task description, if you are the root master]
 slash: plan
 ---
@@ -11,10 +11,24 @@ You are running inside a Arigami session (`ARIGAMI_SESSION_ID` is set and the
 child sessions ("workers")**, manage them, and decide what to do as results land.
 
 **There is no "master" role you invoke.** Dispatching a worker *automatically
-makes you its master* — the host stamps you as the parent at spawn time. This is
-recursive: a worker that farms out part of *its* job becomes a master too. The
-result is a **tree of any depth**. You may be both a worker (to your parent) and a
-master (to your children) at once.
+makes you its master* — the host stamps you as the parent at spawn time.
+
+A worker is a **sub-agent** of its master, **one level** below it:
+- It is not a row of the session list, it is in no project folder, and starting
+  it does not make the master a project. The owner sees it in the "Sub-agents"
+  card of the master's side, and the master's chat gets one line when it starts.
+- A worker **cannot** start a session or a worker. The host refuses (403). When
+  a subtask is too big, the worker reports `blocked` with a proposed split, and
+  the master spawns the parts.
+- A worker never gets more rights than its master: its permission mode is the
+  lower of the two, and a restricted master's worker is restricted too.
+- Stopping the master stops its workers. Archiving or deleting the master
+  archives them (their records and worktrees stay).
+- When a worker needs the owner (a permission, a question), the master's session
+  shows "approve" with the worker's name, and the owner answers it from there.
+
+For work that must be a project (sessions the owner sees in the list, each with
+its own skill), use `kind: "full"` and the project-manager skill instead.
 
 If `$ARGUMENTS` contains a task, you are the **root master** — start at *Master
 protocol*. If your `metadata.subtask` is set (check `list_sessions`), you were
@@ -73,6 +87,7 @@ file + one `list_sessions` poll filtered to `metadata.master == me`**.
   "nodes": [
     {
       "id": "find-callsites",     // unique; names the worker's branch/worktree
+      "title": "Find every caller of foo", // what the owner reads, in the owner's language
       "desc": "locate every call site of foo()",
       "kind": "readonly",         // readonly | mutating
       "deps": [],                 // node ids that must be terminal (done) first
@@ -86,6 +101,11 @@ file + one `list_sessions` poll filtered to `metadata.master == me`**.
   ]
 }
 ```
+
+**Write a `title` for every node.** The owner reads it in the project view: 3 to 8
+words, in the language the owner writes in, and what the task gives, not how. No ids,
+no branch names. `task` is the goal of the whole job, one sentence in the same
+language.
 
 **Ready-set is computed mechanically, never eyeballed:**
 ```
@@ -109,8 +129,8 @@ context thin is the whole point.
    `readonly` (search/analysis, no edits) or `mutating` (edits in its own
    worktree). Write `ORCHESTRATION.json` to your cwd — with `"master": "<your
    session id>"` at the top level, or name the file `ORCHESTRATION.<your session
-   id>.json` when other controllers share your cwd (the cockpit's Orchestration
-   tab only shows a plan it can tie to you). Announce via `set_title` /
+   id>.json` when other controllers share your cwd (the cockpit's project view
+   only shows a plan it can tie to you). Announce via `set_title` /
    `set_status` / `set_progress` so the cockpit reflects the plan.
 
 2. **Loop — on each wake (or right after writing the plan):**
@@ -177,8 +197,8 @@ context thin is the whole point.
 5. **On error or block, STILL report** (`state:"error"` / `"blocked"`). Never hang
    on a permission prompt — escalate up by reporting; the master is the sole human
    interface.
-6. If you farmed out part of your work (you became a master too), aggregate your
-   children into **one** result before reporting up (results bubble).
+6. Do not try to farm out part of your work: `create_session` refuses a worker.
+   Report `blocked` with the split you propose, and your master spawns the parts.
 
 ---
 
@@ -211,8 +231,8 @@ The human may be on a phone, another machine or a tailnet — a
 
 ## Notes
 
-- Caps are global across the whole tree (`config.json` → `dispatcher.maxMutating` /
-  `maxReadOnly`). Depth never lets the fleet exceed them.
+- Caps are global across all sessions (`config.json` → `dispatcher.maxMutating` /
+  `maxReadOnly`).
 - **Watchdog (auto-armed).** When you spawn a worker the host arms a watchdog that
   wakes *you* if that worker **crashes** (its agent process dies) or **stalls** (no state
   change or report past `dispatcher.stallTimeoutSec`). Treat its wake like any
@@ -227,9 +247,12 @@ The human may be on a phone, another machine or a tailnet — a
   show it as-is (`url_internal` is the loopback form, host-box only).
 - Teardown: `delete_session` — the host stops the worker's processes and removes
   its worktree and branch, unless they hold work that exists nowhere else.
-- The cockpit shows the tree (Rail "Tree" mode) and a per-master **Orchestration
-  tab** (`GET /sessions/:id/orchestration`) — both render from `metadata` + the
-  plan, never from chat.
+- The cockpit shows your workers in the **Sub-agents** card beside your chat, and
+  your plan in a **project view** tab (`GET /sessions/:id/orchestration`): the
+  goal, what waits for the owner, what runs, what comes next and what is
+  finished. It renders from `metadata` + the plan, never from chat. A node you
+  marked `done` stays open there while its branch waits for the owner or for a
+  merge.
 
 ## Missing capability → `needs_setup` → `request_setup` (JIT setup)
 

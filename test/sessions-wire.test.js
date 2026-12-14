@@ -32,7 +32,7 @@ test('listSessionsForWire slims capabilities and caps finished summaries; the fu
       'liveSummaryLen:w(live.id).metadata.result.summary.length,liveTrunc:w(live.id).metadata.result.summaryTruncated,' +
       'shortSummary:w(short.id).metadata.result,' +
       'keys:Object.keys(w(done.id)),' +
-      'sameObjWhenNothingToSlim:w(short.id)===st.getSession(short.id),' +
+      'nothingElseChanged:Object.keys(w(short.id)).filter(k=>w(short.id)[k]!==st.getSession(short.id)[k]).sort(),' +
       '});',
     { ARIGAMI_DIR: dir, ARIGAMI_PORT: '' }
   );
@@ -56,7 +56,8 @@ test('listSessionsForWire slims capabilities and caps finished summaries; the fu
   // Everything the rail/folders need is still on the wire record.
   for (const k of ['id', 'title', 'color', 'status', 'cwd', 'archived', 'tabs', 'activeTabId', 'metadata', 'progress', 'claude', 'createdAt', 'updatedAt'])
     expect(o.keys).toContain(k);
-  expect(o.sameObjWhenNothingToSlim).toBe(true);
+  // With nothing to slim, only what the host computes on every send differs from the record.
+  expect(o.nothingElseChanged).toEqual(['brief', 'sessionState', 'subagents']);
 });
 
 // ?full=1 (host-mcp list_sessions): bearer/internal principals may read the

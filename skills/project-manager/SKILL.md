@@ -59,9 +59,15 @@ Spawn children with `create_session({ kind: "full", skill, prompt, metadata, tit
   report_to_master."*
 - `{deferred:true, reason:"at-capacity"}` → the fleet cap is full. Do NOT retry
   in a loop; keep the node ready and launch on your next wake.
-- Thin dispatch workers (`kind: "mutating" | "readonly"`) are still available
-  for cheap scans/analysis that don't deserve a full session — see the dispatch
-  skill. Prefer `full` for anything the human will want to review.
+- Only `full` children join the project. Thin dispatch workers
+  (`kind: "mutating" | "readonly"`) are **sub-agents** of the session that
+  starts them: they are not in the project folder or the session list, they show
+  in the "Sub-agents" card of that session's side, they cannot start anything,
+  and they never get more rights than that session. Use them for cheap
+  scans/analysis that don't deserve a full session — see the dispatch skill.
+  Prefer `full` for anything the human will want to review.
+- A `full` child is an ordinary session, so it may start sub-agents of its own.
+  Their results come back through that child, not to you.
 
 ## Communication paths (rigid)
 
@@ -82,7 +88,10 @@ pointers to branches/files — never pasted file contents.
    `ORCHESTRATION.<your session id>.json` in your cwd (same schema as the
    dispatch skill; project controllers all share the repos dir, so a plain
    `ORCHESTRATION.json` is ambiguous — if you do use it, put `"master":
-   "<your session id>"` at its top level) — your
+   "<your session id>"` at its top level). Write `task` (the goal, one sentence)
+   and a `title` for every node (3 to 8 words, what the task gives) in the
+   language the human writes in: they read both in the project view beside your
+   chat, where an id like `fix-cart-2` says nothing. Your
    chat is scratch; the file + one `list_sessions` poll is how you rebuild state
    after any wake or compaction.
 2. **Adopt the existing members.** For each current member, `task_session` it a

@@ -227,7 +227,7 @@ test('#5 budget: after the cap and its one final warning, the next TURN is refus
   // turns already (the share answers), so push it over and wait for the warning.
   const ledger = (): any[] =>
     fs.existsSync(path.join(dir, 'agents', 'nili', 'activity.jsonl'))
-      ? fs.readFileSync(path.join(dir, 'agents', 'nili', 'activity.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      ? fs.readFileSync(path.join(dir, 'agents', 'nili', 'activity.jsonl'), 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) // polled while the host writes it
       : [];
   while (!ledger().some((e) => e.kind === 'budget')) {
     const r = await api('POST', `/__api/sessions/${niliSession}/message`, { text: 'more' });

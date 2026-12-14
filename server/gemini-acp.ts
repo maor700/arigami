@@ -22,7 +22,9 @@ import { policyFor, isRestrictive, serverTouched, checkToolCall } from './agent-
 import { openPermission, dismissPermission } from './api.js';
 import type { PermissionResult } from './api.js';
 import { onTurnEnd } from './codex.js';
-import { appendChat, getChat, describeAttachment, noteMcpResult, updateUsage, noteTurnUsage, recordTurn, mcpServersFor, memoryBootstrapPrefix } from './claude.js';
+import { helperOfCall, onGeminiTurnEnd, onHelperCall } from './gemini-subagents.js';
+import { logHelper } from './subagents.js';
+import { appendChat, getChat, describeAttachment, noteMcpResult, updateUsage, noteTurnUsage, recordTurn, mcpServersFor, memoryBootstrapPrefix, startOver } from './claude.js';
 import {
   requireAgy,
   agyLoggedIn,
@@ -65,6 +67,10 @@ interface ToolState extends ToolName {
   denied?: string;
   /** agy's ask_question: shown as the question card, answered by the next message */
   question?: boolean;
+  /** the session's helper that made the call (gemini-subagents.ts): it goes to the helper's view, not the chat */
+  helper?: string;
+  /** the call that started a helper */
+  starts?: boolean;
 }
 
 interface AcpState {
@@ -80,6 +86,8 @@ interface AcpState {
   running: boolean;
   /** prompts that arrived while one was running — the next turn */
   after: any[][];
+  /** goes in front of the next prompt: a new conversation took the place of one that could not be resumed */
+  lead: string;
   compacting: boolean;
   /** why a compaction is owed once the session is idle (auto-compact) */
   compactDue: string | null;
@@ -105,7 +113,7 @@ const states = new Map<string, AcpState>();
 
 function fresh(): AcpState {
   return {
-    proc: null, seq: 0, pending: new Map(), sessionId: null, ready: false, queue: [], running: false, after: [], compacting: false, compactDue: null, autoCompacted: false,
+    proc: null, seq: 0, pending: new Map(), sessionId: null, ready: false, queue: [], running: false, after: [], lead: '', compacting: false, compactDue: null, autoCompacted: false,
     turnStartedAt: 0, text: '', thought: '', tools: new Map(), servers: [], models: [], modelId: null, modeId: null, requests: new Map(), window: null, hookDenied: new Map(),
   };
 }
@@ -367,10 +375,18 @@ interface AcpClient {
   onUpdate(fn: (update: any) => void): void;
 }
 
-/** Run `fn` against a throwaway `agy acp` (permissions auto-approved), initialized; the process is killed afterwards. */
-export async function acpOnce<T>(opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; tag?: string }, fn: (c: AcpClient) => Promise<T>): Promise<T> {
+/** A folder for `--add-dir` whose hook refuses every tool call, reads included. */
+function noToolsDir(): string {
+  const dir = path.join(cfg.configDir!, 'gemini-no-tools');
+  fs.mkdirSync(path.join(dir, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.agents', 'hooks.json'), hooksJson(bunExecShell('policy', ['--agy', '--no-tools'])));
+  return dir;
+}
+
+/** Run `fn` against a throwaway `agy acp` (permissions auto-approved, unless `denyTools`), initialized; the process is killed afterwards. */
+export async function acpOnce<T>(opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; tag?: string; denyTools?: boolean }, fn: (c: AcpClient) => Promise<T>): Promise<T> {
   const bin = requireAgy();
-  const child = spawn(bin, agyAcpArgs(process.env, ['--dangerously-skip-permissions']), { cwd: opts.cwd, env: opts.env || geminiEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(bin, agyAcpArgs(process.env, opts.denyTools ? ['--add-dir', noToolsDir()] : ['--dangerously-skip-permissions']), { cwd: opts.cwd, env: opts.env || geminiEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
   supervise(child, opts.tag || 'gemini-acp');
   const pending = new Map<number, (r: any) => void>();
   const listeners: Array<(u: any) => void> = [];
@@ -392,7 +408,7 @@ export async function acpOnce<T>(opts: { cwd: string; env?: NodeJS.ProcessEnv; t
         pending.get(Number(j.id))?.(j.error ? { error: j.error } : { result: j.result });
         pending.delete(Number(j.id));
       } else if (j.id != null && j.method === 'session/request_permission') {
-        const allow = (j.params?.options || []).find((o: any) => o.kind === 'allow_once') || j.params?.options?.[0];
+        const allow = opts.denyTools ? null : (j.params?.options || []).find((o: any) => o.kind === 'allow_once') || j.params?.options?.[0];
         send({ jsonrpc: '2.0', id: j.id, result: { outcome: allow ? { outcome: 'selected', optionId: allow.optionId } : { outcome: 'cancelled' } } });
       } else if (j.id != null && j.method) {
         send({ jsonrpc: '2.0', id: j.id, error: { code: -32601, message: `arigami does not handle ${j.method}` } });
@@ -493,7 +509,11 @@ async function startSession(id: string, p: any): Promise<void> {
   let r = prev ? await rpc(st, 'session/resume', { sessionId: prev, cwd, mcpServers }) : await fresh();
   if (gone()) return;
   if (r.error && prev) {
-    appendChat(id, { kind: 'system', text: `⤷ gemini could not resume the previous conversation (${String(r.error.message).slice(0, 160)}) — started a new one` });
+    if (s.claude?.startsFrom) {
+      p.bootstrapInSystem = true;
+      st.lead = startOver(id);
+    }
+    else appendChat(id, { kind: 'system', text: `⤷ gemini could not resume the previous conversation (${String(r.error.message).slice(0, 160)}) — started a new one` });
     r = await fresh();
     if (gone()) return;
   }
@@ -547,6 +567,10 @@ function startPrompt(id: string, st: AcpState, input: any[]): void {
   st.running = true;
   st.turnStartedAt = Date.now();
   st.compacting = isCompact(input);
+  if (st.lead && !st.compacting) {
+    input = [{ type: 'text', text: st.lead }, ...input];
+    st.lead = '';
+  }
   setClaude(id, { state: 'working' });
   if (st.compacting) appendChat(id, { kind: 'system', text: `⤷ compacting the context${st.compactDue ? ` (${st.compactDue})` : ''}…` });
   if (st.compacting) st.compactDue = null;
@@ -609,9 +633,13 @@ function onPromptDone(id: string, st: AcpState, r: { result?: any; error?: any }
   flushText(id, st);
   // A tool the turn left without a final status (cancelled, or a command agy moved to the background).
   for (const [toolCallId, t] of st.tools) {
-    if (!t.done && !t.host && !t.question) appendChat(id, { kind: 'tool-result', toolUseId: toolCallId, content: t.denied || '', isError: !!t.denied });
+    if (t.done || t.host || t.question || t.starts) continue;
+    const row = { kind: 'tool-result' as const, toolUseId: toolCallId, content: t.denied || '', isError: !!t.denied };
+    if (t.helper) logHelper(id, t.helper, row);
+    else appendChat(id, row);
   }
   st.tools.clear();
+  onGeminiTurnEnd(id, !!r.error || String(r.result?.stopReason || '') === 'cancelled');
   const wasCompaction = st.compacting;
   st.running = false;
   st.compacting = false;
@@ -692,6 +720,16 @@ function toolOf(id: string, st: AcpState, u: any): ToolState {
     appendChat(id, { kind: 'tool-use', toolUseId: toolCallId, name: 'AskUserQuestion', input: questionInput(rawArgs) });
     return t;
   }
+  if (onHelperCall(id, toolCallId, raw, effectiveArgs, appendChat)) {
+    t.starts = true;
+    return t;
+  }
+  const helper = helperOfCall(id, toolCallId);
+  if (helper) {
+    t.helper = helper;
+    if (!t.host) logHelper(id, helper, { kind: 'tool-use', toolUseId: toolCallId, name: t.name, input: toolInput(t.name, effectiveArgs) });
+    return t;
+  }
   // Arigami's own tools show as UI (a badge, a card, a tab) — both halves of the raw call stay out of the transcript.
   if (!t.host) appendChat(id, { kind: 'tool-use', toolUseId: toolCallId, name: t.name, input: toolInput(t.name, effectiveArgs) });
   return t;
@@ -715,7 +753,9 @@ function onToolUpdate(id: string, st: AcpState, u: any): void {
   if (diff) setClaude(id, { turnDiff: { at: Date.now(), ...diff } } as any);
   const content = toolResultText(u) || (isError ? t.denied || 'failed' : '');
   if (t.server) noteMcpResult(id, t.server, { content, is_error: isError && !t.denied });
-  if (!t.host) appendChat(id, { kind: 'tool-result', toolUseId: String(u.toolCallId), content, isError });
+  if (t.starts || t.host) return;
+  if (t.helper) logHelper(id, t.helper, { kind: 'tool-result', toolUseId: String(u.toolCallId), content, isError });
+  else appendChat(id, { kind: 'tool-result', toolUseId: String(u.toolCallId), content, isError });
 }
 
 // ---- permission requests ------------------------------------------------------------
@@ -911,6 +951,7 @@ function acpBuildSpawn(s: Session, _opts: { resume: boolean; sessionId: string |
 
 const geminiDriver: EngineDriver = {
   id: 'gemini',
+  conversation: { resume: true, forkAt: null, replay: true }, // agy forks a whole conversation (session/fork), never up to a point
   prepare: acpPrepare,
   buildSpawn: acpBuildSpawn,
   handleEvent: acpHandleEvent,

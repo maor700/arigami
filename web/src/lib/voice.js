@@ -472,7 +472,7 @@ const summarizeActions = (actions) =>
   Array.isArray(actions) && actions.length ? `(did: ${actions.map((a) => a.type).join(', ')})` : '(ok)';
 
 // The session's open tabs as {id,title,type}, including the built-in Changes tab
-// — mirrors resolveTabs() in SessionView (kept inline to avoid importing a
+// — mirrors resolveTabs() in components/session/tabs.js (kept inline to avoid importing a
 // component module into this lib).
 function tabsOf(s) {
   if (!s) return [];

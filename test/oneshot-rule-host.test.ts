@@ -27,7 +27,7 @@ const until = async <T>(fn: () => Promise<T> | T, ms = 15000): Promise<T> => {
     await new Promise((r) => setTimeout(r, 100));
   }
 };
-const runs = (): any[] => (fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+const runs = (): any[] => (fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l)) : []);
 const run = (marker: string) => until(() => runs().find((r) => r.prompt.includes(marker)) || null);
 
 beforeAll(async () => {
@@ -45,9 +45,9 @@ beforeAll(async () => {
     stub,
     `#!/usr/bin/env bun
 const fs=require('node:fs');const argv=process.argv.slice(2);
-if(argv[0]!=='-p'||!argv[1]||argv[1].startsWith('--')){if(process.env.ARIGAMI_SESSION_ID)fs.writeFileSync(${JSON.stringify(dir)}+'/tok-'+process.env.ARIGAMI_SESSION_ID,process.env.ARIGAMI_TOKEN||'');setInterval(()=>{},1e6);}else{
-fs.appendFileSync(${JSON.stringify(rec)},JSON.stringify({prompt:argv[1],argv,token:process.env.ARIGAMI_TOKEN||null,cwd:process.cwd(),entries:fs.readdirSync('.').length})+'\\n');
-process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[],summaries:{},edges:[]})}));}
+if(argv[0]!=='-p'||argv.includes('--input-format')){if(process.env.ARIGAMI_SESSION_ID)fs.writeFileSync(${JSON.stringify(dir)}+'/tok-'+process.env.ARIGAMI_SESSION_ID,process.env.ARIGAMI_TOKEN||'');setInterval(()=>{},1e6);}else{
+fs.appendFileSync(${JSON.stringify(rec)},JSON.stringify({prompt:fs.readFileSync(0,'utf8'),argv,token:process.env.ARIGAMI_TOKEN||null,cwd:process.cwd(),entries:fs.readdirSync('.').length})+'\\n');
+process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[],summaries:{},edges:[],goalChanged:true,title:'t',now:'n',tldr:'d'})}));}
 `,
     { mode: 0o755 }
   );
@@ -60,7 +60,7 @@ process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[
   host = spawn('bun', ['--no-env-file', 'server/index.ts'], {
     cwd: ROOT,
     env: {
-      ...process.env, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0',
+      ...process.env, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_BRIEF: '1', ARIGAMI_SCREEN_ENABLED: '0',
       ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_TELEMETRY: '0', ARIGAMI_DEFAULT_CWD: ws, ARIGAMI_SUPERVISOR: '0',
       CLAUDE_CODE_OAUTH_TOKEN: '', COMPOSIO_API_KEY: '', GH_TOKEN: '', GITHUB_TOKEN: '', ARIGAMI_TOKEN: 'inherited', ARIGAMI_SESSION_ID: '',
     },
@@ -84,7 +84,7 @@ test('callers: the jobs that held the host token get none; text jobs have no too
   await api('POST', `/__api/sessions/${sid}/report`, { state: 'done', summary: 'x' });
   await api('POST', '/__api/onboarding/health');
   await api('POST', '/__api/skills/analyze');
-  for (const marker of ['long-term memory store', 'single word: pong', 'skill system']) {
+  for (const marker of ['long-term memory store', 'single word: pong', 'skill system', 'the entry of one work session']) {
     const r = await run(marker);
     const reads = marker === 'skill system';
     expect(r.token).toBeNull();
@@ -97,15 +97,14 @@ test('callers: the jobs that held the host token get none; text jobs have no too
   }
 }, 60_000);
 
-test('callers: a session\'s own runs (summary, explain, review, inbox drafts) are unchanged — its token, MCP and tools', async () => {
+test('callers: a session\'s own runs (explain, review, inbox drafts) are unchanged — its token, MCP and tools', async () => {
   const sid = (await api('POST', '/__api/sessions', { title: 'r', cwd: ws, engine: 'claude' })).id;
   await api('POST', `/__api/sessions/${sid}/message`, { text: 'hello' });
   const token = await until(() => { try { return fs.readFileSync(path.join(dir, `tok-${sid}`), 'utf8'); } catch { return ''; } });
-  await api('POST', `/__api/sessions/${sid}/summary`, {});
   await api('POST', `/__api/sessions/${sid}/changes/explain`, { mode: 'uncommitted' });
   await api('POST', `/__api/sessions/${sid}/review/auto`, { mode: 'uncommitted' });
   await api('POST', `/__api/sessions/${sid}/inbox`, { items: [{ source: { ref: 'r1', provider: 'x', kind: 'comment', author: 'a' }, body: 'fix it', signal: true }] });
-  for (const marker of ['STATUS BRIEF', 'Explain this git worktree', 'Review this git worktree', 'came in from people']) {
+  for (const marker of ['Explain this git worktree', 'Review this git worktree', 'came in from people']) {
     const r = await run(marker);
     expect(r.token).toBe(token);
     expect(val(r, '--permission-mode')).toBe('bypassPermissions');

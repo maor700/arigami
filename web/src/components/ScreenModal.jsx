@@ -18,7 +18,7 @@
 // reaches the machine (the shared RFB in useScreenConnection.js gives the
 // highest-priority visible consumer — us — the real canvas; the card and the
 // side panel paint a mirror meanwhile).
-// Modeled on the Listeners modal shell (SessionView.jsx) plus a real
+// Modeled on the Listeners modal shell (session/Listeners.jsx) plus a real
 // Fullscreen API toggle (the canvas benefits from true fullscreen / pointer
 // lock). Mounted ONCE, in App.jsx, from store.screen.modal.
 import { useCallback, useEffect, useRef, useState } from 'react';

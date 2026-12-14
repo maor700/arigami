@@ -46,6 +46,6 @@ test('claude: a text job gets no tools, MCP or token, in the session\'s own fold
   );
   if (!r.ok) throw new Error(r.error);
   const [text, all] = r.out;
-  expect(text).toEqual({ argv: ['-p', 'x', '--permission-mode', 'dontAsk', '--output-format', 'json', '--model', 'sonnet', '--strict-mcp-config', '--tools', '', '--its-policy'], cwd: fs.realpathSync(d), token: null });
-  expect(all).toEqual({ argv: ['-p', 'x', '--permission-mode', 'bypassPermissions', '--output-format', 'json', '--model', 'sonnet', '--its-policy'], cwd: fs.realpathSync(d), token: 'caller' });
+  expect(text).toEqual({ argv: ['-p', '--permission-mode', 'dontAsk', '--output-format', 'json', '--model', 'sonnet', '--strict-mcp-config', '--tools', '', '--its-policy'], cwd: fs.realpathSync(d), token: null });
+  expect(all).toEqual({ argv: ['-p', '--permission-mode', 'bypassPermissions', '--output-format', 'json', '--model', 'sonnet', '--its-policy'], cwd: fs.realpathSync(d), token: 'caller' });
 }, 30_000);

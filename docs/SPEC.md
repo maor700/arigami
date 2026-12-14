@@ -49,6 +49,9 @@ session = {
   activeTabId,
   claude: { sessionId, state:'idle'|'working'|'awaiting-input'|'dead',
             permissionMode:'default'|'acceptEdits'|'plan'|'bypassPermissions' },
+  engine: 'claude'|'codex'|'gemini',
+  engineThreads?: { [engine]: {conversationId, uptoSeq} },  // engines this session left; each resumes its own conversation
+  switchingEngine?: engine | null,  // a switch is being prepared; never survives a restart
 }
 
 tab =
@@ -72,6 +75,7 @@ round-robin on creation.
 GET    /__api/sessions                       → [session]   (?archived=true includes archived)
 POST   /__api/sessions                       {title?, cwd?, prompt?, permissionMode?, metadata?} → session
                                               spawns claude in cwd; if prompt given, sends it as first message
+GET    /__api/search?q=&chats=1              → {sessions:[id], chats?}   the list's search (see Search)
 GET    /__api/sessions/:id                   → session
 PATCH  /__api/sessions/:id                   {title?|color?|status?|metadata?(merge)|progress?|archived?}
 DELETE /__api/sessions/:id                   ?runCleanup=true → runs metadata.cleanup cmds first
@@ -96,7 +100,14 @@ POST   /__api/sessions/:id/outbound/batch    {items:[{server, tool, args}], why?
                                               A card raised while another waits never drops it: `session.actionQueue` (lib/action-queue.ts); wire: `actionQueued` count
 POST   /__api/sessions/:id/permission/answer {requestId, behavior:'allow'|'deny', message?}
 POST   /__api/sessions/:id/interrupt                       → SIGINT-equivalent (stream-json interrupt)
-GET    /__api/sessions/:id/chat?since=N      → chat events tail (rehydration; live = WS)
+GET    /__api/sessions/:id/engine            → {engines:[{engine, status:'current'|'ready'|'no-quota'|'not-connected'|'refused', code?, reason?, resetAt?, returns, can}], blocked:{code, reason}|null, lastTurns}
+POST   /__api/sessions/:id/engine            {engine, model?} → {ok, session} | 409 {error, code}: the same conversation on another engine; a person only (docs/ENGINES.md)
+GET    /__api/sessions/:id/edit?seq=N        → {blocked:{code, reason}|null, text, files, missing, answers, happened:{files, commits, sent, outside, sessions, helpers, processes, stops}}: before an edit of the message N
+POST   /__api/sessions/:id/edit              {seq, text} → {ok, session} | 409 {error, code}: the same session goes on from that message; attachments stay; a person only (docs/ENGINES.md "Editing a message")
+POST   /__api/sessions/:id/version           {seq, version} → {ok, session} | 409 {error, code}: shows another version of an edited message, which the next message continues; a person only
+POST   /__api/sessions/:id/fork              {seq} → 201 session | 409 {error, code}: a new session that knows the conversation up to that message; a person only
+GET    /__api/sessions/:id/chat?since=N      → the live chat after N (rehydration; live = WS). A `rewind` event alone = the rows up to N are out of date: read a page again
+                                               a user event may carry `versions:{of, version, count}` (an edited message) and `notOwner` (the owner did not write it)
 GET    /__api/linear/tickets?filter=assigned → launcher picker (reuse PoC Linear fetch/cache)
 GET    /__api/config                         → {defaultCwd, palette, …}
 POST   /__api/config/notify                  {whatsappJid} → {notify}   (owner's WhatsApp target for notify.ts; admin)
@@ -111,6 +122,152 @@ DELETE /__api/share/tokens/:nonce            → {ok}                           
 POST   /__api/share/revoke-all               → {revoked}                                  (K2, admin: rotates the secret)
 GET    /__artifacts/:aid/[v<N>/]<file>        static snapshot (not JSON; CSP sandbox; `?t=<share-token>` or `/~t/<token>/` opens it cookie-less — K2)
 ```
+
+### Where a session stands (`server/session-state.ts`)
+
+Every session on the wire (list, WS, `GET /sessions/:id`) carries these. `sessionState` is computed on each send and never
+stored. All the others are optional on the record, so an older host starts on the same data.
+
+```
+sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
+   state        screen | ask | approve | merge | fail | work | wait | done | quiet, by priority. The first five wait for the owner
+   reason       a code the cockpit turns into a sentence (StateReason)
+   stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
+   subagent     {id, title}: the helper of the session that waits for the owner (sourceEvent 'subagent' for a helper the host
+                runs, 'permission-request' for one of the engine's). The owner answers it from the session (see "Sub-agents")
+                a spent quota: wait/limit until its known reset time, fail/limit after it or when the time is not known
+                waiting for the owner, all counted: a card (no kind = ask, a kind = approve), a sign-in or vault card (credentialRequest),
+                a permission or question of the engine, a screen or setup request, the daily budget, Inbox messages not decided yet
+titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
+outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
+ownerState?     {stateId, at}   set by hand; a new turn clears it
+finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
+brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
+                a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
+```
+
+```
+POST   /__api/sessions/:id/seen              the owner opened it → clears `done`                       (a person)
+POST   /__api/sessions/:id/outcome           {kind, stateId?, ask?, on?}                               (the session itself: turn_outcome)
+PUT    /__api/sessions/:id/state             {stateId|null} one of the owner's own states, until the next turn   (a person)
+POST   /__api/sessions/:id/title/auto        release the owner's name and write a new one              (a person)
+GET    /__api/states                         → {states:[State], icons, colors}   State {id, name, icon, color, hidden?, group:'need'|'progress'|'done', when?}
+POST   /__api/states                         {name, group?, when?, icon?, color?} a state of the owner's own (admin, up to 20)
+PATCH  /__api/states/:id                     a system state: name, icon, color, hidden (one that waits for the owner cannot be hidden)
+DELETE /__api/states/:id                     an own state is deleted, a system state gets its first look back; with no id: every system state
+WS     {type:'states', states} on every change; the `state` message on connect carries `states` too
+```
+An empty `name` on a system state means the cockpit's own word. `icon` and `color` are tokens from the closed lists. Saved in `states.json`.
+
+### The list: sections and order (`server/sections.ts`)
+
+The list is made of sections in an order the owner sets, and every device shows the same one. Only open or closed belongs to a
+device, in its browser. The first start has one section with everything in it, then the host's own three: `team`, `archive`, `queue`.
+
+```
+Section {id, name, order, openBy:'open'|'closed'|'last', system?:'team'|'queue'|'archive'}      saved in sections.json
+   name ''       the cockpit's own word
+   system        the host fills it. Nothing can be put in it, and it cannot be deleted
+Session.sectionId?, Folder.sectionId?    absent or not known = the first section. A session in a folder is where its folder is
+```
+
+```
+GET    /__api/sections                       → {sections}
+POST   /__api/sections                       {name, openBy?, index?, items?:[{type:'session'|'folder', id}]}                (a person)
+PATCH  /__api/sections/:id                   {name?, openBy?}                                                                (a person)
+DELETE /__api/sections/:id                   → {moved:[item]} the content goes to the end of the first section              (a person)
+POST   /__api/rail/reorder                   {sections?:{[id]:[item]}, sectionOrder?:[id], folders?:{[id]:[sessionId]}, moves?:[{sessionId, folderId|null}], root?:[item]}
+WS     {type:'sections-updated', sections}; the `state` message on connect carries `sections`
+```
+A drop is one `rail/reorder` with the full content of each section and folder that changed. The host then numbers `sortOrder`
+over the whole root in the order of the screen, so a reader that knows no sections sees the same order. `root` is the older form.
+
+### The side of a session (`server/panel-cards.ts`)
+
+The side shows a summary, the machine, the outputs and the details of a session, and cards from two sources:
+- **The agent** (MCP `panel_card`): three at most, kept on the session. The body is OpenUI Lang, drawn by the same closed library as
+  `render_ui`. The owner can close a card for good: the host then refuses its id and its title.
+- **An extension** (manifest `cards`): a small page in the same sandbox and with the same bridge as an extension tab (docs/EXTENSIONS.md §4).
+
+```
+panelCards?      [{id, title, at}] on the list and the WS; + `ui` from GET …/overview. Absent = never had one
+GET    /__api/sessions/:id/overview            → {cards:[{id, title, ui, at}]}
+PUT    /__api/sessions/:id/panel-cards/:card   {title, ui}   adds or replaces. 409: a fourth card, or one the owner closed   (the session itself, or a person)
+DELETE /__api/sessions/:id/panel-cards/:card   by the session: takes its card down · by a person: closes it for good
+GET    /__api/sessions/:id/orchestration       → {plan, planError?, children:[{…, outputs:[{id, title, path, at}]}], outputs}     the project view
+```
+
+### Sub-agents (`server/lib/subagents.ts`, `server/subagents.ts`)
+
+A sub-agent (a helper) works for one session, one level below it. It is never a row of the list, it never joins a project, and what
+it needs or finds comes back through its session. There are two sources:
+
+- **The engine's own helpers** (`native: true`), read only. What each engine gives:
+  - Claude: the `Agent` (or `Task`) tool. Its `system` events `task_started`, `task_progress`, `task_updated` and `task_notification`,
+    and the messages with `parent_tool_use_id`, belong to the helper. The helper's id is the id of the Agent call. A helper in the
+    background goes on after the turn. One helper cannot be stopped alone: the engine stops it with the session.
+  - Codex: the main thread's `subAgentActivity` items (started, completed, interrupted) and the notifications of the helper's own thread.
+    The helper's id is its thread id. The title is the agent's name (the last part of `agentPath`): Codex does not send the task.
+  - Gemini (agy): `invoke_subagent` and `browser_subagent`. agy sends only the call and the helper's tool calls, in the same session,
+    with ids `<agent id>:<call id>`. It sends no text of the helper and no end, so a helper ends with the turn that started it, and with
+    helpers in parallel a tool call can be shown under the wrong one.
+- **Helpers the host runs**: `create_session` with `kind: 'mutating' | 'readonly'` and `master`. Each one is a session record with its
+  own worktree, caps, watchdog and `report_to_master`. It is in no folder and does not make its session a project; only `full` children
+  join a project. Older sessions of these kinds show as helpers too. A helper whose session is gone is a list session again.
+
+Rules (both sources):
+- One level. A helper cannot start a session or a helper, and nobody can start one under a helper (403).
+- A helper never gets more rights than its session: its permission mode is the lower of the two, and a restricted session's helper
+  inherits its profile.
+- When a helper asks for a permission or the owner, its session shows `approve` (or `ask`, `screen`) with `sessionState.subagent`.
+  A permission request of an engine's helper carries `subagent` in the chat event, and the owner answers it in the session's chat.
+  A helper the host runs asks in its own conversation, which the cockpit opens from the session.
+- Stopping the session (interrupt) stops its helpers. Archiving or deleting it archives the helpers the host runs (their records and
+  worktrees stay), and marks the engine's helpers `stopped`.
+- The session's chat gets one line, `{kind:'agents', ids, titles}`, when helpers start. What a helper says and does is not in the
+  chat: it is in `CHAT_DIR/<session>.agents.jsonl` (removed with the session).
+
+```
+subagents        [{id, title, state, engine, model, native, now, startedAt, endedAt}]   on every session on the wire; [] when none
+                 state: approve | work | fail | done | stopped, sorted in that order, the newest first in each
+subagentOf?      on a helper the host runs: the id of its session; null when that session is gone (then it is a list session)
+tab              {id, type:'subagent', title, sub}   POST /sessions/:id/tabs {type:'subagent', sub}: reuses an open one, does not select it
+GET    /__api/sessions/:id/subagents             → {subagents}
+GET    /__api/sessions/:id/subagents/:sub        → {subagent, events:[{sub, seq, ts, kind, text?, name?, input?, toolUseId?, content?, isError?}]}
+                                                   for the engine's helper (kind: task | assistant-text | thinking | tool-use | tool-result | report)
+                                                 → {subagent, session} for a helper the host runs (read its chat as a session's)
+POST   /__api/sessions/:id/subagents/:sub/stop   a helper the host runs: interrupts it · the engine's helper: 409 {reason:'native'}
+POST   /__api/sessions/:id/task                  the session may task its own helper, as a project controller tasks its children
+WS     {type:'subagent:<session>', sub, event}   a new step of one of the engine's helpers
+```
+
+### Name and summary (`server/session-brief.ts`)
+
+One call to a small model returns the name and the summary together. It gets the current name, the previous summary and the prose
+that was added, 16,000 characters at most, and no tools. It runs after the first message, 5 seconds after a turn ends (a new message
+puts it off to the end of the next turn), and every 10 minutes of a long turn: at most once in 2 minutes per session, two at a time
+on the host.
+
+The engine is the session's own (after an engine switch: the new one), on its small model: claude haiku, codex luna or mini, gemini at
+its lowest effort. The owner can choose one engine for all sessions. When the engine is not connected or its quota is spent, the last
+values stay. No other engine steps in, because the text would then go to another company. A restricted session always uses its own
+engine, in its sandbox, and the cost counts toward its caps.
+
+The conversation is untrusted: it sits in a fence with a random name, and the answer is checked and capped field by field. The name
+changes only when the model says that the goal did. A failed call changes nothing. A late answer is dropped when a newer one exists.
+
+An edit of a message takes out the summary that covers what was cut off, and the next call writes it from the start. Each version of
+the message keeps its own summary and its own declared outcome, and a flip brings them back. An answer that read a cut-off part is dropped.
+
+```
+POST|PATCH|DELETE /__api/sessions/:id/summary    {lang?:'auto'|'en'|'he', autoUpdate?}   DELETE clears it and stops the calls; POST starts them again
+POST   /__api/sessions/:id/summary/update        a call now (?full=true: from the whole conversation)
+GET|POST /__api/config/brief                     {enabled, engine|null, model|null}      (admin); env ARIGAMI_BRIEF=0|1 wins over `enabled`
+POST   /__api/prompts/try                        {session, texts:{'session-title'?, 'session-brief'?}} → {title, brief, engine, model, ms, usage}   nothing is saved (admin)
+```
+The three texts are the blocks `session-title`, `session-brief` and `turn-outcome` (docs/INSTRUCTIONS-AND-VAULT.md).
+
+A client that merges sessions gets the short `brief` in every update, so it keeps the long one apart and loads it again when `brief.at` changes.
 
 Archive = PATCH {archived:true}: kill claude proc + leave record; rail shows under
 "Archived" group; un-archive respawns claude with `--resume <claude.sessionId>`.
@@ -164,6 +321,8 @@ Fast resume (wire v2, opt-in per socket — `server/lib/wire-resume.ts`,
   events (init/result/tool_use).
 - Parse stream-json into normalized chat events for the UI:
   {kind:'user'|'assistant-text'|'tool-use'|'tool-result'|'thinking'|'result'|'error', …}.
+- `{kind:'engine-switch', from, to, returns, lastTurns, summary, fromModel, fromEffort, fromTokens}`: another engine
+  took the conversation over here. `returns` = it continues its own earlier conversation.
   Persist to ~/.arigami/chat/<id>.jsonl (append).
 
 ### Engines
@@ -222,6 +381,7 @@ list_sessions() → summaries
 set_title({title, session_id?})       set_color({color, session_id?})
 set_status({status, session_id?})     set_metadata({patch, session_id?})  // merge
 set_progress({steps, session_id?})    // null/[] clears
+turn_outcome({outcome:'needs_answer'|'waiting'|'finished', ask?, on?, state_id?})   // once, at the end of a turn; always the caller's own session
 open_tab({type:'url'|'content'|'ext', title, url?, format?, body?, badge?, ext?, tab?, params?, session_id?}) → {tab_id}
 // legacy `compare_url`/`compare` fields are gone
 update_tab({tab_id, …same fields…})   close_tab({tab_id})   activate_tab({tab_id})
@@ -255,6 +415,7 @@ render_ui({ui, title?, session_id?}) → {ok, event_id}                         
    // OpenUI Lang (skills/render-ui/SKILL.md, generated from web/src/openui/library.jsx);
    // the web card (OpenUICard.jsx) renders it with @openuidev/react-lang and shows a
    // quiet fallback on bad input. Button/Form actions POST …/message like an ext-card.
+panel_card({id, title, ui} | {id, remove:true})   // a card beside the chat, always the caller's own session; see "The side of a session"
 share_artifact({artifact_id, days?, session_id?}) → {share_url, expires_at, version, warnings[]}   (K2)
 unshare_artifact({artifact_id, session_id?})      → {revoked}                                        (K2)
    // Snapshot a static file/folder and serve it host-relative (A1). NEVER print
@@ -295,7 +456,7 @@ Responsibility is fixed and never ambiguous:
    normal `session-updated`). Nothing else can stamp it.
 3. **After approval the merge is one click for the human OR one tool call for the
    master/PM** — `POST /__api/sessions/:id/merge` (web: the Merge button on the
-   review panel / Changes tab / master's Orchestration card) or `merge_session`.
+   review panel / Changes tab / master's project view) or `merge_session`.
    The HOST runs the git merge in the base checkout (the master's worktree/cwd,
    else the repo's main worktree): `git merge --no-ff` (or `--squash` + commit)
    with a generated message. It refuses when the base checkout has tracked
@@ -317,7 +478,7 @@ Web: `metadata.review.state==='approved' && !metadata.merged` renders the Merge
 panel (strategy select · "delete branch & worktree" · Merge, disabled with the
 host's `reason` when it can't merge) at the end of the chat and above the
 Changes diff; the Changes header shows an "Approved · not merged" / "Merged
-<sha>" / "Merge conflict" pill; the master's Orchestration cards show the same
+<sha>" / "Merge conflict" pill; the master's project view shows the same
 pill for each child.
 
 
@@ -400,6 +561,38 @@ the episode hook.
 **M2 contract:** `getMemoryBootstrap()` is the agreed hook M2's cron
 (`server/triggers.ts`, isolated-session runs) calls to load the same snapshot
 into a scheduled session — memory.ts doesn't know about cron at all.
+
+## Search (server/search.ts, server/chat-index.ts, web rail/RailSearch.jsx)
+
+`GET /__api/search?q=<text>&chats=1` answers the search of the session list.
+
+```
+{ sessions: [id],                       // a match in the details: title, status, ticket, branch, worktree, #PR, summary. Archived too
+  chats?: {                             // only with chats=1
+    groups: [{ sessionId, count, hits: [{ seq, eventId, by: 'owner'|'agent', ts, before, match, after }] }],
+    more,                               // chats with a match that are not in `groups`
+    building,                           // some chats are not indexed yet
+    short?, failed? } }                 // fewer than 3 characters · the index cannot answer
+```
+
+- **Who may search.** A signed-in person (a viewer too), the host, and a Full session. A restricted session and an API token
+  get 403, and the answer is the same whether or not the word exists. Nobody signed in gets 401.
+- **Groups.** The newest chat first, 20 at most. A group has 3 hits at most, the newest first, and `count` is all of them.
+- **A hit is plain text.** `before`, `match` and `after` come from a message that anybody may have written. Show them as text.
+- **What is searched.** `user` and `assistant-text` events. Tool calls, tool results, thoughts and the host's `[host` notices are not.
+  The query is one piece of text: it matches inside words, in any case, and it has no operators.
+- **The index** is `$ARIGAMI_DIR/chat-index/chats.sqlite` (FTS5, trigram). The chat files are the source, and the index keeps how far it
+  read each of them. So a new message, a host that was down and a build from nothing are the same step. A file that is missing,
+  broken or of another `VERSION` is deleted and built again. After three failures chat search is off until the host restarts.
+- **It never holds a turn.** `appendChat` only marks the chat. The work runs later, in short slices with pauses.
+- **Deleting a session** takes it out of the results at once, and its words out of the file soon after.
+- **Sub-agents are not found.** The steps of the engine's helpers are in a file that is not indexed. A helper the host runs is not a
+  list session, so neither its details nor its chat are in the results. What a helper found comes back in its session's replies, and
+  those are found as before. A helper whose session is gone is a list session again, and the search finds it.
+- **Edited messages.** Only the live version of a conversation is found (docs/ENGINES.md "Editing a message"). The rows of the other
+  versions stay in the index, and its `rewinds` say which rows are live, so a flip back finds them again.
+- **In the cockpit** a click on a hit opens the chat at that message (`jumpToMessage`). An older message is loaded first, and the chat then
+  shows the rows around it, with "show later" and "jump to latest" as the way back.
 
 ## Skill roots (server/skills.ts — F2: repo `skills/` vs `$ARIGAMI_DIR/skills`)
 

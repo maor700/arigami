@@ -211,6 +211,21 @@ function stateOf(id: string): CodexSessionState {
   return st;
 }
 
+/** Puts a thread of one session into another session's $CODEX_HOME, where thread/fork looks for it. False = there is no such thread. */
+export function copyThread(from: string, to: string, thread: string): boolean {
+  const rollouts = path.join(codexHomeFor(from), 'sessions');
+  try {
+    const file = fs.readdirSync(rollouts, { recursive: true }).map(String).find((f) => f.endsWith(`-${thread}.jsonl`));
+    if (!file) return false;
+    const dest = path.join(codexHomeFor(to), 'sessions', file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(rollouts, file), dest); // host-only: both are Full sessions (server/rewind.ts)
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A deleted session takes its $CODEX_HOME with it. That directory holds the
  * thread history `codex exec resume` reads, so it CANNOT be cleaned per turn —
@@ -974,10 +989,6 @@ function onTurnEnd(id: string): void {
   import('./claude.js')
     .then((m: any) => {
       try { m.kickAutoPlay(id); } catch { /* queued prompts are best-effort */ }
-      const cur = getSession(id);
-      if (cur?.statusSummary?.autoUpdate && !cur.summarizing) {
-        try { m.summarizeSession(id, { full: false }); } catch (e) { console.error('[summary] auto failed:', (e as Error)?.message || e); }
-      }
     })
     .catch(() => {});
 }
@@ -986,6 +997,7 @@ function onTurnEnd(id: string): void {
 
 const codexDriver: EngineDriver = {
   id: 'codex',
+  conversation: { resume: true, forkAt: null, replay: true }, // `codex exec` has no fork
   sandbox: true,
   prepare: codexPrepare,
   buildSpawn: codexBuildSpawn,
