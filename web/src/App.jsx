@@ -17,6 +17,7 @@ import { useRowLookOpen } from './lib/rowLook.js';
 import { useSeen } from './lib/useSeen.js';
 import { nextWaiting } from './components/rail/layout.js';
 import SessionView, { resolveTabs, CHANGES_TAB_ID } from './components/SessionView.jsx';
+import { setSide } from './lib/side.js';
 import FirstRun from './components/FirstRun.jsx';
 import { EngineToggle } from './components/EngineToggle.jsx';
 import { parseHash, parseLocation, routeFromState, sessionFromSearch } from './lib/route.js';
@@ -325,7 +326,7 @@ function Cockpit() {
     setOpenSession(id); // RESUME: known before the first replay lands (deep link)
     return id;
   });
-  useEffect(() => { setOpenSession(selectedId); }, [selectedId]);
+  useEffect(() => { setOpenSession(selectedId); setSide({ sheet: false, asked: null }); }, [selectedId]);
   const [launcher, setLauncher] = useState(initial.view === 'launcher' ? { mode: initial.mode } : null); // null | {mode:'ticket'|'empty'|'trigger'}
   const [previewTicket, setPreviewTicket] = useState(initial.view === 'ticket' ? initial.id : null); // ticket id shown full-pane (pending preview)
   const [settingsOpen, setSettingsOpen] = useState(initial.view === 'settings');
@@ -802,7 +803,7 @@ function Cockpit() {
     };
   }, []);
 
-  // Jump to a session from anywhere (e.g. the Orchestration tab clicking a worker).
+  // Jump to a session from anywhere (e.g. a task of the project view).
   useEffect(() => {
     const onJump = (e) => {
       const id = e.detail?.id;
@@ -896,8 +897,7 @@ function Cockpit() {
     return () => navigator.serviceWorker?.removeEventListener('message', onMessage);
   }, []);
 
-  // Open the rail drawer from anywhere (e.g. the TabBar's mobile hamburger —
-  // the session view has no top bar of its own, the tab bar hosts the button).
+  // Open the rail drawer from anywhere (e.g. the mobile hamburger in the header of a session).
   useEffect(() => {
     const onOpen = () => setRailOpen(true);
     window.addEventListener('host:open-rail', onOpen);
@@ -949,7 +949,7 @@ function Cockpit() {
     ] : []),
   ];
 
-  // When a session is the main view its TabBar carries the mobile hamburger, so
+  // When a session is the main view its header carries the mobile hamburger, so
   // the extra top bar would only duplicate the title — skip it there and keep
   // the pixels for the chat. Every other view still gets it for drawer access.
   const sessionIsMain =
@@ -1115,7 +1115,7 @@ function Cockpit() {
       )}
       <main className="relative flex min-w-0 flex-1 flex-col">
         {/* mobile top bar: hamburger + current view — not shown over a session,
-            where the TabBar hosts the hamburger instead */}
+            where the session's header hosts the hamburger instead */}
         {!mainHasHamburger && (
           <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-2 md:hidden">
             <Button variant="ghost" size="icon" onClick={() => setRailOpen(true)} aria-label={t('chrome.topbar.openSessions')} className="text-muted-foreground">

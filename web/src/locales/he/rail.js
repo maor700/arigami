@@ -163,9 +163,9 @@ export const strings = {
   'rail.openTab': 'פתיחת לשונית',
   'rail.openSessions': 'פתיחת סשנים',
   'rail.allTabs': 'כל הלשוניות',
-  'rail.tabSession': 'סשן',
+  'rail.tabSession': 'שיחה',
   'rail.tabChanges': 'שינויים',
-  'rail.tabOrchestration': 'תזמור',
+  'rail.tabOrchestration': 'הפרויקט',
   'rail.closeTab': 'סגירת לשונית',
   'rail.openUrlAsTabCmd': 'פתיחת כתובת URL כלשונית (⌘T)',
 

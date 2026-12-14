@@ -126,10 +126,9 @@ test('SessionView in homeAgent mode: the shared TabBar (embedded: no hamburger, 
   prefs.setPrefs({ language: 'en' });
 });
 
-test('a plain TabBar still has the hamburger; embedded drops it', () => {
+test('the tab bar has no hamburger: the header above it, or the agent page, carries it', () => {
   const session = { id: 's1', title: 'x', tabs: [{ id: 't1', type: 'session', title: 'Session' }] };
-  expect(render(h(TabBar, { session, activeTabId: 't1', addOpen: false, setAddOpen: noop }))).toContain('aria-label="Open sessions"');
-  expect(render(h(TabBar, { session, activeTabId: 't1', addOpen: false, setAddOpen: noop, embedded: true }))).not.toContain('aria-label="Open sessions"');
+  expect(render(h(TabBar, { session, activeTabId: 't1', addOpen: false, setAddOpen: noop }))).not.toContain('aria-label="Open sessions"');
 });
 
 test('App: the agent page counts as a main view with its own hamburger (no duplicate mobile top bar)', () => {

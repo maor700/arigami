@@ -61,16 +61,16 @@ test('a hidden SessionView renders no tab bar and no chat, stands its tabs down,
   const dir = 'web/src/components/session';
   const sv = [src('web/src/components/SessionView.jsx'), ...['TabBody.jsx', 'useActiveTab.js', 'useKeepAlive.js'].map((f) => src(`${dir}/${f}`))].join('\n');
   expect(sv).toContain('onRestore, visible = true }) {');
-  expect(sv).toMatch(/\{visible && \(\s*<TabBar/);
+  expect(sv).toMatch(/\{visible && \(\s*<div[^>]*>\s*<TabBar/);
   expect(sv).toMatch(/if \(tab\.type === 'session'\) \{\s*if \(!visible\) return null;/);
-  expect(sv).toContain('live={active && visible}');
-  for (const tag of ['<ChangesTab key={session.id} session={session} active={live} />', '<OrchestrationTab session={session} active={live} />', '<UrlTab tab={tab} active={live} session={session} />'])
+  expect(sv).toContain("live={place !== 'hidden' && visible}");
+  for (const tag of ["<ChangesTab key={session.id} session={session} active={live} side={place === 'side'} onOpenTab={onOpenTab} />", "<ProjectView session={session} active={live} narrow={place === 'side'} />", '<UrlTab tab={tab} active={reloads} session={session} />'])
     expect(sv).toContain(tag);
   expect(sv).toContain('if (!visible && frozenRef.current) return frozenRef.current;');
   // unaddressed window commands go to the visible session only
   expect(sv.match(/\? (e|ev)\.detail\.sessionId !== session\.id : !visible\) return;/g)).toHaveLength(2);
   // tabs hide with content-visibility (layout + scroll kept), not display:none
-  expect(sv).toContain("${active ? '' : 'kept-hidden'}");
+  expect(sv).toContain("hidden: 'col-start-1 row-start-3 kept-hidden'");
   const css = src('web/src/index.css');
   expect(css).toMatch(/\.kept-hidden \{\s*visibility: hidden;\s*content-visibility: hidden;\s*pointer-events: none;/);
 });

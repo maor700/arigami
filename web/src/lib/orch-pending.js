@@ -1,7 +1,7 @@
 // What is a child session waiting on? Pure functions over its raw chat events
-// (GET /sessions/:id/chat — the same rows the child's own chat shows), so the
-// Orchestration "Needs you" row can show the request and its one next action
-// without any new server capability: Approve / Deny go through the existing
+// (GET /sessions/:id/chat — the same rows the child's own chat shows), so a task of
+// the project view that asks for a permission can be approved or denied there
+// without any new server capability: both go through the existing
 // POST /sessions/:id/permission/answer (answerPermission in lib/store.js).
 
 const toolOf = (e) => e.toolName ?? e.tool_name ?? e.name ?? 'tool';
@@ -37,16 +37,4 @@ export function summarizeInput(input) {
   if (!input || typeof input !== 'object') return '';
   const v = input.command ?? input.file_path ?? input.path ?? input.url ?? input.pattern ?? Object.values(input).find((x) => typeof x === 'string') ?? '';
   return String(v).replace(/\s+/g, ' ').slice(0, 140);
-}
-
-/**
- * The one next action of a worker row: 'approve' (a permission is open), 'answer' (a question),
- * 'review' (changes approved-pending or finished with a review to read), else null.
- */
-export function nextAction(pending, worker) {
-  if (pending?.type === 'permission') return 'approve';
-  if (pending?.type === 'question') return 'answer';
-  if (worker && worker.claude_state === 'awaiting-input') return 'answer';
-  if (worker && worker.branch && !worker.merged && worker.result?.state === 'done' && worker.review?.state !== 'approved') return 'review';
-  return null;
 }

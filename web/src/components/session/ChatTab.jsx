@@ -12,7 +12,6 @@ import { FolderRefused } from '../permissions/Folders.jsx';
 import { Button } from '../ui/button.jsx';
 import { ListenerChips } from './Listeners.jsx';
 import ProgressStrip from './ProgressStrip.jsx';
-import SessionHeader from './SessionHeader.jsx';
 
 // The chat has its own light/dark (per session, "follow app" by default); the composer under it must wear the SAME
 // theme, otherwise a dark transcript sits on a light footer. `data-theme` re-resolves every app token for the
@@ -86,11 +85,10 @@ export function AgentHomeChat({ session, events, loading, agent, onOpenSession }
   );
 }
 
-export default function ChatTab({ session, events, loading, onEdit, onArchive, onRestore, setAddTabOpen }) {
+export default function ChatTab({ session, events, loading }) {
   const isDesktop = useIsDesktop();
   return (
     <>
-      <SessionHeader session={session} onEdit={onEdit} onArchive={onArchive} onRestore={onRestore} setAddTabOpen={setAddTabOpen} />
       <ProgressStrip progress={session.progress} />
       <ListenerChips session={session} />
       <ChatPane

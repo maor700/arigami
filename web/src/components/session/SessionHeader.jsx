@@ -1,130 +1,41 @@
+// Where am I: project / session. It sits above the tabs, so it is there on every tab.
 import { useEffect, useState } from 'react';
-import { Archive, CircleUser, Eraser, Monitor, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw } from 'lucide-react';
-import { useStore, openScreenRequest, screenPanelOpen, setScreenPanel, setChatMode, needsAttention, restartSession, clearSessionConversation } from '../../lib/store.js';
-import { useIsDesktop } from '../../lib/useMedia.js';
+import { ChevronDown, Menu } from 'lucide-react';
+import { api } from '../../lib/api.js';
 import { chatModeOf } from '../../lib/chatMode.js';
 import { engineTermName } from '../../lib/engines.js';
-import { providerForEngine, providerOf } from '../../lib/providers.js';
-import { statusLabel } from '../../lib/status.js';
+import { goToSession, goToTab } from '../../lib/go.js';
 import { useT } from '../../lib/i18n.js';
-import { Dot, TriggerTag } from '../ui.jsx';
-import { Truncate } from '../Truncate.jsx';
-import { AgentAvatar } from '../AgentCard.jsx';
-import { openAgent } from '../DelegatedLine.jsx';
-import { ChatModeItems, ChatTextSizeSub } from '../ChatReadingMenu.jsx';
-import { ChatDisplayItems } from '../TermControls.jsx';
-import LadderBadge, { ladderText } from '../LadderBadge.jsx';
-import { ProfileMenuItems, RestrictedBadge } from '../permissions/ProfileBits.jsx';
-import { ProcessChip, BgProcessesPanel } from '../BgProcesses.jsx';
-import { Badge, StatusDot, badgeVariants } from '../ui/badge.jsx';
+import { revealCard, setSide } from '../../lib/side.js';
+import { setChatMode, useStore } from '../../lib/store.js';
+import { toastError } from '../../lib/toast.js';
+import { useIsDesktop } from '../../lib/useMedia.js';
+import { BgProcessesPanel, ProcessChip } from '../BgProcesses.jsx';
+import LadderBadge from '../LadderBadge.jsx';
+import { RestrictedBadge } from '../permissions/ProfileBits.jsx';
+import { needsOwner, nowText, ProjectMark, sessionTitle, StateWord } from '../session-state/index.js';
+import PhoneSheet from '../side/PhoneSheet.jsx';
+import { TriggerTag } from '../ui.jsx';
 import { Button } from '../ui/button.jsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '../ui/dropdown-menu.jsx';
 import { Tip } from '../ui/tooltip.jsx';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '../ui/dropdown-menu.jsx';
-import { ListenersChipCompact } from './Listeners.jsx';
-import SummaryChip from './SummaryChip.jsx';
+import HeaderMenu, { BornFromChip } from './HeaderMenu.jsx';
+import { ORCH_TAB_ID } from './tabs.js';
 
-// The ONE status indicator of the header: a neutral chip with a status dot —
-// amber (pulsing) when it is waiting for you, green working, red dead, grey idle.
-function StatusChip({ session }) {
-  const t = useT();
-  const cState = session.claude?.state;
-  // A restart in flight beats the free-form status — it's the live signal the
-  // user is waiting on (upsertSession toasts when it completes).
-  const restarting = cState === 'restarting';
-  // B28: a waiting request_action / request_screen / question is the headline, not the stale free-form status.
-  const attention = !restarting && needsAttention(session);
-  const status = restarting ? t('rail.statusRestartingDots') : attention ? t('status.needsYou') : statusLabel(session.status || cState) || t('rail.statusIdle');
-  const awaiting = !restarting && (attention || /review/i.test(session.status || '') || cState === 'awaiting-input');
-  const dot = awaiting ? 'warn' : cState === 'working' ? 'ok' : cState === 'dead' ? 'err' : 'idle';
-  return (
-    <Badge variant="outline" className="shrink-0 text-foreground" data-session-status={restarting ? 'restarting' : awaiting ? 'needs-you' : cState || 'idle'}>
-      {restarting ? <span className="host-spinner size-2.5" /> : <StatusDot status={dot} pulse={awaiting} />}
-      <span className="max-w-[10rem] truncate">{String(status).toLowerCase()}</span>
-    </Badge>
-  );
+/** The folder of a session, who manages it, and the other sessions in it. null for a session that stands alone. */
+export function projectOf(session, { folders, sessions }) {
+  const folder = folders.find((f) => f.id === session.folderId);
+  if (!folder) return null;
+  const inside = sessions.filter((s) => s.folderId === folder.id && !s.archived);
+  const manager = inside.find((s) => s.id === folder.controllerSessionId) || null;
+  const members = inside.filter((s) => s !== manager).sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9));
+  return { folder, manager, members };
 }
-
-// Which account this session runs on. Reads the session's pinned accountId (or
-// the active account of the PROVIDER its engine consumes, if unpinned) so
-// switching accounts is VISIBLE per session — otherwise a switch looks like it
-// did nothing. A codex session never shows a Claude login here. D11: it lives
-// in the header's "…" menu now (one click there opens the accounts page).
-function useSessionAccount(session) {
-  const { accounts } = useStore();
-  const list = accounts?.accounts || [];
-  const provider = providerForEngine(session.engine);
-  const pinned = session.claude?.accountId;
-  const pinnedAcc = pinned ? list.find((a) => a.id === pinned) : null;
-  return (pinnedAcc && providerOf(pinnedAcc) === provider ? pinnedAcc : null) || list.find((a) => a.active && providerOf(a) === provider) || null;
-}
-
-// 🖥 "Machine" — toggles the session side panel with the live shared desktop
-// (ScreenSidePanel.jsx). Amber dot (pulsing) while a request_screen is waiting on you.
-function MachineChip({ session }) {
-  const t = useT();
-  const s = useStore();
-  if (!s.config?.screen?.enabled) return null;
-  const open = screenPanelOpen(s, session.id);
-  const pending = !!openScreenRequest(s, session.id);
-  return (
-    <Tip label={open ? t('screen.hidePanel') : t('screen.showPanel')}>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => setScreenPanel(!open)}
-        aria-label={open ? t('screen.hidePanel') : t('screen.showPanel')}
-        aria-pressed={open}
-        data-machine-chip
-        className={`hidden shrink-0 gap-1.5 px-2 md:inline-flex ${open ? 'bg-muted text-foreground' : 'text-muted-foreground'}`}
-      >
-        {pending ? <StatusDot status="warn" pulse /> : <Monitor />}
-        <span>{t('screen.panelTitle')}</span>
-      </Button>
-    </Tip>
-  );
-}
-
-/**
- * UX1 — a session born from an agent is a JOB, not the agent. It keeps the
- * agent's face, and says so in words: "Work session · born from <agent>", linking back
- * to the agent surface. The agent's own home chat never renders this header (it
- * is the Home tab of the agent surface instead).
- */
-function useBornFrom(session) {
-  const { agents } = useStore();
-  const slug = session.metadata?.agent;
-  if (!slug || session.metadata?.agentHome) return null;
-  const agent = (agents || []).find((a) => a.slug === slug) || { slug, name: slug };
-  return { slug, agent, name: agent.name || slug };
-}
-
-export function BornFromChip({ session, className = '' }) {
-  const tt = useT();
-  const born = useBornFrom(session);
-  if (!born) return null;
-  const { slug, agent, name } = born;
-  return (
-    <Tip label={tt('session.bornFromTitle', { name })}>
-      <button
-        type="button"
-        data-born-from={slug}
-        onClick={(e) => { e.stopPropagation(); openAgent(slug); }}
-        className={`${badgeVariants()} max-w-[14rem] cursor-pointer hover:text-foreground ${className}`}
-      >
-        <AgentAvatar agent={agent} size={12} />
-        <span className="truncate">{tt('session.bornFrom', { name })}</span>
-      </button>
-    </Tip>
-  );
-}
-
-/* ---------- SIMPLE1: chat view (Simple | Terminal) ---------------------------- */
 
 // Per-session, persisted in metadata.chatMode (the host reads it every turn).
 // The Simple default for an unset session on a phone-width viewport is what
 // the human actually sees — persist it, so the model answers briefly too.
-// D9: the control is a radio group inside the header's "…" menu now; the
-// effect below keeps running because the header is always mounted.
+// The effect is here because the header is mounted whenever the session is shown.
 function useChatModeDefault(session) {
   const isDesktop = useIsDesktop();
   const stored = session.metadata?.chatMode;
@@ -134,141 +45,141 @@ function useChatModeDefault(session) {
   return chatModeOf(session, isDesktop);
 }
 
-// The "…" menu: everything that is not state and not daily. Each item is two
-// clicks away (… then the item).
-export function HeaderMenu({ session, mode, meta, onEdit, onArchive, onRestore, setAddTabOpen }) {
+const CRUMB = 'min-w-0 cursor-pointer truncate rounded-md px-1.5 py-1 text-sm outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring';
+
+/** The name, which turns into its own field. A name the owner writes stays until they release it (HeaderMenu). */
+function Title({ session }) {
   const t = useT();
-  const isDesktop = useIsDesktop();
-  const born = useBornFrom(session);
-  const ladder = ladderText(session.claude?.ladder, t);
-  const account = useSessionAccount(session);
-  const accountName = account ? account.email || account.label || t('rail.accountFallback') : null;
+  const [draft, setDraft] = useState(null);
+  const name = sessionTitle(session);
+  const save = () => {
+    const title = draft?.trim();
+    setDraft(null);
+    if (title && title !== session.title) api.patch(`/sessions/${session.id}`, { title }).catch((e) => toastError(e));
+  };
+  if (draft === null)
+    return (
+      <Tip label={t('head.rename')}>
+        <button type="button" data-session-title="" onClick={() => setDraft(name)} className={`${CRUMB} font-medium text-foreground`}><span dir="auto">{name}</span></button>
+      </Tip>
+    );
+  return (
+    <input
+      autoFocus
+      dir="auto"
+      data-session-title-input=""
+      value={draft}
+      maxLength={200}
+      aria-label={t('head.name')}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) save();
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null); }
+      }}
+      className="h-8 min-w-24 flex-1 rounded-md border border-input bg-background px-2 text-sm font-medium text-foreground outline-none focus-visible:border-ring"
+    />
+  );
+}
+
+function Project({ session, project: { folder, manager, members } }) {
+  const t = useT();
+  const here = manager?.id === session.id;
+  const label = t(manager ? 'head.projectSessions' : 'head.folderSessions');
+  const name = <><ProjectMark controller={manager} /><span dir="auto" className="truncate">{folder.name}</span></>;
+  const cls = `${CRUMB} inline-flex items-center gap-1.5 ${here ? 'font-medium text-foreground' : 'text-muted-foreground'}`;
   return (
     <DropdownMenu>
-      <Tip label={t('rail.sessionActions')}>
+      <span className={`flex min-w-0 items-center ${here ? '' : 'max-w-[16rem] shrink-[4]'}`}>
+        {manager ? <button type="button" data-crumb-project="" onClick={() => goToSession(manager.id)} className={cls}>{name}</button> : <span data-crumb-folder="" className={`${cls} cursor-default hover:bg-transparent`}>{name}</span>}
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={t('rail.sessionActions')} data-header-menu className="shrink-0 text-muted-foreground aria-expanded:text-foreground">
-            <MoreHorizontal />
-          </Button>
+          <button type="button" data-crumb-menu="" aria-label={label} className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"><ChevronDown className="size-3" /></button>
         </DropdownMenuTrigger>
-      </Tip>
-      <DropdownMenuContent align="end" className="w-64">
-        <DropdownMenuLabel className="flex flex-col gap-0.5 font-normal">
-          <span className="text-2xs text-muted-foreground">{engineTermName(session.engine)}</span>
-          {meta && <bdi className="truncate text-xs text-foreground">{meta}</bdi>}
-          {/* phones show only the model's name in the header chip — the whole sentence lives here */}
-          {!isDesktop && ladder && <span data-header-menu-ladder className="text-xs text-[#d9a521]">{ladder.full}</span>}
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {/* phones: the "born from <agent>" chip does not fit the header row */}
-        {!isDesktop && born && (
-          <DropdownMenuItem data-header-menu-born-from onSelect={() => openAgent(born.slug)}>
-            <AgentAvatar agent={born.agent} size={16} /> <span className="min-w-0 truncate">{t('session.bornFrom', { name: born.name })}</span>
+      </span>
+      <DropdownMenuContent align="start" className="thin-scroll max-h-[60vh] w-80 overflow-y-auto">
+        <DropdownMenuLabel>{label}</DropdownMenuLabel>
+        {members.map((s) => (
+          <DropdownMenuItem key={s.id} data-crumb-session={s.id} aria-current={s.id === session.id ? 'page' : undefined} onSelect={() => goToSession(s.id)} className={s.id === session.id ? 'bg-muted' : ''}>
+            <span dir="auto" className="ui-start min-w-0 flex-1 truncate">{sessionTitle(s)}</span><StateWord session={s} />
           </DropdownMenuItem>
-        )}
-        {onEdit && (
-          <DropdownMenuItem onSelect={() => onEdit(session)}>
-            <Pencil /> {t('rail.editDetails')}
-          </DropdownMenuItem>
-        )}
-        {setAddTabOpen && (
-          <DropdownMenuItem onSelect={() => setAddTabOpen(true)}>
-            <Plus /> {t('rail.openUrlAsTab')}
-            <DropdownMenuShortcut>⌘T</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-        <ProfileMenuItems session={session} />
-        {accountName && (
-          <DropdownMenuItem onSelect={() => window.dispatchEvent(new CustomEvent('host:open-accounts'))}>
-            <CircleUser /> <span className="min-w-0 truncate">{t('rail.runsOn', { name: accountName })}</span>
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuSeparator />
-        <ChatModeItems
-          M={{ Group: DropdownMenuGroup, Label: DropdownMenuLabel, RadioGroup: DropdownMenuRadioGroup, RadioItem: DropdownMenuRadioItem }}
-          session={session}
-          mode={mode}
-        />
-        <ChatTextSizeSub />
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-chat-display-menu>{t('rail.chatDisplay')}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <ChatDisplayItems
-              M={{ Group: DropdownMenuGroup, Label: DropdownMenuLabel, RadioGroup: DropdownMenuRadioGroup, RadioItem: DropdownMenuRadioItem }}
-              session={session}
-            />
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        {!session.archived && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={session.claude?.state === 'restarting'} onSelect={() => restartSession(session)}>
-              <RefreshCw /> {session.claude?.state === 'restarting' ? t('rail.restartingEllipsis') : t('rail.restartSession')}
-            </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" disabled={session.claude?.state === 'restarting'} onSelect={() => clearSessionConversation(session)}>
-              <Eraser /> {t('rail.clearConversation')}
-            </DropdownMenuItem>
-          </>
-        )}
-        {(session.archived ? onRestore : onArchive) && <DropdownMenuSeparator />}
-        {session.archived
-          ? onRestore && (
-            <DropdownMenuItem onSelect={() => onRestore(session)}>
-              <RotateCcw /> {t('rail.restoreSession')}
-            </DropdownMenuItem>
-          )
-          : onArchive && (
-            <DropdownMenuItem onSelect={() => onArchive(session)}>
-              <Archive /> {t('rail.archiveSession')}
-            </DropdownMenuItem>
-          )}
+        ))}
+        {!members.length && <DropdownMenuItem disabled>{t('head.noSessions')}</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-export default function SessionHeader({ session, onEdit, onArchive, onRestore, setAddTabOpen }) {
-  const isDesktop = useIsDesktop();
+export default function SessionHeader({ session, managesProject, onEdit, onArchive, onRestore, setAddTabOpen }) {
+  const t = useT();
+  const desktop = useIsDesktop();
+  const store = useStore();
   const [procPanel, setProcPanel] = useState(false);
   const mode = useChatModeDefault(session);
-  // Same derivation the rail row uses (rail/SessionRow.jsx) — the header had no
-  // session identifier at all when the rail (the only other place showing it)
-  // is collapsed behind the mobile hamburger.
-  const name = session.metadata?.ticket || session.title || session.id;
+  const project = projectOf(session, store);
   const meta = [session.metadata?.ticket, session.metadata?.branch].filter(Boolean).join(' · ');
+  const showMachine = () => {
+    if (managesProject && !desktop) goToTab(session.id, ORCH_TAB_ID);
+    revealCard(session.id, 'machine', { sheet: !desktop && !managesProject });
+  };
+  const menu = <HeaderMenu session={session} mode={mode} meta={meta} onEdit={onEdit} onArchive={onArchive} onRestore={onRestore} onMachine={showMachine} setAddTabOpen={setAddTabOpen} />;
+
+  // One button on a phone: the name and what is going on. It opens the overview. For a project that is the project tab,
+  // because the same thing is never in two places.
+  if (!desktop) {
+    const waiting = managesProject ? store.sessions.filter((s) => s.metadata?.master === session.id && !s.archived && needsOwner(s)).length : 0;
+    const now = waiting ? t(waiting === 1 ? 'head.waitingOne' : 'head.waitingMany', { n: waiting }) : nowText(session);
+    const open = () => (managesProject ? goToTab(session.id, ORCH_TAB_ID) : setSide({ sheet: true }));
+    return (
+      <header data-session-header="phone" data-engine={engineTermName(session.engine)} className="flex min-h-14 shrink-0 items-center gap-1 bg-background px-1.5">
+        <Button variant="ghost" size="icon" aria-label={t('rail.openSessions')} onClick={() => window.dispatchEvent(new CustomEvent('host:open-rail'))} className="shrink-0 text-muted-foreground"><Menu /></Button>
+        <button
+          type="button"
+          data-open-overview=""
+          aria-label={`${sessionTitle(session)}. ${t(managesProject ? 'head.toProject' : 'head.openOverview')}`}
+          onClick={open}
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 text-start outline-none active:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {project && <ProjectMark controller={project.manager} />}
+          <span className="min-w-0 flex-1">
+            <span dir="auto" className="ui-start block truncate text-sm font-medium text-foreground">{sessionTitle(session)}</span>
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              {!waiting && <StateWord session={session} />}<span dir="auto" className="ui-start min-w-0 truncate">{now}</span>
+            </span>
+          </span>
+          {!managesProject && <ChevronDown className="size-4 shrink-0 text-muted-foreground" />}
+        </button>
+        <RestrictedBadge session={session} compact listen />
+        {menu}
+        {!managesProject && <PhoneSheet session={session} project={project} />}
+      </header>
+    );
+  }
+
   return (
-    <div data-engine={engineTermName(session.engine)} className="flex min-h-11 shrink-0 items-center gap-x-2 border-b border-border bg-background px-3 text-sm text-foreground md:px-4">
-      <Dot color={session.color} size={9} />
-      <Tip label={meta || undefined}>
-        <span className="min-w-12 shrink-[20]">
-          <Truncate text={name} className="block text-sm font-medium text-foreground" />
-        </span>
-      </Tip>
-      {/* The chips give way (clipped) before the buttons do: a long status or
-          ladder sentence used to push ⋯ and the summary off a phone screen.
-          The title's larger shrink lets it truncate down to its min-w first. */}
+    <header data-session-header="" data-engine={engineTermName(session.engine)} className="flex h-11 min-w-0 shrink-0 items-center gap-1 bg-background ps-2 pe-2 text-foreground">
+      <nav aria-label={t('head.where')} className="flex min-w-0 flex-1 items-center gap-0.5">
+        {project && <Project session={session} project={project} />}
+        {project && project.manager?.id !== session.id && <span aria-hidden="true" className="text-muted-foreground/60">/</span>}
+        {/* a project is called by its name, and its session is renamed from the menu */}
+        {project?.manager?.id !== session.id && <Title key={session.id} session={session} />}
+      </nav>
+      {/* The chips give way (clipped) before the buttons do. */}
       <div className="flex min-w-0 shrink items-center gap-x-2 overflow-hidden">
-        <StatusChip session={session} />
-        {/* phones: born-from and the full ladder sentence move into the ⋯ menu */}
-        {isDesktop && <BornFromChip session={session} />}
+        <BornFromChip session={session} />
         {/* LADDER1: "running on haiku · fable's quota resets at 18:50" while on a weaker rung */}
-        <LadderBadge session={session} compact={!isDesktop} />
-        <RestrictedBadge session={session} compact={!isDesktop} listen />
-        {session.metadata?.fromTriggerName && (
-          <TriggerTag
-            name={session.metadata.fromTriggerName}
-            className="hidden max-w-[10rem] text-xs text-muted-foreground sm:inline-flex"
-          />
-        )}
+        <LadderBadge session={session} />
+        <RestrictedBadge session={session} listen />
+        {session.metadata?.fromTriggerName && <TriggerTag name={session.metadata.fromTriggerName} className="max-w-[10rem] text-xs text-muted-foreground" />}
       </div>
-      <div className="ms-auto flex shrink-0 items-center gap-0.5">
+      <div className="flex shrink-0 items-center gap-1">
+        {session.claude?.state === 'restarting' ? (
+          <span data-session-status="restarting" className="inline-flex items-center gap-1.5 px-1.5 text-xs text-muted-foreground"><span className="host-spinner size-3" /> {t('rail.statusRestartingDots')}</span>
+        ) : <StateWord session={session} className="px-1.5" />}
         <ProcessChip session={session} onClick={() => setProcPanel(true)} />
-        <ListenersChipCompact session={session} />
-        <SummaryChip session={session} />
-        <MachineChip session={session} />
-        <HeaderMenu session={session} mode={mode} meta={meta} onEdit={onEdit} onArchive={onArchive} onRestore={onRestore} setAddTabOpen={setAddTabOpen} />
+        {menu}
       </div>
       {procPanel && <BgProcessesPanel session={session} onClose={() => setProcPanel(false)} />}
-    </div>
+    </header>
   );
 }

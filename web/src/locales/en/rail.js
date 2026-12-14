@@ -166,9 +166,9 @@ export const strings = {
   'rail.openTab': 'Open tab',
   'rail.openSessions': 'Open sessions',
   'rail.allTabs': 'All tabs',
-  'rail.tabSession': 'Session',
+  'rail.tabSession': 'Chat',
   'rail.tabChanges': 'Changes',
-  'rail.tabOrchestration': 'Orchestration',
+  'rail.tabOrchestration': 'Project',
   'rail.closeTab': 'Close tab',
   'rail.openUrlAsTabCmd': 'Open a URL as a tab (⌘T)',
 

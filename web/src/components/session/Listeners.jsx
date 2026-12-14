@@ -10,34 +10,6 @@ import { Button } from '../ui/button.jsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.jsx';
 import { Tip } from '../ui/tooltip.jsx';
 
-// Mobile stand-in for the full listeners row: one "👀 N" chip in the terminal
-// header that opens the same ListenersPanel. The chips row itself is desktop-only.
-export function ListenersChipCompact({ session }) {
-  const t = useT();
-  const store = useStore();
-  const listeners = listenersForSession(store, session.id);
-  const [open, setOpen] = useState(false);
-  if (!listeners.length) return null;
-  const errored = listeners.some((l) => l.status === 'errored');
-  return (
-    <>
-      <Tip label={listeners.length > 1 ? t('rail.listenersWatching', { n: listeners.length }) : t('rail.listenerWatching', { n: listeners.length })}>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setOpen(true)}
-          aria-label={listeners.length > 1 ? t('rail.listenersWatching', { n: listeners.length }) : t('rail.listenerWatching', { n: listeners.length })}
-          className={`shrink-0 gap-1 px-1.5 sm:hidden ${errored ? 'text-destructive' : 'text-muted-foreground'}`}
-        >
-          {errored ? <TriangleAlert /> : <Eye />}
-          <span className="text-xs tabular-nums">{listeners.length}</span>
-        </Button>
-      </Tip>
-      {open && <ListenersPanel session={session} onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
 const fmtAgo = (ts) => {
   if (!ts) return '—';
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -81,7 +53,7 @@ export function ListenerChips({ session }) {
     }
   };
   return (
-    // Desktop-only: on phones this whole row folds into the header's 👀 chip.
+    // Desktop-only: on a phone the details of the overview say how many there are, and open the same panel.
     <div className="hidden shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-background px-4 py-1.5 sm:flex">
       <span className="text-xs text-muted-foreground">{t('rail.watching')}</span>
       {listeners.map((l) => {
@@ -119,7 +91,7 @@ export function ListenerChips({ session }) {
   );
 }
 
-function ListenersPanel({ session, initialId, onClose }) {
+export function ListenersPanel({ session, initialId, onClose }) {
   const t = useT();
   const store = useStore();
   const list = (store.listeners || []).filter((l) => l.sessionId === session.id);
