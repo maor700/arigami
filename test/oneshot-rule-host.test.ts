@@ -27,7 +27,7 @@ const until = async <T>(fn: () => Promise<T> | T, ms = 15000): Promise<T> => {
     await new Promise((r) => setTimeout(r, 100));
   }
 };
-const runs = (): any[] => (fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+const runs = (): any[] => (fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l)) : []);
 const run = (marker: string) => until(() => runs().find((r) => r.prompt.includes(marker)) || null);
 
 beforeAll(async () => {
