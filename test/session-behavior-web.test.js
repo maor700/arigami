@@ -23,18 +23,18 @@ if (inFreshProcess(import.meta.url, 'session view behaviour')) {
   const row = (id) => p.$(`[data-session-row="${id}"]`);
 
   describe('which tabs exist', () => {
-    test('Changes follows the chat; Orchestration follows it once the session has children', async () => {
+    test('Changes follows the chat; the project follows it once the session has children', async () => {
       await open();
-      expect(tabs().map((x) => x.textContent)).toEqual(['Session', 'Changes', 'Site', 'Notes']);
+      expect(tabs().map((x) => x.textContent)).toEqual(['Chat', 'Changes', 'Site', 'Notes']);
       await p.pushSession(session('b', { sortOrder: 1, metadata: { master: 'a' } }));
-      expect(tabs().map((x) => x.textContent)).toEqual(['Session', 'Changes', 'Orchestration', 'Site', 'Notes']);
+      expect(tabs().map((x) => x.textContent)).toEqual(['Chat', 'Changes', 'Project', 'Site', 'Notes']);
     });
 
     test('a Changes tab the agent opened is not doubled, and a session without tabs still has a chat', async () => {
       await open({ sessions: [session('a', { tabs: [{ id: 'chat', type: 'session', title: 'Session' }, { id: 'mine', type: 'changes', title: 'My changes' }] })] });
-      expect(tabs().map((x) => x.textContent)).toEqual(['Session', 'My changes']);
+      expect(tabs().map((x) => x.textContent)).toEqual(['Chat', 'My changes']);
       await open({ sessions: [session('a', { tabs: [], activeTabId: null })] });
-      expect(tabs().map((x) => x.textContent)).toEqual(['Session', 'Changes']);
+      expect(tabs().map((x) => x.textContent)).toEqual(['Chat', 'Changes']);
       expect(shown('a')).toEqual(['__session']);
     });
   });
@@ -46,7 +46,7 @@ if (inFreshProcess(import.meta.url, 'session view behaviour')) {
       expect(shown('a')).toEqual(['site']);
       expect(activations()).toEqual([['/sessions/a/activate-tab', 'site']]);
       expect(location.hash).toBe('#/session/a/tab/site');
-      await p.click(tab('Session'));
+      await p.click(tab('Chat'));
       expect(shown('a')).toEqual(['chat']);
       expect(location.hash).toBe('#/session/a');
     });
@@ -108,7 +108,7 @@ if (inFreshProcess(import.meta.url, 'session view behaviour')) {
       const during = async (fn) => { asks = 0; await fn(); return asks > 0; };
       expect(await during(() => open())).toBe(true);
       expect(await during(() => p.click(tab('Site')))).toBe(false);
-      expect(await during(() => p.click(tab('Session')))).toBe(true);
+      expect(await during(() => p.click(tab('Chat')))).toBe(true);
       expect(await during(() => open({ sessions: [session('a', { claude: { state: 'awaiting-input' } })] }))).toBe(false);
       expect(await during(() => open({ desktop: false }))).toBe(false);
       window.removeEventListener('host:focus-input', on);
@@ -206,21 +206,16 @@ if (inFreshProcess(import.meta.url, 'session view behaviour')) {
   });
 
   describe('the panel beside the chat', () => {
-    test('the machine button docks it beside the visible session, outside the tabs, and it follows the selection', async () => {
+    test('the machine item of the menu opens its card beside the visible session, and only there', async () => {
       p.host.replies['/config'] = { effectiveDefaultEngine: 'claude', screen: { enabled: true } };
       await open();
-      expect(p.$('[data-screen-panel]')).toBeNull();
-      await p.click(p.$('[data-machine-chip]'));
-      const panel = pool('a').querySelector('[data-screen-panel]');
-      expect(panel.parentElement).toBe(pool('a'));
-      expect(panel.previousElementSibling.contains(bodyOf('a', 'chat'))).toBe(true);
-      await p.click(tab('Site'));
-      expect(p.$$('[data-screen-panel]').length).toBe(1);
+      expect(p.$('[data-side-card="machine"]')).toBeNull();
+      await p.menu(p.$('[data-header-menu]'));
+      await p.click(p.$('[data-header-menu-machine]'));
+      expect(pool('a').querySelector('[data-side-card="machine"] [data-machine-card]')).not.toBeNull();
       await p.click(row('b'));
-      expect(pool('a').querySelector('[data-screen-panel]')).toBeNull();
-      expect(pool('b').querySelector('[data-screen-panel]')).not.toBeNull();
-      await p.click(p.$('[data-machine-chip]'));
-      expect(p.$('[data-screen-panel]')).toBeNull();
+      expect(pool('a').querySelector('[data-beside]')).toBeNull();
+      expect(pool('b').querySelector('[data-side-card="machine"]')).toBeNull();
       p.host.replies['/config'] = { effectiveDefaultEngine: 'claude' };
     });
   });

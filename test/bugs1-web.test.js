@@ -100,7 +100,7 @@ test('B1/B7/B21/B31: known statuses get a locale label, custom ones pass through
   // every surface that showed the raw string now goes through statusLabel
   expect(src('components/rail/SessionRow.jsx')).toContain("statusLabel(session.status)");
   expect(src('components/Rail.jsx')).toContain('label={statusLabel(g.label)}');
-  expect(src('components/session/SessionHeader.jsx')).toContain('statusLabel(session.status || cState)');
+  expect(src('components/side/cards.jsx')).toContain('statusLabel(session.status)');
 });
 
 test('B4/B22: Hebrew gets a gap between number and unit; dates follow the UI language', async () => {
@@ -136,14 +136,14 @@ test('B24: the skill page drops the YAML frontmatter before rendering', async ()
 });
 
 test('B2/B3/B6/B9/B12/B13/B15/B27/B36: wiring', () => {
-  expect(src('components/TabBar.jsx')).toContain("tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')");
+  expect(src('components/session/tabs.js')).toContain("tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')");
   expect(src('locales/he/dialogs.js')).not.toContain('ניצול שנוצל');
   expect(src('locales/he/chat.js')).not.toContain('מקומט');
   expect(src('components/Launcher.jsx')).toMatch(/value=\{cwd\}\s+dir="ltr"/);
   expect(src('components/TabBar.jsx')).toMatch(/value=\{url\}\s+dir="ltr"/);
-  expect(src('components/session/SummaryChip.jsx')).toContain("['he', t('rail.hebrew')]");
+  expect(src('components/side/Brief.jsx')).toContain("['he', 'rail.hebrew']");
   expect(src('locales/he/rail.js')).toContain("'rail.hebrew': 'עברית'");
-  expect(src('components/ScreenSidePanel.jsx')).toContain("status !== 'connected' && own !== false");
+  expect(src('components/side/MachineCard.jsx')).toContain('{own && inSight && word &&');
   expect(src('App.jsx')).toContain("if (ctx.railOpen) { e.preventDefault(); setRailOpen(false); return; }");
   expect(src('App.jsx')).toMatch(/useEffect\(\(\) => \{ setRailOpen\(false\); \}, \[selectedId/);
   expect(src('components/ChangesTab.jsx')).toContain("const noRepo = !loading && data?.emptyReason === 'no-repo';");

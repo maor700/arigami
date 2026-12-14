@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ChevronRightIcon, Maximize2Icon,
   ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, ExpandIcon, ExternalLinkIcon,
   MessageSquareIcon, MoreHorizontalIcon, RotateCwIcon, ScaleIcon, ShrinkIcon, TriangleAlertIcon, WandSparklesIcon, XIcon,
 } from 'lucide-react';
@@ -87,12 +88,14 @@ function FileNotes({ path, expl, comments, composer, setComposer, addComment, th
 }
 
 // Diffs load as their section nears the viewport, so a long guide does not fetch and highlight every file up front.
-function GuideFile({ file, fetchDiff, reloadKey, mode, compact, expl, comments, addComment, threadProps }) {
+function GuideFile({ file, fetchDiff, reloadKey, mode, compact, side, onOpenTab, expl, comments, addComment, threadProps }) {
   const t = useT();
   const ref = useRef(null);
   const [seen, setSeen] = useState(() => typeof IntersectionObserver === 'undefined');
   const [diff, setDiff] = useState(null);
   const [composer, setComposer] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const folded = side && closed; // only the header beside the chat has the button that opens it again
   const path = file.path;
   useEffect(() => {
     if (seen || !ref.current) return;
@@ -106,30 +109,54 @@ function GuideFile({ file, fetchDiff, reloadKey, mode, compact, expl, comments, 
     fetchDiff(path).then((d) => { if (!stop) setDiff(d); });
     return () => { stop = true; };
   }, [seen, path, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const size = (
+    <span dir="ltr" className="shrink-0 font-mono text-2xs tabular-nums">
+      {file.additions != null && <span className="text-ok">+{file.additions}</span>}
+      {file.deletions != null && <span className="ms-1 text-err">−{file.deletions}</span>}
+    </span>
+  );
   return (
     <section ref={ref} data-guide-file={path} className="border-b border-border">
-      <div className="sticky top-0 z-20 flex min-h-10 items-center gap-2 border-b border-border bg-background px-3 py-1">
-        <StatusLetter status={file.status} />
-        <Truncate text={path} className="min-w-0 flex-1 text-start font-mono text-xs text-foreground"><bdi dir="ltr">{path}</bdi></Truncate>
-        {seen && diff === null && <span className="host-spinner h-3 w-3 shrink-0" />}
-        <span dir="ltr" className="shrink-0 font-mono text-2xs tabular-nums">
-          {file.additions != null && <span className="text-ok">+{file.additions}</span>}
-          {file.deletions != null && <span className="ms-1 text-err">−{file.deletions}</span>}
-        </span>
-        <Button variant="outline" size="sm" onClick={() => setComposer((o) => !o)}>
-          <MessageSquareIcon className="size-3.5" /> {compact ? t('chat.commentBtn') : t('chat.commentOnFileBtn')}
-        </Button>
-      </div>
-      <FileNotes
-        path={path}
-        expl={expl}
-        comments={comments.filter((c) => c.target?.kind === 'file')}
-        composer={composer}
-        setComposer={setComposer}
-        addComment={addComment}
-        threadProps={threadProps}
-      />
-      {diff === null ? <div className="h-24" /> : (
+      {side ? (
+        // beside the chat: the name folds the file, and the two actions are icons
+        <div className="sticky top-0 z-20 flex min-h-9 items-center gap-1 border-b border-border bg-background px-1.5">
+          <button type="button" data-file-fold={path} aria-expanded={!folded} title={path} onClick={() => setClosed((v) => !v)} className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset coarse:min-h-11">
+            <ChevronRightIcon className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${folded ? 'rtl:rotate-180' : 'rotate-90'}`} />
+            <StatusLetter status={file.status} />
+            <span dir="ltr" className="min-w-0 truncate font-mono text-xs"><bdi className="text-foreground">{baseName(path)}</bdi><bdi className="ms-1.5 text-muted-foreground">{dirName(path)}</bdi></span>
+            {seen && diff === null && <span className="host-spinner h-3 w-3 shrink-0" />}
+          </button>
+          {size}
+          <Tip label={t('chat.commentOnFileBtn')}>
+            <Button variant="ghost" size="icon-sm" aria-label={t('chat.commentOnFileBtn')} onClick={() => { setClosed(false); setComposer((o) => !o); }} className="text-muted-foreground"><MessageSquareIcon className="size-3.5" /></Button>
+          </Tip>
+          <Tip label={t('side.changes.openFile')}>
+            <Button variant="ghost" size="icon-sm" data-file-open-tab={path} aria-label={t('side.changes.openFile')} onClick={() => onOpenTab(path)} className="text-muted-foreground"><Maximize2Icon className="size-3.5" /></Button>
+          </Tip>
+        </div>
+      ) : (
+        <div className="sticky top-0 z-20 flex min-h-10 items-center gap-2 border-b border-border bg-background px-3 py-1">
+          <StatusLetter status={file.status} />
+          <Truncate text={path} className="min-w-0 flex-1 text-start font-mono text-xs text-foreground"><bdi dir="ltr">{path}</bdi></Truncate>
+          {seen && diff === null && <span className="host-spinner h-3 w-3 shrink-0" />}
+          {size}
+          <Button variant="outline" size="sm" onClick={() => setComposer((o) => !o)}>
+            <MessageSquareIcon className="size-3.5" /> {compact ? t('chat.commentBtn') : t('chat.commentOnFileBtn')}
+          </Button>
+        </div>
+      )}
+      {!folded && (
+        <FileNotes
+          path={path}
+          expl={expl}
+          comments={comments.filter((c) => c.target?.kind === 'file')}
+          composer={composer}
+          setComposer={setComposer}
+          addComment={addComment}
+          threadProps={threadProps}
+        />
+      )}
+      {folded ? null : diff === null ? <div className="h-24" /> : (
         <DiffView
           diff={diff}
           mode={mode}
@@ -197,7 +224,7 @@ function GuideFeature({ feature, idx, refs, ownerTitle, onJump, comments, addCom
 // Approve is THE approve action (same as the review card's): one label, its
 // effect in the hint, and "Approved" (disabled) once the approval is current.
 // The local/remote target only routes comments and change requests.
-function ReviewBar({ count, onSubmit, mode, desktop, mergeReady, approval }) {
+function ReviewBar({ count, onSubmit, mode, desktop, side, mergeReady, approval }) {
   const t = useT();
   const defaultTarget = mode === 'pr' ? 'remote' : 'local';
   const [summary, setSummary] = useState('');
@@ -214,6 +241,63 @@ function ReviewBar({ count, onSubmit, mode, desktop, mergeReady, approval }) {
   const full = desktop || expanded;
   const pending = t(count === 1 ? 'chat.pendingCommentOne' : 'chat.pendingCommentMany', { n: count });
 
+  const targets = (
+    <Tabs value={target} onValueChange={pickTarget}>
+      <TabsList variant="segmented">
+        {['local', 'remote'].map((tg) => (
+          <TabsTrigger key={tg} value={tg} className="coarse:h-11">{tg === 'local' ? t('chat.local') : t('chat.remotePr')}</TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  );
+  const summaryField = (
+    <Textarea
+      dir="auto"
+      rows={2}
+      value={summary}
+      onChange={(e) => setSummary(e.target.value)}
+      placeholder={t('chat.reviewSummaryPlaceholder')}
+      className="mb-2 min-h-0 resize-none text-sm"
+    />
+  );
+  const verdicts = (
+    <>
+      <Button variant="outline" disabled={!canComment} onClick={() => submit('request-changes')}>
+        <StatusDot status="err" /> {t('chat.requestChanges')}
+      </Button>
+      <Button variant="outline" disabled={!canComment} onClick={() => submit('comment')}>
+        {t('chat.comment')}
+      </Button>
+      <Tip label={t(...approveEffect(approval))}>
+        {/* span keeps the tooltip reachable while the button is disabled */}
+        <span>
+          <Button variant={mergeReady || approved ? 'default' : 'primary'} disabled={approved} data-approve={approved ? 'approved' : ''} onClick={() => submit('approve')}>
+            <CheckIcon className="size-4" /> {approved ? t('chat.approved') : t('chat.approve')}
+          </Button>
+        </span>
+      </Tip>
+    </>
+  );
+
+  // Beside the chat: one line, and the verdict opens above the button that asks for it.
+  if (side) {
+    return (
+      <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-3 py-1.5" data-review-bar="side">
+        <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums">{pending}</span>
+        <Popover open={expanded} onOpenChange={setExpanded}>
+          <PopoverTrigger asChild>
+            <Button size="sm" className="ms-auto" data-review-open="">{approved ? t('chat.approved') : t('side.changes.finish')} <ChevronUpIcon className="size-3.5" /></Button>
+          </PopoverTrigger>
+          <PopoverContent side="top" align="end" className="w-88 max-w-[calc(100vw-1.5rem)]" data-review-pop="">
+            {summaryField}
+            <div className="mb-3">{targets}</div>
+            <div className="flex flex-wrap gap-2">{verdicts}</div>
+          </PopoverContent>
+        </Popover>
+      </div>
+    );
+  }
+
   // Mobile, collapsed: a slim one-line bar — pending count + a "Review" button
   // that expands the full controls. Reclaims the footer's vertical space while reading.
   if (!full) {
@@ -229,16 +313,7 @@ function ReviewBar({ count, onSubmit, mode, desktop, mergeReady, approval }) {
 
   return (
     <div className="shrink-0 border-t border-border bg-background px-3 py-2" data-review-bar="full">
-      {open && (
-        <Textarea
-          dir="auto"
-          rows={2}
-          value={summary}
-          onChange={(e) => setSummary(e.target.value)}
-          placeholder={t('chat.reviewSummaryPlaceholder')}
-          className="mb-2 min-h-0 resize-none text-sm"
-        />
-      )}
+      {open && summaryField}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {!desktop && (
           <Tip label={t('chat.collapse')}>
@@ -249,36 +324,13 @@ function ReviewBar({ count, onSubmit, mode, desktop, mergeReady, approval }) {
         )}
         {/* where the submitted review goes: fix locally, or post to the GitHub PR */}
         <Tip label={t('chat.reviewSentTitle')}>
-          <div>
-            <Tabs value={target} onValueChange={pickTarget}>
-              <TabsList variant="segmented">
-                {['local', 'remote'].map((tg) => (
-                  <TabsTrigger key={tg} value={tg} className="coarse:h-11">{tg === 'local' ? t('chat.local') : t('chat.remotePr')}</TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          </div>
+          <div>{targets}</div>
         </Tip>
         <span className="text-xs text-muted-foreground tabular-nums">{pending}</span>
         <Button variant="link" size="sm" className="h-auto text-xs text-muted-foreground no-underline hover:underline" onClick={() => setOpen((o) => !o)}>
           {open ? t('chat.hideSummary') : t('chat.addSummary')}
         </Button>
-        <div className="ms-auto flex flex-wrap items-center gap-2">
-          <Button variant="outline" disabled={!canComment} onClick={() => submit('request-changes')}>
-            <StatusDot status="err" /> {t('chat.requestChanges')}
-          </Button>
-          <Button variant="outline" disabled={!canComment} onClick={() => submit('comment')}>
-            {t('chat.comment')}
-          </Button>
-          <Tip label={t(...approveEffect(approval))}>
-            {/* span keeps the tooltip reachable while the button is disabled */}
-            <span>
-              <Button variant={mergeReady || approved ? 'default' : 'primary'} disabled={approved} data-approve={approved ? 'approved' : ''} onClick={() => submit('approve')}>
-                <CheckIcon className="size-4" /> {approved ? t('chat.approved') : t('chat.approve')}
-              </Button>
-            </span>
-          </Tip>
-        </div>
+        <div className="ms-auto flex flex-wrap items-center gap-2">{verdicts}</div>
       </div>
     </div>
   );
@@ -286,8 +338,9 @@ function ReviewBar({ count, onSubmit, mode, desktop, mergeReady, approval }) {
 
 // "⋯" overflow. Desktop: the rarely used actions (Open in VS Code — decision D2).
 // Phone: the whole header action set (explain / review / diff view / refresh),
-// so the narrow header stays clean. VS Code is omitted on a phone.
-function ChangesMenu({ desktop, noWorktree, expl, hasReview, explaining, reviewing, mode, setMode, guideAvailable, guide, setGuide, onExplain, onReview, onRefresh, onOpenEditor, opening, loading, filesCount, outdated }) {
+// so the narrow header stays clean. VS Code is omitted on a phone. Beside the chat: the same,
+// without the two layouts that this place does not have.
+function ChangesMenu({ desktop, side, noWorktree, expl, hasReview, explaining, reviewing, mode, setMode, guideAvailable, guide, setGuide, onExplain, onReview, onRefresh, onOpenEditor, opening, loading, filesCount, outdated }) {
   const t = useT();
   return (
     <DropdownMenu>
@@ -316,13 +369,13 @@ function ChangesMenu({ desktop, noWorktree, expl, hasReview, explaining, reviewi
             <DropdownMenuSeparator />
           </>
         )}
-        {!desktop && filesCount > 0 && (
+        {!desktop && !side && filesCount > 0 && (
           <DropdownMenuItem onSelect={() => setMode(mode === 'split' ? 'inline' : 'split')}>
             <span className="flex-1">{t('chat.diffView')}</span>
             <span className="text-xs text-muted-foreground">{mode === 'split' ? t('chat.split') : t('chat.inline')}</span>
           </DropdownMenuItem>
         )}
-        {!desktop && guideAvailable && (
+        {!desktop && !side && guideAvailable && (
           <DropdownMenuItem onSelect={() => setGuide(!guide)}>
             <span className="flex-1">{t('chat.changesLayout')}</span>
             <span className="text-xs text-muted-foreground">{guide ? t('chat.guide') : t('chat.files')}</span>
@@ -333,7 +386,7 @@ function ChangesMenu({ desktop, noWorktree, expl, hasReview, explaining, reviewi
             <RotateCwIcon /> {loading ? t('chat.refreshingMenu') : t('chat.refreshCap')}
           </DropdownMenuItem>
         )}
-        {desktop && !noWorktree && (
+        {(desktop || side) && !noWorktree && (
           <DropdownMenuItem disabled={opening} onSelect={onOpenEditor}>
             <ExternalLinkIcon className="rtl:-scale-x-100" /> {opening ? t('chat.opening') : t('chat.openInVsCode')}
           </DropdownMenuItem>
@@ -362,7 +415,7 @@ function BasePicker({ value, onChange, refs, defaultLabel, title }) {
     <Popover open={open} onOpenChange={(o) => { setOpen(o); if (!o) setQ(''); }}>
       <Tip label={title}>
         <PopoverTrigger asChild>
-          <Button variant="outline" size="sm" className="max-w-48 font-mono text-2xs" data-base-picker="">
+          <Button variant="outline" size="sm" className="max-w-48 min-w-0 shrink font-mono text-2xs" data-base-picker="">
             <bdi dir="ltr" className="truncate">{value || defaultLabel}</bdi> <ChevronDownIcon className="size-3.5 opacity-60" />
           </Button>
         </PopoverTrigger>
@@ -393,9 +446,11 @@ function rememberChanges(key, data) {
   if (CHANGES_CACHE.size > CHANGES_CACHE_MAX) CHANGES_CACHE.delete(CHANGES_CACHE.keys().next().value);
 }
 
-export default function ChangesTab({ session, active }) {
+// `side`: beside the chat. Every file is in one stream, and nothing leaves the panel. It is the same component as the tab, in
+// another layout, so what the reader chose and where they are go along: `onOpenTab` opens the tab at the same file.
+export default function ChangesTab({ session, active, side = false, onOpenTab }) {
   const t = useT();
-  const desktop = useIsDesktop();
+  const desktop = useIsDesktop() && !side;
   const [data, setData] = useState(null); // {worktree,branch,files,error} | null
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -404,7 +459,7 @@ export default function ChangesTab({ session, active }) {
   const [diff, setDiff] = useState(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const prefs = usePrefs();
-  const mode = prefs.changesDiffLayout || (desktop ? 'split' : 'inline'); // split is too wide on phones
+  const mode = side ? 'inline' : prefs.changesDiffLayout || (desktop ? 'split' : 'inline'); // split is too wide on phones
   const setMode = (m) => setPrefs({ changesDiffLayout: m });
   const [fileComposer, setFileComposer] = useState(false);
   const [listOpen, setListOpen] = useState(false); // mobile: file/feature list sheet
@@ -628,7 +683,7 @@ export default function ChangesTab({ session, active }) {
 
   const files = Array.isArray(data?.files) ? data.files : [];
   const guideAvailable = features.length > 0;
-  const guide = guideAvailable && prefs.changesView === 'guide';
+  const guide = side || (guideAvailable && prefs.changesView === 'guide');
   const setGuide = (on) => setPrefs({ changesView: on ? 'guide' : 'files' });
   const { groups: guideFeatures, rest: guideRest } = guideGroups(features, files);
 
@@ -684,13 +739,44 @@ export default function ChangesTab({ session, active }) {
     return () => { stop = true; };
   }, [selected, session.id, data, modeQ, guide]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const holding = useRef(false); // the stream is being scrolled for the reader, not by them
   // Back/forward and list picks scroll the guide to the file or feature they name.
   useEffect(() => {
-    if (!jump || !guideRef.current) return;
+    const box = guideRef.current;
+    if (!jump || !box) return;
     const attr = jump.kind === 'feature' ? 'data-guide-feature' : 'data-guide-file';
     const want = jump.kind === 'feature' ? String(jump.idx) : jump.path;
-    [...guideRef.current.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === want)?.scrollIntoView({ block: 'start' });
+    const el = [...box.querySelectorAll(`[${attr}]`)].find((x) => x.getAttribute(attr) === want);
+    if (!el) return;
+    const hold = () => el.scrollIntoView({ block: 'start' });
+    hold();
+    if (typeof ResizeObserver === 'undefined') return;
+    // The diffs above it are still loading and push it down, so it is held until they settle or the reader moves.
+    holding.current = true;
+    const ro = new ResizeObserver(hold);
+    for (const x of box.querySelectorAll('[data-guide-file]')) ro.observe(x);
+    const moves = ['wheel', 'pointerdown', 'touchstart', 'keydown'];
+    const stop = () => { holding.current = false; ro.disconnect(); clearTimeout(timer); for (const m of moves) box.removeEventListener(m, stop); };
+    const timer = setTimeout(stop, 2000);
+    for (const m of moves) box.addEventListener(m, stop, { passive: true });
+    return stop;
   }, [jump]);
+
+  // Where the reader is in the stream is the file that is picked, so the other layout opens there.
+  const onStream = (e) => {
+    if (holding.current) return;
+    const top = e.currentTarget.getBoundingClientRect().top + 1;
+    const at = [...e.currentTarget.querySelectorAll('[data-guide-feature],[data-guide-file]')].find((x) => x.getBoundingClientRect().bottom > top)?.dataset;
+    if (!at) return;
+    if (at.guideFile) { setFeatureIdx(null); setSelected(at.guideFile); } else setFeatureIdx(Number(at.guideFeature));
+  };
+  const wasSide = useRef(side);
+  useEffect(() => {
+    if (wasSide.current === side) return;
+    wasSide.current = side;
+    if (selected) setJump(featureIdx !== null ? { kind: 'feature', idx: featureIdx } : { kind: 'file', path: selected });
+  }, [side]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openTabAt = (path) => { setFeatureIdx(null); setSelected(path); onOpenTab(); };
 
   const noWorktree = failed || data?.error || (!loading && !data?.worktree && files.length === 0);
   const noRepo = !loading && data?.emptyReason === 'no-repo';
@@ -808,6 +894,8 @@ export default function ChangesTab({ session, active }) {
       reloadKey={data}
       mode={mode}
       compact={!desktop}
+      side={side}
+      onOpenTab={openTabAt}
       expl={fileExpl(f.path)}
       comments={comments.filter((c) => c.target?.path === f.path)}
       addComment={addComment}
@@ -816,7 +904,7 @@ export default function ChangesTab({ session, active }) {
   );
 
   // Features + files — a persistent left rail on desktop, a bottom sheet on a phone.
-  const lists = guide ? (
+  const lists = guide && features.length > 0 ? (
     <div data-changes-lists="guide">
       <div className={SECTION_LABEL}>{t('chat.features')} · {features.length}</div>
       <div className="flex flex-col gap-px px-1.5 pb-3">
@@ -854,11 +942,31 @@ export default function ChangesTab({ session, active }) {
   const pillShown = !!(md.merged || ((md.review?.state === 'approved' || md.review?.state === 'changes-requested') && md.branch));
   const hasMeta = desktop ? !!(data?.branch || files.length > 0 || expl || outdated || pillShown) : !!(outdated || pillShown);
 
+  const basePicker = (changesMode === 'work' || changesMode === 'pr') && refs && (
+    <span className={`flex items-center gap-1.5 text-xs text-muted-foreground ${side ? 'min-w-0' : 'shrink-0'}`}>
+      {!side && t('chat.compareAgainst')}
+      <BasePicker
+        value={baseSel}
+        onChange={setBaseSel}
+        refs={refs}
+        defaultLabel={side ? refs.defaultRef || data?.baseRef || '…' : t('chat.baseDefault', { base: refs.defaultRef || data?.baseRef || '…' })}
+        title={t('chat.comparedAgainstTitle', { base: data?.baseRef || '' })}
+      />
+      {baseSel !== defaultBase && (
+        <Tip label={t('chat.setBaseDefaultTitle')}>
+          <Button variant="ghost" size="xs" onClick={() => { saveDefaultBase(baseSel, undefined, session.id); setDefaultBase(baseSel); }}>
+            {t('chat.setBaseDefault')}
+          </Button>
+        </Tip>
+      )}
+    </span>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background" data-changes-tab="">
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-background px-3 py-2">
-        <h2 className="me-1 text-base font-semibold text-foreground">{t('chat.changes')}</h2>
-        {!noWorktree && history.length > 1 && (
+    <div className="@container/changes flex min-h-0 flex-1 flex-col bg-background" data-changes-tab={side ? 'side' : ''}>
+      <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-background ${side ? 'px-2 py-1.5 @min-[28rem]/changes:flex-nowrap' : 'px-3 py-2'}`}>
+        {!side && <h2 className="me-1 text-base font-semibold text-foreground">{t('chat.changes')}</h2>}
+        {!side && !noWorktree && history.length > 1 && (
           <span className="flex items-center" title={t('chat.navViewedFiles')}>
             <Tip label={t('chat.back')} shortcut="Alt ←">
               <Button variant="ghost" size="icon-sm" aria-label={t('chat.back')} onClick={() => go(-1)} disabled={!canBack}>
@@ -885,24 +993,24 @@ export default function ChangesTab({ session, active }) {
             </TabsList>
           </Tabs>
         )}
-        {(changesMode === 'work' || changesMode === 'pr') && refs && (
-          <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {t('chat.compareAgainst')}
-            <BasePicker
-              value={baseSel}
-              onChange={setBaseSel}
-              refs={refs}
-              defaultLabel={t('chat.baseDefault', { base: refs.defaultRef || data?.baseRef || '…' })}
-              title={t('chat.comparedAgainstTitle', { base: data?.baseRef || '' })}
-            />
-            {baseSel !== defaultBase && (
-              <Tip label={t('chat.setBaseDefaultTitle')}>
-                <Button variant="ghost" size="xs" onClick={() => { saveDefaultBase(baseSel, undefined, session.id); setDefaultBase(baseSel); }}>
-                  {t('chat.setBaseDefault')}
-                </Button>
-              </Tip>
+        {!side && basePicker}
+        {side && (
+          // a narrow side has no room for it all in one line: what to compare against goes under the modes
+          <div className="order-last flex min-w-0 basis-full items-center gap-2 @min-[28rem]/changes:order-none @min-[28rem]/changes:flex-1 @min-[28rem]/changes:basis-0">
+            {basePicker}
+            {files.length > 0 && (
+              <Popover open={listOpen} onOpenChange={setListOpen}>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="sm" data-files-jump="" className="shrink-0 tabular-nums">
+                    {t('chat.filesCount', { n: files.length })}
+                    <span dir="ltr" className="font-mono text-2xs"><span className="text-ok">+{totalAdd}</span> <span className="text-err">−{totalDel}</span></span>
+                    <ChevronDownIcon className="size-3.5 opacity-60" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="thin-scroll max-h-80 w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto p-0" data-files-pop="">{lists}</PopoverContent>
+              </Popover>
             )}
-          </span>
+          </div>
         )}
         <div className="ms-auto flex items-center gap-1.5">
           {/* B14: not a git repo → nothing to explain/review/refresh or to switch between */}
@@ -960,6 +1068,9 @@ export default function ChangesTab({ session, active }) {
             </>
           ) : (
             <ChangesMenu
+              side={side}
+              onOpenEditor={openEditor}
+              opening={opening}
               noWorktree={noWorktree}
               expl={expl}
               hasReview={hasReview}
@@ -1036,7 +1147,7 @@ export default function ChangesTab({ session, active }) {
             {/* Phone: one bar that opens the file/feature list as a bottom sheet, so
                 the diff gets the full height and day-to-day movement uses the
                 back/forward + prev/next controls. Desktop keeps the left rail. */}
-            {!desktop && (
+            {!desktop && !side && (
               <>
                 <button
                   type="button"
@@ -1068,8 +1179,8 @@ export default function ChangesTab({ session, active }) {
 
             {/* detail */}
             <div className={`flex min-w-0 flex-col bg-background ${fsActive ? 'fixed inset-0 z-40' : 'min-h-0 flex-1'}`}>
-              {guide ? (
-                <div ref={guideRef} className="thin-scroll min-h-0 flex-1 overflow-auto" data-changes-guide="">
+              {guide && (files.length > 0 || features.length > 0) ? (
+                <div ref={guideRef} onScroll={onStream} className="thin-scroll min-h-0 flex-1 overflow-auto" data-changes-guide="">
                   {guideFeatures.map((g) => (
                     <div key={`g:${g.idx}`}>
                       <GuideFeature
@@ -1087,7 +1198,7 @@ export default function ChangesTab({ session, active }) {
                   ))}
                   {guideRest.length > 0 && (
                     <>
-                      <div className={SECTION_LABEL} data-guide-rest="">{t('chat.otherFiles')} · {guideRest.length}</div>
+                      {features.length > 0 && <div className={SECTION_LABEL} data-guide-rest="">{t('chat.otherFiles')} · {guideRest.length}</div>}
                       {guideRest.map(guideFile)}
                     </>
                   )}
@@ -1189,7 +1300,7 @@ export default function ChangesTab({ session, active }) {
             </div>
           </div>
 
-          <ReviewBar count={comments.filter((c) => !c.resolved).length} onSubmit={submitReview} mode={changesMode} desktop={desktop} mergeReady={mergeReady} approval={approvalInfo} />
+          <ReviewBar count={comments.filter((c) => !c.resolved).length} onSubmit={submitReview} mode={changesMode} desktop={desktop} side={side} mergeReady={mergeReady} approval={approvalInfo} />
         </>
       )}
     </div>

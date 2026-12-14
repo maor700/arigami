@@ -166,9 +166,9 @@ export const strings = {
   'rail.openTab': 'Open tab',
   'rail.openSessions': 'Open sessions',
   'rail.allTabs': 'All tabs',
-  'rail.tabSession': 'Session',
+  'rail.tabSession': 'Chat',
   'rail.tabChanges': 'Changes',
-  'rail.tabOrchestration': 'Orchestration',
+  'rail.tabOrchestration': 'Project',
   'rail.closeTab': 'Close tab',
   'rail.openUrlAsTabCmd': 'Open a URL as a tab (⌘T)',
 
@@ -278,28 +278,18 @@ export const strings = {
 
   // ---- SessionView.jsx: status / account ----
   'rail.statusRestartingDots': 'restarting…',
-  'rail.statusIdle': 'idle',
   'rail.accountFallback': 'account',
   'rail.runsOn': 'This session runs on: {name}',
   'rail.activeAccountSuffix': ' · active account',
-  'rail.listenerWatching': '{n} listener watching',
-  'rail.listenersWatching': '{n} listeners watching',
 
-  // ---- SessionView.jsx: summary ----
+  // ---- side/Brief.jsx ----
   'rail.summaryLanguage': 'Summary language',
   'rail.auto': 'Auto',
   'rail.english': 'English',
   'rail.summaryFailed': 'Summary failed: {msg}',
   'rail.updateFailed': 'Update failed: {msg}',
-  'rail.statusSummary': 'Status summary',
-  'rail.summary': 'Summary',
   'rail.updateNow': 'Update now',
-  'rail.summaryIntro': "A running brief of this session — the task, what's done, the current state, and what to do next. Summarizes the whole conversation, even from mid-session.",
-  'rail.language': 'Language',
-  'rail.summarizeConversation': 'Summarize this conversation',
   'rail.generating': 'generating…',
-  'rail.autoUpdateEachTurn': 'Auto-update each turn',
-  'rail.turnOff': 'Turn off',
 
   // ---- SessionView.jsx: listeners ----
   'rail.watching': 'watching',

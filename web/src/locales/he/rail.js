@@ -163,9 +163,9 @@ export const strings = {
   'rail.openTab': 'פתיחת לשונית',
   'rail.openSessions': 'פתיחת סשנים',
   'rail.allTabs': 'כל הלשוניות',
-  'rail.tabSession': 'סשן',
+  'rail.tabSession': 'שיחה',
   'rail.tabChanges': 'שינויים',
-  'rail.tabOrchestration': 'תזמור',
+  'rail.tabOrchestration': 'הפרויקט',
   'rail.closeTab': 'סגירת לשונית',
   'rail.openUrlAsTabCmd': 'פתיחת כתובת URL כלשונית (⌘T)',
 
@@ -275,28 +275,18 @@ export const strings = {
 
   // ---- SessionView.jsx: status / account ----
   'rail.statusRestartingDots': 'מפעיל מחדש…',
-  'rail.statusIdle': 'במנוחה',
   'rail.accountFallback': 'חשבון',
   'rail.runsOn': 'הסשן הזה פועל על: {name}',
   'rail.activeAccountSuffix': ' · חשבון פעיל',
-  'rail.listenerWatching': '{n} מאזין צופה',
-  'rail.listenersWatching': '{n} מאזינים צופים',
 
-  // ---- SessionView.jsx: summary ----
+  // ---- side/Brief.jsx ----
   'rail.summaryLanguage': 'שפת הסיכום',
   'rail.auto': 'אוטומטי',
   'rail.english': 'אנגלית',
   'rail.summaryFailed': 'הסיכום נכשל: {msg}',
   'rail.updateFailed': 'העדכון נכשל: {msg}',
-  'rail.statusSummary': 'סיכום סטטוס',
-  'rail.summary': 'סיכום',
   'rail.updateNow': 'עדכן עכשיו',
-  'rail.summaryIntro': 'תקציר חי של הסשן הזה — המשימה, מה בוצע, המצב הנוכחי ומה לעשות בהמשך. מסכם את כל השיחה, גם מאמצע הסשן.',
-  'rail.language': 'שפה',
-  'rail.summarizeConversation': 'סכם את השיחה הזו',
   'rail.generating': 'מייצר…',
-  'rail.autoUpdateEachTurn': 'עדכון אוטומטי בכל תור',
-  'rail.turnOff': 'כיבוי',
 
   // ---- SessionView.jsx: listeners ----
   'rail.watching': 'צופה',

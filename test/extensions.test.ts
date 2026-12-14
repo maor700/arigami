@@ -182,6 +182,27 @@ test('validate: the launcher surface is known, a typo in openFrom is named, and 
   expect(o.n.warnings.join(' ')).toContain('host:create-session');
 });
 
+test('cards: a page under ui/ is validated and listed; a bad id, a missing title and a page outside ui/ are refused', () => {
+  const dir = tmp();
+  const mk = (name: string, cards: unknown[]) => {
+    const d = path.join(dir, name);
+    fs.mkdirSync(path.join(d, 'ui'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'ui', 'card.html'), '<!doctype html><title>x</title>');
+    fs.writeFileSync(path.join(d, 'secret.html'), 'x');
+    fs.writeFileSync(path.join(d, 'manifest.json'), JSON.stringify({ name, version: '0.1.0', apiVersion: 1, trusted: true, cards }));
+    return JSON.stringify(d);
+  };
+  const good = mk('good', [{ id: 'deploys', title: 'Deploys', entry: 'ui/card.html', height: 120 }, { id: 'plain', title: 'Plain', entry: 'ui/card.html' }]);
+  const bad = mk('bad', [{ id: 'No Good', title: '', entry: 'secret.html', height: 'tall' }]);
+  const o = run(dir, load + `const g=await ext.validateExtension(${good});const b=await ext.validateExtension(${bad});` +
+    `await ext.addExtension(${good});await ext.reload();const e=ext.listExtensions().find((x)=>x.name==='good');` +
+    'emit({g:{ok:g.ok,warnings:g.warnings},b:b.errors,cards:e.cards,count:e.contributions.cards});');
+  expect(o.g).toEqual({ ok: true, warnings: [] });
+  for (const part of ['id "No Good"', 'title is required', 'must live under ui/', 'height must be a number']) expect(o.b.join(' | ')).toContain(part);
+  expect(o.count).toBe(2);
+  expect(o.cards).toEqual([{ id: 'deploys', title: 'Deploys', entry: 'ui/card.html', height: 120 }, { id: 'plain', title: 'Plain', entry: 'ui/card.html', height: null }]);
+});
+
 // ---------------------------------------------------------------------------
 // load: what each contribution turns into
 // ---------------------------------------------------------------------------
@@ -206,7 +227,7 @@ test('loading hello contributes a tool server, a skill, a listener type, a gate 
   expect(o.e.name).toBe('hello');
   expect(o.e.state).toBe('loaded');
   expect(o.e.enabled).toBe(true);
-  expect(o.e.contributions).toEqual({ tools: 1, listeners: 1, docs: 1, tabs: 1, hooks: 2, gates: 1, channels: 0, webhooks: 1 });
+  expect(o.e.contributions).toEqual({ tools: 1, listeners: 1, docs: 1, tabs: 1, cards: 0, hooks: 2, gates: 1, channels: 0, webhooks: 1 });
 
   // --mcp-config entry: one tool declaration → the server is named `ext-<name>`
   expect(Object.keys(o.servers)).toEqual(['ext-hello']);

@@ -4,7 +4,7 @@
 // agent without `browser`/`desktop`; POST …/browser/navigate refuses a url
 // outside `domains` before touching Chrome; the browser/* routes fail
 // cleanly (no crash) when no browser is open yet; and /__api/screen/status
-// reports `own` — the field ScreenSidePanel.jsx uses to tell "this session's
+// reports `own` — the field side/MachineCard.jsx uses to tell "this session's
 // own machine" from "the shared desktop fallback" (spec item #2). Real
 // Chrome/Xvfb are NOT exercised here (chrome.ts/vnc.ts have no such
 // coverage either) — that's the separate live-verify pass on a real host.

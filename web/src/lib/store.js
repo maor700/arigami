@@ -11,6 +11,8 @@ import { t } from './i18n.js';
 import { sessionLabel } from '../components/ui.jsx';
 import { applyState, explanationsKey, inflateFrame, nextCursor, planGapFill, stateChatGap, wsQuery, lastSeq, WIRE } from './resume.js';
 import { needsHuman, subscribeGrants } from './vault-grants.js';
+import { createBell } from './attention.js';
+import { needsOwner } from '../components/session-state/look.js';
 
 let state = {
   sessions: [], // includes archived (REST snapshot merges them in)
@@ -58,20 +60,16 @@ let state = {
   accounts: null, // GET /__api/accounts — { activeId, accounts:[…] } (null until loaded)
   accountUsage: {}, // accountId -> usage snapshot (from 'account-usage' broadcasts)
   // Shared desktop UI state — one source of truth for the chat card, the
-  // session side panel and the enlarge modal (they all show the SAME VNC
+  // machine card of the side and the enlarge modal (they all show the SAME VNC
   // connection, see useScreenConnection.js):
   //   controlRequestId — the screen-request the human "took over" (the
   //     interactive modal is open for it, auto-snapshots paused); null = no
   //     takeover in progress. Keyed by request so a stale takeover never
   //     leaks into the next request.
-  //   panel — side-panel visibility: null = closed until the human opens it
-  //     (header chip), true/false = their choice. A screen-request does NOT
-  //     open it: the request renders once, as the chat card — a second copy
-  //     in the panel only narrowed the chat and doubled the live view.
   //   modal — the interactive ScreenModal: false = closed; {} = the plain
   //     global view (rail icon); {sessionId, requestId} = opened by "Take
   //     over" on a request_screen card, so the modal shows Done / Cancel.
-  screen: { controlRequestId: null, panel: null, modal: false },
+  screen: { controlRequestId: null, modal: false },
   // The shared desktop's lease (server/lib/shared-desktop.ts): who holds it, who waits, whether the owner is on it.
   // GET /__api/shared-desktop once, then 'shared-desktop' over WS. null = not loaded.
   sharedDesktop: null,
@@ -87,37 +85,25 @@ function setState(patch) {
 // VAULT4: a grant given, revoked or failed changes who needs the human — recompute without waiting for a session update
 subscribeGrants(() => setState({}));
 
-/* ---------------- "needs attention" detection ---------------------------- */
-// A session needs attention when it has a pending question for the human.
-export function needsAttention(s) {
-  // VAULT4: an open vault card is the human's too — unless this tab's grant is about to fill it
-  return !!(s && (s.action || s.claude?.state === 'awaiting-input' || (s.credentialRequest && needsHuman(s.id, s.credentialRequest))));
-}
+/* ---------------- what rings ---------------------------------------------- */
+// Who waits for the owner is needsOwner (session-state/look.js), with one exception that only this tab knows.
+// VAULT4: a vault card that this tab's grant is about to fill needs nobody, so it must not interrupt.
+export const interruptsOwner = (s) =>
+  needsOwner(s) && !(s.sessionState.reason === 'vault' && s.credentialRequest && !needsHuman(s.id, s.credentialRequest));
 
-// Set of session ids currently needing attention (kept across setState calls).
-let attentionSet = new Set();
-// Callback fired ONCE per (clean → attention) transition, with the session.
-let onAttention = null;
-
+const ring = createBell(interruptsOwner);
+let onAttention = null; // called once for each new request, with the session
 export function setAttentionHandler(fn) {
   onAttention = fn;
 }
-
 function detectAttention() {
-  const next = new Set();
-  for (const s of state.sessions) {
-    if (needsAttention(s)) {
-      next.add(s.id);
-      if (!attentionSet.has(s.id) && onAttention) {
-        try {
-          onAttention(s);
-        } catch {
-          /* never let a beep break the store */
-        }
-      }
+  for (const s of ring(state.sessions)) {
+    try {
+      onAttention?.(s);
+    } catch {
+      /* never let a beep break the store */
     }
   }
-  attentionSet = next;
 }
 
 export function subscribe(fn) {
@@ -801,16 +787,6 @@ export function openScreenRequest(s, sessionId) {
 
 export function hasOpenScreenRequest(session) {
   return !!session?.claude?.screenRequest?.requestId;
-}
-
-// Whether the side panel should be showing — only when the human asked for it.
-// (`sessionId` kept for callers; the answer no longer depends on a request.)
-export function screenPanelOpen(s, _sessionId) {
-  return s.screen.panel === true;
-}
-
-export function setScreenPanel(open) {
-  setState({ screen: { ...state.screen, panel: open } });
 }
 
 // `open`: false, or true (plain GLOBAL view — rail icon only, no sessionId

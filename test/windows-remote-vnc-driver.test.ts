@@ -134,7 +134,7 @@ test.skipIf(!HAVE_VNC)('winvnc: available()/status() report the real VNC service
   expect(out.available).toEqual({ ok: true });
   expect(out.status.available).toBe(true);
   // One console desktop, shared by every session — never reported as a
-  // session's own machine (ScreenSidePanel.jsx keys off this).
+  // session's own machine (side/MachineCard.jsx keys off this).
   expect(out.status.own).toBe(false);
   expect(out.handle).toMatchObject({ kind: 'winvnc', vncPort });
 });

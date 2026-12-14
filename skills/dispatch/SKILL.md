@@ -73,6 +73,7 @@ file + one `list_sessions` poll filtered to `metadata.master == me`**.
   "nodes": [
     {
       "id": "find-callsites",     // unique; names the worker's branch/worktree
+      "title": "Find every caller of foo", // what the owner reads, in the owner's language
       "desc": "locate every call site of foo()",
       "kind": "readonly",         // readonly | mutating
       "deps": [],                 // node ids that must be terminal (done) first
@@ -86,6 +87,11 @@ file + one `list_sessions` poll filtered to `metadata.master == me`**.
   ]
 }
 ```
+
+**Write a `title` for every node.** The owner reads it in the project view: 3 to 8
+words, in the language the owner writes in, and what the task gives, not how. No ids,
+no branch names. `task` is the goal of the whole job, one sentence in the same
+language.
 
 **Ready-set is computed mechanically, never eyeballed:**
 ```
@@ -109,8 +115,8 @@ context thin is the whole point.
    `readonly` (search/analysis, no edits) or `mutating` (edits in its own
    worktree). Write `ORCHESTRATION.json` to your cwd — with `"master": "<your
    session id>"` at the top level, or name the file `ORCHESTRATION.<your session
-   id>.json` when other controllers share your cwd (the cockpit's Orchestration
-   tab only shows a plan it can tie to you). Announce via `set_title` /
+   id>.json` when other controllers share your cwd (the cockpit's project view
+   only shows a plan it can tie to you). Announce via `set_title` /
    `set_status` / `set_progress` so the cockpit reflects the plan.
 
 2. **Loop — on each wake (or right after writing the plan):**
@@ -227,9 +233,11 @@ The human may be on a phone, another machine or a tailnet — a
   show it as-is (`url_internal` is the loopback form, host-box only).
 - Teardown: `delete_session` — the host stops the worker's processes and removes
   its worktree and branch, unless they hold work that exists nowhere else.
-- The cockpit shows the tree (Rail "Tree" mode) and a per-master **Orchestration
-  tab** (`GET /sessions/:id/orchestration`) — both render from `metadata` + the
-  plan, never from chat.
+- The cockpit shows a **project view** beside your chat and as a tab
+  (`GET /sessions/:id/orchestration`): the goal, what waits for the owner, what
+  runs, what comes next and what is finished. It renders from `metadata` + the
+  plan, never from chat. A node you marked `done` stays open there while its
+  branch waits for the owner or for a merge.
 
 ## Missing capability → `needs_setup` → `request_setup` (JIT setup)
 

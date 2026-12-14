@@ -53,8 +53,9 @@ afterAll(() => { try { host?.kill('SIGKILL'); } catch { /* gone */ } });
 
 const session = async (o: Record<string, unknown> = {}) => (await call('POST', '/__api/sessions', { cwd: dir, engine: 'claude', ...o })).json.id as string;
 const say = async (id: string, text: string) => { await call('POST', `/__api/sessions/${id}/message`, { text }); };
-const declare = async (id: string, args: Record<string, unknown>) =>
-  (await call('POST', '/__mcp/s/arigami', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'turn_outcome', arguments: args } }, await tokenOf(id))).json;
+const tool = async (id: string, name: string, args: Record<string, unknown>) =>
+  (await call('POST', '/__mcp/s/arigami', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, await tokenOf(id))).json;
+const declare = (id: string, args: Record<string, unknown>) => tool(id, 'turn_outcome', args);
 
 test('a turn: work, done without a declaration, quiet after the owner opened it', async () => {
   const id = await session();
@@ -231,3 +232,23 @@ test('every card and request the host raises for the owner counts, as the record
     requests: ['screen:screen-request', 'approve:setup'],
   });
 });
+
+test('a card beside the chat: shown over MCP, light on the list, closed for good by the owner, and nobody else writes it', async () => {
+  const [id, other] = [await session(), await session()];
+  await say(id, 'go');
+  const ui = 'root = Stack([s])\ns = Stat("Orders", "12")';
+  const cards = `/__api/sessions/${id}/panel-cards`;
+  expect(JSON.stringify(await tool(id, 'panel_card', { id: 'orders', title: 'Orders today', ui }))).not.toContain('error');
+  expect((await call('GET', `/__api/sessions/${id}/overview`)).json.cards).toMatchObject([{ id: 'orders', title: 'Orders today', ui }]);
+  const row = async () => (await call('GET', '/__api/sessions')).json.find((x: any) => x.id === id);
+  expect(Object.keys((await row()).panelCards[0]).sort()).toEqual(['at', 'id', 'title']);
+
+  await say(other, 'go');
+  expect((await call('PUT', `${cards}/x`, { title: 'X', ui }, await tokenOf(other))).status).toBe(403);
+  expect((await call('PUT', `${cards}/x`, { title: 'X', ui: 'nothing' })).status).toBe(400);
+  expect((await call('PUT', `${cards}/x`, { ui })).json.error).toContain('title');
+
+  expect((await call('DELETE', `${cards}/orders`)).status).toBe(200);
+  expect((await row()).panelCards).toEqual([]);
+  expect(JSON.stringify(await tool(id, 'panel_card', { id: 'orders', title: 'Orders today', ui }))).toContain('closed the card');
+}, 30_000);

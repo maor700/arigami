@@ -102,6 +102,7 @@ export async function cockpit() {
   const prefs = await import(web('lib/prefs.js'));
   const { UiProvider } = await import(web('components/ui/direction.jsx'));
   const { default: App } = await import(web('App.jsx'));
+  const side = await import(web('lib/side.js'));
 
   Object.assign(host.replies, {
     '/auth/me': { user: 'tester', authMode: 'off', hasAdmin: false, oidc: null },
@@ -132,7 +133,7 @@ export async function cockpit() {
       mount?.remove();
       media.desktop = desktop;
       prefs.setPrefs({ language: 'en' });
-      store.setScreenPanel(null);
+      side.setSide({ open: null, sessions: {}, cards: {}, drag: null, sheet: false, asked: null, reveal: null, full: {} });
       w.history.replaceState(null, '', `/${hash}`);
       if (!host.socket) { await store.afterLogin(); host.socket.onopen?.(); }
       // A replay keeps the archived sessions it does not list, so drop the ones of the test before.

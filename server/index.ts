@@ -214,7 +214,7 @@ const MIME: Record<string, string> = {
 // imported below (the route 404s in that window, as it did before).
 extServe.setResolver((name) => {
   const ext = extensionsMod?.getExtension(name);
-  if (!ext || ext.state !== 'loaded' || !(ext.manifest?.tabs || []).length) return null;
+  if (!ext || ext.state !== 'loaded' || !(ext.manifest?.tabs?.length || ext.manifest?.cards?.length)) return null;
   return path.join(ext.dir, 'ui');
 });
 // …and which of them the human granted the TRUSTED tier (manifest asked AND

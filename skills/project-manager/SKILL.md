@@ -82,7 +82,10 @@ pointers to branches/files — never pasted file contents.
    `ORCHESTRATION.<your session id>.json` in your cwd (same schema as the
    dispatch skill; project controllers all share the repos dir, so a plain
    `ORCHESTRATION.json` is ambiguous — if you do use it, put `"master":
-   "<your session id>"` at its top level) — your
+   "<your session id>"` at its top level). Write `task` (the goal, one sentence)
+   and a `title` for every node (3 to 8 words, what the task gives) in the
+   language the human writes in: they read both in the project view beside your
+   chat, where an id like `fix-cart-2` says nothing. Your
    chat is scratch; the file + one `list_sessions` poll is how you rebuild state
    after any wake or compaction.
 2. **Adopt the existing members.** For each current member, `task_session` it a

@@ -79,7 +79,8 @@ export async function engineHost() {
   }
   const get = async (id: string) => (await api('GET', `/sessions/${id}`)).json;
   const chat = async (id: string): Promise<any[]> => (await api('GET', `/sessions/${id}/chat`)).json;
-  const logged = (kind: string): any[] => fs.readFileSync(replayLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === kind);
+  // The engine may be in the middle of a line: what comes after the last newline is not a line yet.
+  const logged = (kind: string): any[] => fs.readFileSync(replayLog, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === kind);
   const idle = async (id: string) => (await get(id)).claude.state === 'idle';
   return {
     dir, replayLog, workspace, api, get, chat, logged,

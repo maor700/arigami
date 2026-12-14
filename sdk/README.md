@@ -76,6 +76,7 @@ import type { ListenerProvider, Hooks, ToolDef } from '@arigami/sdk';
 | `name` | `^[a-z0-9][a-z0-9-]*$`, must equal the directory name |
 | `apiVersion` | **1**. A different major is refused (the extension is listed with `state:'error'`, nothing else breaks). |
 | `tabs[]` | static pages under `ui/`, served at `/__ext/<name>/<entry>` (sandboxed, see below) |
+| `cards[]` | small pages in the side of every session: `{id, title, entry, height?}`, the same sandbox as a tab |
 | `listeners[]` | `module` + `export` naming a `ListenerProvider`; `type` must be globally unique |
 | `tools[]` | `kind:'mcp'` (any language, stdio) or `kind:'module'` (TS functions the host wraps). Injected into every session as the MCP server `ext-<name>`, so tools appear as `mcp__ext-<name>__*`. |
 | `docs[]` | each entry becomes `$ARIGAMI_DIR/ext-plugin/skills/<skill>/SKILL.md`, listed to Claude as `/arigami-ext:<skill>`. **`description` is the trigger text** — write "use when …". |

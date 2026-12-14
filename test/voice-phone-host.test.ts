@@ -15,6 +15,7 @@ import { pcmToBuffer } from '../server/lib/audio-g711.ts';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SID = 'AC' + 'b'.repeat(32);
 const TOKEN = 'twilio-auth-token-SECRET-abcdef0123';
+const PIN = '75319864'; // as long as a PIN may be: four digits turn up by chance in the timestamps this test searches for a leak
 const GKEY = 'AIza-test-gemini-SECRET-0123456789';
 const OWNER = '+972500000000';
 const CALL = 'CA' + '7'.repeat(32);
@@ -137,9 +138,9 @@ test('settings → signed webhook → PIN → stream WebSocket → Gemini Live f
   const before = (await api('GET', '/__api/voice/phone')).json;
   expect(before).toMatchObject({ telephony: true, pinSet: false, ownerNumber: '' }); // the base may already be a Funnel host on this box
   expect((await api('POST', '/__api/voice/phone', { pin: '12' })).status).toBe(400);
-  const set = (await api('POST', '/__api/voice/phone', { ownerNumber: OWNER, pin: '2468', publicUrl: PUB })).json;
+  const set = (await api('POST', '/__api/voice/phone', { ownerNumber: OWNER, pin: PIN, publicUrl: PUB })).json;
   expect(set).toMatchObject({ ownerNumber: OWNER, pinSet: true, base: PUB, voiceUrl: PUB + TWILIO_VOICE_PATH, statusUrl: PUB + TWILIO_STATUS_PATH, streamUrl: 'wss://pub.example' + TWILIO_STREAM_PATH });
-  expect(JSON.stringify(set)).not.toContain('2468');
+  expect(JSON.stringify(set)).not.toContain(PIN);
   cfg = (await api('GET', '/__api/config')).json;
   expect(cfg.telephony).toEqual({ ownerNumber: OWNER, pinSet: true });
   expect(JSON.stringify(cfg)).not.toContain('scrypt');
@@ -153,7 +154,7 @@ test('settings → signed webhook → PIN → stream WebSocket → Gemini Live f
   expect(first.type).toBe('text/xml; charset=utf-8');
   expect(first.text).toContain('<Gather input="dtmf"');
   expect((await signed(TWILIO_VOICE_PATH, { ...p, Digits: '0000' })).text).toContain('<Gather');
-  const ok = await signed(TWILIO_VOICE_PATH, { ...p, Digits: '2468' });
+  const ok = await signed(TWILIO_VOICE_PATH, { ...p, Digits: PIN });
   const token = /name="token" value="([^"]+)"/.exec(ok.text)?.[1] || '';
   expect(ok.text).toContain(`<Connect><Stream url="wss://pub.example${TWILIO_STREAM_PATH}">`);
   expect(token.length).toBeGreaterThanOrEqual(32);
@@ -203,6 +204,6 @@ test('settings → signed webhook → PIN → stream WebSocket → Gemini Live f
   const budget = (await api('GET', '/__api/voice/budget')).json;
   expect(budget.usage['telephony:twilio']).toMatchObject({ seconds: 42, calls: 1 });
   expect(budget.usage['voice:gemini'].calls).toBe(1);
-  expect(JSON.stringify(chat) + JSON.stringify(budget)).not.toMatch(new RegExp(`${TOKEN}|${GKEY}|2468`));
+  expect(JSON.stringify(chat) + JSON.stringify(budget)).not.toMatch(new RegExp(`${TOKEN}|${GKEY}|${PIN}`));
   expect(twilioRest.length).toBe(0); // nothing forced the call down
 }, 40_000);

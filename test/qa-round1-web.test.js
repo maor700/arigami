@@ -278,13 +278,13 @@ test('the terminal gear carries the reading group: chat view, text size, directi
   expect(read('components/Composer.jsx')).toContain('data-composer-context');
   expect(read('components/session/ChatTab.jsx').match(/<TermControls/g).length).toBe(1);
   expect(read('components/session/SessionHeader.jsx')).not.toContain('<TermControls');
-  expect(read('components/session/SessionHeader.jsx')).toContain("restartSession(session)");
+  expect(read('components/session/HeaderMenu.jsx')).toContain("restartSession(session)");
   expect(src).toContain('export function ChatDisplayItems');
   expect(src).toContain('<ChatModeItems');
   expect(src).toContain('<ChatTextSizeSub />');
   expect(src).toContain("value={t(`common.${view.dir}`)}");
   expect(src).toContain("value={t(`common.${view.theme}`)}");
-  expect(read('components/session/SessionHeader.jsx')).toContain('<ChatTextSizeSub />'); // still in the header "…" menu
+  expect(read('components/session/HeaderMenu.jsx')).toContain('<ChatTextSizeSub />'); // still in the header "…" menu
 });
 
 test('Triggers and New agent show a visible label; Open in VS Code is a visible Changes button', () => {

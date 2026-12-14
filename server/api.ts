@@ -40,6 +40,7 @@ import * as ticketProvision from './ticket-provision.js';
 import * as browserActions from './lib/browser-actions.js';
 import * as sharedDesktop from './lib/shared-desktop.js';
 import * as caps from './capabilities.js';
+import * as panelCards from './panel-cards.js';
 import * as vp from './voice-providers.js';
 import * as agents from './agents.js';
 import * as policy from './agent-policy.js';
@@ -400,6 +401,11 @@ function spoolUpload(req: IncomingMessage, dir: string): Promise<string> {
 // multipart/form-data single-file post, so curl -F works too.
 // OPENUI: cap on one render_ui block (the web card refuses the same size).
 const OPENUI_MAX_CHARS = 64 * 1024;
+const uiProblem = (ui: string): string | null =>
+  !ui.trim() ? 'ui (OpenUI Lang source) required'
+  : ui.length > OPENUI_MAX_CHARS ? `ui too long (${ui.length} > ${OPENUI_MAX_CHARS} chars)`
+  : !/^\s*root\s*=/m.test(ui) ? 'ui must define `root = Stack([...])`'
+  : null;
 const ATTACHMENT_MAX_BYTES = Number(process.env.ARIGAMI_ATTACHMENT_MAX_BYTES) > 0 ? Number(process.env.ARIGAMI_ATTACHMENT_MAX_BYTES) : 200 * 1024 * 1024; // env: tests only
 
 function spoolAttachment(
@@ -4370,8 +4376,10 @@ function childSummary(c: any) {
     result: c.metadata?.result ?? null,
     review: c.metadata?.review ?? null,
     merged: c.metadata?.merged ?? null,
+    outputs: outputsOf(c),
   };
 }
+const outputsOf = (s: any) => ((s.artifacts || []) as state.Artifact[]).map((a) => ({ id: a.id, title: a.title, path: a.path, at: a.updatedAt }));
 
 function capResult(body: any): {
   state: string;
@@ -8976,12 +8984,31 @@ export async function handle(
     if (sub === 'ui' && m === 'POST') {
       const body = (await readBody(req, 256e3)) as any;
       const ui = typeof body.ui === 'string' ? body.ui : '';
-      if (!ui.trim()) return badRequest(res, 'ui (OpenUI Lang source) required');
-      if (ui.length > OPENUI_MAX_CHARS) return badRequest(res, `ui too long (${ui.length} > ${OPENUI_MAX_CHARS} chars)`);
-      if (!/^\s*root\s*=/m.test(ui)) return badRequest(res, 'ui must define `root = Stack([...])`');
+      const bad = uiProblem(ui);
+      if (bad) return badRequest(res, bad);
       const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : undefined;
       const ev = claude.appendChat(id, { kind: 'openui', ui, ...(title ? { title } : {}) });
       return json(res, { ok: true, event_id: ev.id }, 201);
+    }
+    // ---- the side of the session: the agent's own cards (panel-cards.ts) ----
+    if (sub === 'overview' && m === 'GET') return json(res, { cards: s.panelCards || [] });
+    if (parts[3] === 'panel-cards' && parts[4] && (m === 'PUT' || m === 'DELETE')) {
+      const owner = isPerson(req);
+      if (!owner && auth.callerSession(req, (req as any).auth ?? null) !== id) return json(res, { error: 'a session shows its own cards only' }, 403);
+      if (m === 'DELETE') {
+        const left = panelCards.dropCard(s, parts[4], owner);
+        if (left) state.setStanding(id, left);
+        return left ? json(res, { ok: true }) : notFound(res, 'no such card');
+      }
+      const body = (await readBody(req, 256e3)) as any;
+      const ui = typeof body.ui === 'string' ? body.ui : '';
+      const title = brief.cleanLine(body.title, 60);
+      const bad = title ? uiProblem(ui) : 'title required';
+      if (bad) return badRequest(res, bad);
+      const r = panelCards.putCard(s, { id: parts[4], title, ui }, new Date().toISOString());
+      if ('error' in r) return json(res, { error: r.error }, r.status);
+      state.setStanding(id, r.patch);
+      return json(res, { ok: true });
     }
     // ---- Published artifacts (A1) — publish_artifact tool + card buttons ----
     if (sub === 'artifacts' && m === 'GET') return json(res, artifacts.list(id));
@@ -9393,7 +9420,7 @@ export async function handle(
         .listSessions({ archived: true })
         .filter((c: any) => c.metadata?.master === id)
         .map(childSummary);
-      return json(res, { id, plan, ...(planError ? { planError } : {}), children });
+      return json(res, { id, plan, ...(planError ? { planError } : {}), children, outputs: outputsOf(s) });
     }
     if (sub === 'open-editor' && m === 'POST') {
       // Open the session's worktree (or cwd) in the local desktop editor. The
