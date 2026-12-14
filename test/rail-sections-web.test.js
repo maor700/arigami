@@ -191,6 +191,27 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
     expect(p.writes()).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
   });
 
+  test('the home chat of an agent that is "done" counts as read on the page of the agent, and only in its home tab', async () => {
+    const scout = { slug: 'scout', name: 'Scout', color: '#2C6BD6', skills: [], homeSessionId: 'h' };
+    const home = session('h', { metadata: { agent: 'scout', agentHome: true }, sessionState: { state: 'done', reason: 'turn-ended', since: '2026-01-01T10:00:00Z' } });
+    p.host.replies['/agents'] = { agents: [scout] };
+    p.host.replies['/agents/scout'] = scout;
+    p.host.replies['/agents/scout/home'] = { session: home };
+    await p.open(state({ sessions: [session('a'), home] }));
+    const seen = () => p.writes().filter((c) => c.path === '/sessions/h/seen').length;
+    await p.hash('#/agents/scout/persona');
+    await p.settle(50);
+    expect(seen()).toBe(0);
+    await p.hash('#/agents/scout');
+    await p.settle(50);
+    expect(seen()).toBe(1);
+    await p.pushSession({ ...home, sessionState: { state: 'quiet', reason: 'idle', since: '2026-01-01T10:00:00Z' } });
+    expect(seen()).toBe(1);
+    p.host.replies['/agents'] = { agents: [] };
+    delete p.host.replies['/agents/scout'];
+    delete p.host.replies['/agents/scout/home'];
+  });
+
   test('⌘J goes to the next session that waits, in the order of the list', async () => {
     await p.open(state({ sessions: [session('a', { sortOrder: 0 }), session('w2', { sortOrder: 1, sectionId: 'sec_b', sessionState: { state: 'merge', reason: 'merge-pending' } }), session('w1', { sortOrder: 9, sessionState: { state: 'fail', reason: 'turn-failed' } })] }));
     await p.fire(document.body, 'keydown', { key: 'j', ctrlKey: true });

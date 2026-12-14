@@ -28,6 +28,7 @@ import { toastError, toastSuccess } from '../lib/toast.js';
 import { AgentAvatar, TOOL_FAMILIES } from './AgentCard.jsx';
 import { EngineToggle, agentModelOptions } from './EngineToggle.jsx';
 import { engineLabel } from '../lib/engines.js';
+import { useSeen } from '../lib/useSeen.js';
 import { fmtTokens, fmtCost } from './settings/Budgets.jsx';
 import AgentConnectionsPanel from './settings/AgentConnections.jsx';
 import RoutinePanel, { untilTime, nextCronFor } from './RoutineList.jsx';
@@ -371,6 +372,7 @@ function HomeTab({ agent, onOpenSession }) {
   }, [agent.slug]);
   const id = home?.id || agent.homeSessionId || null;
   const session = (id && (sessions || []).find((s) => s.id === id)) || home;
+  useSeen(session);
   if (err) return <div data-home-error className="px-4 py-5 text-sm text-danger">{t('agent.surface.homeFailed', { err })}</div>;
   if (!session) return <div className="px-4 py-5 text-xs text-fgdim">{t('agent.surface.homeOpening')}</div>;
   // AGENT-PAGE: the home chat gets the SAME tab row a work session has (desktop,

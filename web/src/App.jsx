@@ -14,6 +14,7 @@ import { ESC_INTERRUPT_MS, escInterruptStep, overlayOpen } from './lib/esc-inter
 import { Icon } from './lib/icons.js';
 import Rail from './components/Rail.jsx';
 import { useRowLookOpen } from './lib/rowLook.js';
+import { useSeen } from './lib/useSeen.js';
 import { nextWaiting } from './components/rail/layout.js';
 import SessionView, { resolveTabs, CHANGES_TAB_ID } from './components/SessionView.jsx';
 import FirstRun from './components/FirstRun.jsx';
@@ -473,17 +474,8 @@ function Cockpit() {
     if (selected?.id) loadChat(selected.id);
   }, [selected?.id]);
 
-  // "Done" goes when the owner opens the session, or comes back to the one that is open.
-  const unseen = selected?.sessionState?.state === 'done' && !(settingsOpen || skillsOpen || brainOpen || agentOpen || setupOpen || launcher || previewTicket) ? selected : null;
-  useEffect(() => {
-    if (!unseen) return undefined;
-    const see = () => {
-      if (!document.hidden && document.hasFocus?.() !== false) api.post(`/sessions/${unseen.id}/seen`).catch(() => {});
-    };
-    see();
-    window.addEventListener('focus', see);
-    return () => window.removeEventListener('focus', see);
-  }, [unseen?.id, unseen?.sessionState?.since]);
+  // An agent's page has its own chat on the screen, and marks it by itself (AgentView.jsx).
+  useSeen(settingsOpen || skillsOpen || brainOpen || agentOpen || setupOpen || launcher || previewTicket ? null : selected);
 
   // keep the dialog's session object fresh (WS may patch it)
   const dialogSession = dialog
