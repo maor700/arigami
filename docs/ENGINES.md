@@ -7,7 +7,7 @@ at session creation and is stored in `session.engine`. The owner can change it l
 - The seam: `server/lib/engine-driver.ts` (`EngineDriver`, `registerEngine`, `pickEngine`)
 - The implementations: `server/claude.js`, `server/codex-app.ts` (codex over `codex app-server`, default), `server/codex.ts` (codex over `codex exec`, fallback) and `server/gemini-acp.ts` (gemini over `agy acp`; pure helpers in `server/lib/gemini-cli.ts`)
 - Cockpit side: `web/src/lib/engines.js`
-- Tests: `test/codex-app.test.ts`, `test/codex-engine.test.ts`, `test/gemini-acp.test.ts`, `test/gemini-parity.test.ts`, `test/engine-ui-wiring.test.js`, `test/engine-ui-web.test.js`; one contract for all three: `test/engine-contract.test.ts`
+- Tests: `test/codex-app.test.ts`, `test/codex-engine.test.ts`, `test/gemini-acp.test.ts`, `test/gemini-parity.test.ts`, `test/engine-ui-wiring.test.js`, `test/engine-ui-web.test.js`; one contract for all three: `test/engine-contract.test.ts` and `test/rewind-contract.test.ts`
 
 ## How it's chosen
 
@@ -59,6 +59,39 @@ The owner picks another engine in the composer's menu. The session continues the
 **What does not.** Old images (placeholders), the former engine's hidden reasoning, its background processes, its model and its effort. Codex has no accept-edits and no plan mode, so such a session asks before each action there.
 
 **Refused**, with a `code`: `working`, `waiting`, `switching`, `not-connected`, `restricted` (the engine cannot enforce the session's profile), `asks-first` (the session asks before it acts and the engine cannot ask: codex exec), `same-engine`, `unknown-engine`. An engine whose quota is used up is shown with its reset time and can still be picked. An engine that does not start leaves the session on the one it had.
+
+## Editing a message
+
+The owner edits a message that they sent, and the session continues from it as if what came after was not said (`server/rewind.ts`). What came after stays as a version, and the owner flips between the versions under the message ("2/2"). A fork opens a new session from a message instead, and the source does not change.
+
+**The log** only grows. An edit, and a flip to another version, adds `{kind:'rewind', toSeq, of, version, left}`. What follows it in the file follows the event `toSeq` in the conversation. So the log is a tree, and the live chat is the path to its newest event (`server/lib/chat-versions.ts`). `of` is the message of the first version, `version` is the version that goes on from here, and `left` is what the former version needs to go on later (its conversation, kept engine conversations, approval, progress, declared outcome and summary). `claude.getChat()` and `getChatPage()` return the live chat only, so every reader respects an edit. `stillSaid(id, seq)` tells whether something that covers the chat up to `seq`, a summary for example, is still true.
+
+**Back in the engine's own conversation.** Each user message keeps `at: {engine, conversation, point}`, the point right before it (`notePoint`).
+
+| | how | the point |
+|---|---|---|
+| claude | `--resume <conversation> --resume-session-at <point> --fork-session --session-id <new>` | uuid of the last message |
+| codex, app-server | `thread/fork` with `lastTurnId` | id of the last turn |
+| codex exec, gemini | a new conversation with the history in front of the first message | none |
+
+The source conversation stays whole, so a flip resumes it. `session.claude.startsFrom` holds the start that is due until the engine answers on it, so a restart in between loses nothing.
+
+**The history is used instead** (`server/lib/chat-history.ts`: the live chat, long tool output cut, attachments by path, within 15% of the model's window) when:
+
+- the engine cannot copy a conversation up to a point,
+- the message has no `at`: it was sent before the host kept these points, into a running codex turn, or with something from the host in front of it,
+- the message went to an engine that the session has left. The session stays on the engine it runs on now,
+- the CLI refuses. `--resume-session-at` is not in `claude --help`. A CLI without it exits with "unknown option", and a point or a conversation that is gone also ends the process. The host then starts over with the history, and the attachments of the message go with it.
+
+**What stays.** An edit does not touch files, commits, messages that were sent, sessions and helpers that were started, or processes. `GET /__api/sessions/:id/edit?seq=N` lists what really happened since the message (`server/aftermath.ts`), from the chat, git and the process list. When files changed, the agent is told to read a file again before it changes it. Background commands of the agent's own process stop, and the list says so.
+
+**A fork** has the chat up to the message, that message included and not answered, in the same folder or project, on the same worktree, engine, model and permission mode. Nothing runs until the owner writes. Codex keeps its threads per session, so the host copies the thread file.
+
+**Refused**, with a `code`: `working`, `waiting`, `switching` (as for an engine switch; a fork is not refused for these), `not-live` (the message is in another version), `not-yours` (the host, a trigger or another session wrote it), `files-gone` (an attachment is no longer on disk). Only a person edits or forks, never a session's token.
+
+**Restricted sessions.** An edit keeps the profile. A fork is born under its source, so it gets the same profile or a narrower one, a repo of its own made from the source's, and the history: never the stored conversation of another session.
+
+Run on 2026-12-14 with Claude Code 2.1.346, codex-cli 0.174.0 (both transports) and agy 1.5.30: after an edit the agent did not know what was said after that point, and after a flip back it did.
 
 ## What works on Codex
 

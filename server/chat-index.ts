@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { ARIGAMI_DIR } from './lib/instance.js';
+import { inPath, pathTo, type Path } from './lib/chat-versions.js';
 
 /** Raise it when the tables, or what is taken from a message, change: an index of another version is built again. */
-const VERSION = 1;
+const VERSION = 2;
 /** Work runs on the host's own thread, so it is cut into slices with a pause between them. */
 const SLICE_MS = 8;
 const PAUSE_MS = 4;
@@ -20,7 +21,7 @@ const MAX_FAILURES = 3;
 /** A trigram index cannot answer less. */
 const MIN_QUERY = 3;
 const MAX_QUERY = 200;
-/** The chat events the index reads. `rewind { toSeq }` takes what was said after `toSeq` and before itself out of the results. */
+/** The chat events the index reads. A `rewind` decides which messages are live (lib/chat-versions.ts): only those are found. */
 const KINDS = ['user', 'assistant-text', 'rewind'];
 const MAX_GROUPS = 20;
 const MAX_HITS = 3;
@@ -90,7 +91,7 @@ export function createChatIndex({ file, chatDir, sessions, log = (m) => console.
         if (v || conn.query('SELECT 1 FROM sqlite_master').get()) throw new Error(`version ${v}, not ${VERSION}`);
         conn.transaction(() => {
           conn.run('CREATE TABLE files (n INTEGER PRIMARY KEY, session TEXT UNIQUE, bytes INTEGER NOT NULL)');
-          conn.run('CREATE TABLE cuts (n INTEGER NOT NULL, after INTEGER NOT NULL, before INTEGER NOT NULL)');
+          conn.run('CREATE TABLE rewinds (n INTEGER NOT NULL, seq INTEGER NOT NULL, toSeq INTEGER NOT NULL)');
           conn.run(`CREATE VIRTUAL TABLE said USING fts5(text, owner UNINDEXED, ts UNINDEXED, event UNINDEXED, tokenize = 'trigram')`);
           // Without it the words of a deleted session stay readable in the file until a later merge.
           conn.run(`INSERT INTO said (said, rank) VALUES ('secure-delete', 1)`);
@@ -189,7 +190,7 @@ export function createChatIndex({ file, chatDir, sessions, log = (m) => console.
       let i = 0;
       do { if (i < rows.length) d.query('DELETE FROM said WHERE rowid = ?').run(rows[i][0]); } while (++i < rows.length && left());
       if (i < rows.length || rows.length === 400) return;
-      d.run('DELETE FROM cuts WHERE n = ?', [gone.n]);
+      d.run('DELETE FROM rewinds WHERE n = ?', [gone.n]);
       d.run('DELETE FROM files WHERE n = ?', [gone.n]);
     })();
     return true;
@@ -251,7 +252,7 @@ export function createChatIndex({ file, chatDir, sessions, log = (m) => console.
     const seq = Number(e?.seq);
     if (!(seq > 0)) return;
     if (e.kind === 'rewind' && Number(e.toSeq) >= 0) {
-      d.query('INSERT INTO cuts (n, after, before) VALUES (?, ?, ?)').run(n, Number(e.toSeq), seq);
+      d.query('INSERT INTO rewinds (n, seq, toSeq) VALUES (?, ?, ?)').run(n, seq, Number(e.toSeq));
       return;
     }
     if (e.kind !== 'user' && e.kind !== 'assistant-text') return; // the needle was inside the event, not its kind
@@ -271,14 +272,15 @@ export function createChatIndex({ file, chatDir, sessions, log = (m) => console.
     if (!db) return { ...none, failed: true };
     try {
       const names = new Map((db.query('SELECT n, session FROM files WHERE session IS NOT NULL').values() as [number, string][]).filter(([, id]) => visible(id)));
-      const cuts = new Map<number, [number, number][]>();
-      for (const [n, after, before] of db.query('SELECT n, after, before FROM cuts').values() as [number, number, number][]) cuts.set(n, [...(cuts.get(n) || []), [after, before]]);
+      const rewinds = new Map<number, { seq: number; toSeq: number }[]>();
+      for (const [n, seq, toSeq] of db.query('SELECT n, seq, toSeq FROM rewinds ORDER BY n, seq').values() as [number, number, number][]) rewinds.set(n, [...(rewinds.get(n) || []), { seq, toSeq }]);
+      const live = new Map<number, Path<unknown>>([...rewinds].map(([n, r]) => [n, pathTo(r, Infinity)]));
       const found = new Map<number, { count: number; last: number[] }>();
       for (const [row] of db.query('SELECT rowid FROM said WHERE said MATCH ? ORDER BY rowid').values(`"${needle.replace(/"/g, '""')}"`) as [number][]) {
         const n = Math.floor(row / FILE);
         if (!names.has(n)) continue;
         const seq = row % FILE;
-        if (cuts.get(n)?.some(([after, before]) => seq > after && seq < before)) continue;
+        if (live.has(n) && !inPath(live.get(n)!, seq)) continue;
         const g = found.get(n);
         if (!g) found.set(n, { count: 1, last: [row] });
         else {

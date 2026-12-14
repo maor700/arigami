@@ -304,6 +304,7 @@ export function localizeSessionsForImport(
       conversations++;
     }
     delete s.engineThreads;
+    if (claude?.startsFrom) claude.startsFrom = { uptoSeq: 0 }; // from the chat log, which did travel
     const meta = (s.metadata && typeof s.metadata === 'object' ? s.metadata : null) as Record<string, unknown> | null;
     for (const [obj, key] of [[s, 'cwd'], [meta, 'worktree']] as [Record<string, unknown> | null, string][]) {
       if (!obj) continue;

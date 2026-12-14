@@ -22,7 +22,7 @@ import { policyFor, isRestrictive, serverTouched, checkToolCall } from './agent-
 import { openPermission, dismissPermission } from './api.js';
 import type { PermissionResult } from './api.js';
 import { onTurnEnd } from './codex.js';
-import { appendChat, getChat, describeAttachment, noteMcpResult, updateUsage, noteTurnUsage, recordTurn, mcpServersFor, memoryBootstrapPrefix } from './claude.js';
+import { appendChat, getChat, describeAttachment, noteMcpResult, updateUsage, noteTurnUsage, recordTurn, mcpServersFor, memoryBootstrapPrefix, startOver } from './claude.js';
 import {
   requireAgy,
   agyLoggedIn,
@@ -80,6 +80,8 @@ interface AcpState {
   running: boolean;
   /** prompts that arrived while one was running — the next turn */
   after: any[][];
+  /** goes in front of the next prompt: a new conversation took the place of one that could not be resumed */
+  lead: string;
   compacting: boolean;
   /** why a compaction is owed once the session is idle (auto-compact) */
   compactDue: string | null;
@@ -105,7 +107,7 @@ const states = new Map<string, AcpState>();
 
 function fresh(): AcpState {
   return {
-    proc: null, seq: 0, pending: new Map(), sessionId: null, ready: false, queue: [], running: false, after: [], compacting: false, compactDue: null, autoCompacted: false,
+    proc: null, seq: 0, pending: new Map(), sessionId: null, ready: false, queue: [], running: false, after: [], lead: '', compacting: false, compactDue: null, autoCompacted: false,
     turnStartedAt: 0, text: '', thought: '', tools: new Map(), servers: [], models: [], modelId: null, modeId: null, requests: new Map(), window: null, hookDenied: new Map(),
   };
 }
@@ -501,7 +503,11 @@ async function startSession(id: string, p: any): Promise<void> {
   let r = prev ? await rpc(st, 'session/resume', { sessionId: prev, cwd, mcpServers }) : await fresh();
   if (gone()) return;
   if (r.error && prev) {
-    appendChat(id, { kind: 'system', text: `⤷ gemini could not resume the previous conversation (${String(r.error.message).slice(0, 160)}) — started a new one` });
+    if (s.claude?.startsFrom) {
+      p.bootstrapInSystem = true;
+      st.lead = startOver(id);
+    }
+    else appendChat(id, { kind: 'system', text: `⤷ gemini could not resume the previous conversation (${String(r.error.message).slice(0, 160)}) — started a new one` });
     r = await fresh();
     if (gone()) return;
   }
@@ -555,6 +561,10 @@ function startPrompt(id: string, st: AcpState, input: any[]): void {
   st.running = true;
   st.turnStartedAt = Date.now();
   st.compacting = isCompact(input);
+  if (st.lead && !st.compacting) {
+    input = [{ type: 'text', text: st.lead }, ...input];
+    st.lead = '';
+  }
   setClaude(id, { state: 'working' });
   if (st.compacting) appendChat(id, { kind: 'system', text: `⤷ compacting the context${st.compactDue ? ` (${st.compactDue})` : ''}…` });
   if (st.compacting) st.compactDue = null;

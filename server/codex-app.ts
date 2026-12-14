@@ -5,7 +5,7 @@ import { HOME } from './lib/platform.js';
 import { cfg, getSession, setClaude, untildify } from './state.js';
 import { broadcast } from './bus.js';
 import { registerEngine } from './lib/engine-driver.js';
-import type { EngineDriver } from './lib/engine-driver.js';
+import type { ConversationPoint, EngineDriver } from './lib/engine-driver.js';
 import type { Session } from './state.js';
 import { getActiveId, getAccount } from './accounts.js';
 import { openPermission, dismissPermission } from './api.js';
@@ -28,7 +28,7 @@ import {
   onLimitText,
   onTurnEnd,
 } from './codex.js';
-import { appendChat, describeAttachment, noteMcpResult, noteMcpStartup, updateUsage, noteTurnUsage, recordTurn, ensureRunning } from './claude.js';
+import { appendChat, describeAttachment, noteMcpResult, noteMcpStartup, updateUsage, noteTurnUsage, recordTurn, ensureRunning, notePoint, startOver } from './claude.js';
 
 /** Approval cards wait as long as a screen request (api.ts SCREEN_REQUEST_TIMEOUT_MS), then answer `cancel`. */
 export const APPROVAL_TIMEOUT_MS = Number(process.env.ARIGAMI_CODEX_APPROVAL_TIMEOUT_MS) || 30 * 60 * 1000;
@@ -46,6 +46,8 @@ interface AppState {
   pending: Map<number, (r: { result?: any; error?: any }) => void>;
   threadId: string | null;
   ready: boolean;
+  /** goes in front of the next turn's input: a new thread took the place of one that could not be copied or resumed */
+  lead: string;
   /** actions waiting for the thread to be started/resumed */
   queue: Array<() => void>;
   turnId: string | null;
@@ -73,7 +75,7 @@ const states = new Map<string, AppState>();
 
 function fresh(): AppState {
   return {
-    proc: null, seq: 0, pending: new Map(), threadId: null, ready: false, queue: [], turnId: null, starting: false,
+    proc: null, seq: 0, pending: new Map(), threadId: null, ready: false, lead: '', queue: [], turnId: null, starting: false,
     steer: [], after: [], interruptDue: false, turnStartedAt: 0, compacting: false, compactDue: null, compactThen: [],
     items: new Map(), reasoning: new Map(), errs: new Set(), lastUsage: null, requests: new Map(), diffAt: 0,
   };
@@ -191,12 +193,15 @@ async function startThread(id: string, p: any): Promise<void> {
   const s = getSession(id);
   if (!s) return;
   if (needsPolicyHook(s)) await trustHooks(id, st, cwdOf(s));
-  const prev = p.resume ? s.claude?.sessionId : null;
-  let r = prev ? await rpc(st, 'thread/resume', { threadId: prev, ...threadParams(s) }) : await rpc(st, 'thread/start', threadParams(s));
+  const prev = p.resume && !p.fork ? s.claude?.sessionId : null;
+  const fork = p.fork as ConversationPoint | null;
+  let r = fork ? await rpc(st, 'thread/fork', { threadId: fork.conversation, lastTurnId: fork.point, ...threadParams(s) })
+    : prev ? await rpc(st, 'thread/resume', { threadId: prev, ...threadParams(s) }) : await rpc(st, 'thread/start', threadParams(s));
   if (gone()) return;
-  if (r.error && prev) {
+  if (r.error && (prev || fork)) {
     // A thread with no turn yet has no rollout to resume — that one starts over silently.
-    if (!/no rollout found/i.test(String(r.error.message)))
+    if (fork || s.claude?.startsFrom) st.lead = startOver(id);
+    else if (!/no rollout found/i.test(String(r.error.message)))
       appendChat(id, { kind: 'system', text: `⤷ codex could not resume the previous thread (${String(r.error.message).slice(0, 160)}) — started a new one` });
     r = await rpc(st, 'thread/start', threadParams(s));
     if (gone()) return;
@@ -238,6 +243,8 @@ function startTurn(id: string, st: AppState, input: any[]): void {
   const model = modelOf(s);
   const effort = effortOf(s);
   st.starting = true;
+  if (st.lead) input = [{ type: 'text', text: st.lead, text_elements: [] }, ...input];
+  st.lead = '';
   setClaude(id, { state: 'working' });
   rpc(st, 'turn/start', {
     threadId: st.threadId,
@@ -261,6 +268,7 @@ function startTurn(id: string, st: AppState, input: any[]): void {
 
 function onTurnId(id: string, st: AppState, turnId: string): void {
   st.turnId = turnId;
+  notePoint(id, st.threadId, null); // a message sent into the running turn has no point of its own: thread/fork goes by whole turns
   st.starting = false;
   if (st.interruptDue) {
     st.interruptDue = false;
@@ -620,6 +628,7 @@ function onTurnCompleted(id: string, st: AppState, turn: any): void {
   st.starting = false;
   st.compacting = false;
   st.items.clear();
+  if (turn?.id) notePoint(id, st.threadId, String(turn.id));
   const status = String(turn?.status || 'completed');
   const durationMs = Number(turn?.durationMs) || (st.turnStartedAt ? Date.now() - st.turnStartedAt : undefined);
   setClaude(id, { state: 'idle' });

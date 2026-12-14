@@ -58,10 +58,13 @@ import {
   buildPreamble,
   restoreTarget,
   renderEvents,
+  compactBudgets,
   estimateTokens as estimateTextTokens,
 } from './lib/ladder-replay.js';
 import { runClaudeOneShot, runOneShot, sessionEngine } from './lib/oneshot.js';
-import { CLEARED_LINE, heldMessages } from './lib/engine-switch.js';
+import { CLEARED_LINE, heldMessages, sinceCleared } from './lib/engine-switch.js';
+import { inPath, ownWords, pathTo, stillLive, versionOf } from './lib/chat-versions.js';
+import { historyText } from './lib/chat-history.js';
 import { appendIncident } from './incidents.js';
 import * as extensions from './extensions.js';
 import * as promptBlocks from './prompt-blocks.js';
@@ -420,7 +423,7 @@ export function bgKill(id, shellId) {
 
 // ---- chat log: normalized events, persisted to CHAT_DIR/<id>.jsonl --------
 
-const tails = new Map(); // sessionId → { seq, events[] } (in-memory tail for rehydration)
+const tails = new Map(); // sessionId → { seq, events[], rewinds[], live } (in-memory tail for rehydration; rewinds: lib/chat-versions.ts)
 const TAIL_MAX = 500;
 const chatFile = (id) => path.join(CHAT_DIR, `${id}.jsonl`);
 
@@ -428,14 +431,57 @@ function tail(id) {
   let t = tails.get(id);
   if (!t) {
     let seq = 0;
+    let rewinds = [];
     try {
       const txt = fs.readFileSync(chatFile(id), 'utf8'); // host-only: the chat log
       for (let i = 0; i < txt.length; i++) if (txt[i] === '\n') seq++;
+      if (txt.includes('"kind":"rewind"')) rewinds = readRewinds(txt);
     } catch {}
-    t = { seq, events: [] };
+    t = { seq, events: [], rewinds, live: null, point: undefined };
     tails.set(id, t);
   }
   return t;
+}
+
+function noteRewind(rewinds, ev) {
+  if (ev.kind === 'rewind') rewinds.push({ seq: ev.seq, toSeq: ev.toSeq, of: ev.of, version: ev.version });
+  else if (ev.kind === 'user' && rewinds.length && !rewinds.at(-1).said) rewinds.at(-1).said = ev.seq;
+}
+
+function readRewinds(txt) {
+  const rewinds = [];
+  for (const l of txt.split('\n')) {
+    if (!l.includes('"kind":"rewind"') && !l.includes('"kind":"user"')) continue;
+    try { noteRewind(rewinds, JSON.parse(l)); } catch { /* a torn line */ }
+  }
+  return rewinds;
+}
+
+/** The live path of a chat whose messages were edited, or null when the whole log is live. */
+function livePath(t) {
+  if (!t.rewinds.length) return null;
+  if (t.live?.at !== t.seq) t.live = { at: t.seq, path: pathTo(t.rewinds, t.seq) };
+  return t.live.path;
+}
+function liveOnly(id, events) {
+  const path = livePath(tail(id));
+  return path ? events.filter((e) => inPath(path, e.seq)) : events;
+}
+
+export const chatRewinds = (id) => tail(id).rewinds;
+/** Does the live chat still hold everything that was said when `seq` was its newest event? */
+export function stillSaid(id, seq) {
+  const t = tail(id);
+  return !t.rewinds.length || stillLive(t.rewinds, livePath(t), seq);
+}
+
+/** What the cockpit needs on a user message: which version of an edited message it is, and `notOwner` on one the owner did not write. */
+function forCockpit(id, ev) {
+  if (ev?.kind !== 'user') return ev;
+  const t = tail(id);
+  const v = t.rewinds.length ? versionOf(t.rewinds, ev.seq) : null;
+  const notOwner = ownWords(ev.text || '') === null;
+  return v || notOwner ? { ...ev, ...(v ? { versions: v } : {}), ...(notOwner ? { notOwner } : {}) } : ev;
 }
 
 let _evSeqGlobal = 0;
@@ -443,9 +489,23 @@ function shortId() {
   return Date.now().toString(36) + (++_evSeqGlobal).toString(36);
 }
 
+// What an engine writes first when its turn runs: from here its conversation exists on disk.
+const ENGINE_SPOKE = new Set(['assistant-text', 'thinking', 'tool-use', 'result']);
+
 export function appendChat(id, ev) {
   const t = tail(id);
   ev = { id: ev.id || shortId(), seq: ++t.seq, ts: Date.now(), ...ev };
+  if (t.point && !t.point.logged && ev.kind !== 'user' && !ev.at) {
+    const { logged: _l, ...at } = t.point;
+    ev.at = at;
+    t.point.logged = true;
+  }
+  const p = ENGINE_SPOKE.has(ev.kind) ? record(id) : null;
+  if (p && !p.spoke) {
+    Object.assign(p, { spoke: true, fork: null, sentFiles: [] });
+    if (getSession(id)?.claude?.startsFrom) setClaude(id, { startsFrom: null });
+  }
+  noteRewind(t.rewinds, ev);
   t.events.push(ev);
   if (t.events.length > TAIL_MAX) t.events.shift();
   try {
@@ -455,9 +515,45 @@ export function appendChat(id, ev) {
     console.error('[chat] append failed:', e.message);
   }
   chatChanged(id, ev.kind);
-  broadcast({ type: `chat:${id}`, event: ev });
+  broadcast({ type: `chat:${id}`, event: forCockpit(id, ev) });
   noteChatEvent(id, ev, (text) => errorClassOf(id, text));
   return ev;
+}
+
+/** Writes the chat of a new session from events of another one. Nothing was said in it yet: only the index hears of it. */
+export function importChat(id, events) {
+  fs.mkdirSync(CHAT_DIR, { recursive: true });
+  fs.writeFileSync(chatFile(id), events.map((e, i) => JSON.stringify({ ...e, seq: i + 1 }) + '\n').join('')); // host-only: the chat log
+  tails.delete(id);
+  chatChanged(id, 'user');
+}
+
+// ---- where the engine's own conversation stands ---------------------------------
+// `at: { engine, conversation, point }` on a chat event. On a user message it is the point right before that message, so an
+// edit can go back there (EngineConversation.forkAt names the kind of id). On another event it is the point the engine had
+// reached, written when it changed: after a host restart it is read back from the log. `point: null` = inside a codex turn,
+// which codex cannot go back into.
+
+export function notePoint(id, conversation, point) {
+  const t = tail(id);
+  if (!conversation || (t.point?.conversation === conversation && t.point.point === point)) return;
+  t.point = { engine: getSession(id)?.engine || 'claude', conversation, point };
+}
+
+function pointOf(id) {
+  const t = tail(id);
+  const s = getSession(id);
+  const conversation = s?.claude?.sessionId;
+  if (!conversation || !pickEngine(s).conversation.forkAt) return null;
+  if (t.point?.conversation !== conversation) {
+    const chat = getChat(id, 0);
+    const i = chat.findLastIndex((e) => e.kind !== 'user' && e.at?.conversation === conversation);
+    // Every turn moves the point. A second finished turn after it ran on a host that did not write points.
+    const last = i >= 0 && chat.slice(i + 1).filter((e) => e.kind === 'result').length <= 1 ? chat[i] : null;
+    t.point = { ...(last?.at || { engine: s.engine || 'claude', conversation, point: null }), logged: true };
+  }
+  const { engine, point } = t.point;
+  return point ? { engine, conversation, point } : null;
 }
 
 /** Drop a deleted session's in-memory chat tail (up to TAIL_MAX events, tool results included). */
@@ -472,7 +568,16 @@ export const chatTailCount = () => tails.size;
 // The latest seq of a session's chat (stage 1c: "events after now" without reading the log).
 export const chatSeq = (id) => tail(id).seq;
 
-export function getChat(id, since = 0) {
+/** The live chat: what an edit cut off is left out. */
+export const getChat = (id, since = 0) => liveOnly(id, readLog(id, since));
+
+/** For a client that shows the chat up to `since`. After a rewind its rows may be wrong, so it gets that event alone and reads the chat again. */
+export function chatSince(id, since = 0) {
+  const r = tail(id).rewinds.at(-1);
+  return r && r.seq > since && since > 0 ? [getChatEvent(id, r.seq)] : getChat(id, since).map((e) => forCockpit(id, e));
+}
+
+function readLog(id, since) {
   const t = tail(id);
   const firstInMem = t.events[0]?.seq ?? Infinity;
   if (since + 1 < firstInMem && t.seq > t.events.length) {
@@ -596,8 +701,10 @@ export function getChatPage(id, { limit = 100, beforeSeq = Infinity, clip = 0 } 
   const t = tail(id);
   // If the tail buffer covers what we need, use it (fast path)
   if (beforeSeq >= Infinity && t.events.length >= limit) {
-    const page = t.events.slice(-limit);
-    return { events: clipEvents(page, clip), hasMore: t.events.length > limit || t.seq > t.events.length, oldestSeq: page[0]?.seq ?? 0 };
+    const live = liveOnly(id, t.events);
+    const page = live.slice(-limit);
+    if (page.length === limit)
+      return { events: clipEvents(page.map((e) => forCockpit(id, e)), clip), hasMore: live.length > limit || t.seq > t.events.length, oldestSeq: page[0]?.seq ?? 0 };
   }
   // Read only what we need from disk (from the end). Older cursors used to read
   // a fixed limit+500 lines, which cannot reach past the last ~700 events; keep
@@ -606,12 +713,12 @@ export function getChatPage(id, { limit = 100, beforeSeq = Infinity, clip = 0 } 
   let needed = beforeSeq < Infinity ? limit + 500 : limit + 1;
   for (;;) {
     const raw = readTailLines(chatFile(id), needed);
-    const filtered = beforeSeq < Infinity ? raw.filter((e) => e.seq < beforeSeq) : raw;
+    const filtered = liveOnly(id, beforeSeq < Infinity ? raw.filter((e) => e.seq < beforeSeq) : raw);
     const atStart = raw.length < needed;
     if (atStart || filtered.length > limit) {
       const page = filtered.slice(-limit);
       return {
-        events: clipEvents(page, clip),
+        events: clipEvents(page.map((e) => forCockpit(id, e)), clip),
         hasMore: filtered.length > limit,
         oldestSeq: page[0]?.seq ?? 0,
       };
@@ -713,7 +820,7 @@ function policyArgs(s) {
 }
 
 // engine-driver.ts's buildSpawn() for claude — same [bin, args, env, cwd] spawnProc() used to build inline; sessionId arrives already resolved.
-function buildClaudeSpawn(s, { resume, sessionId }) {
+function buildClaudeSpawn(s, { resume, sessionId, fork }) {
   const args = [
     '-p',
     '--input-format', 'stream-json',
@@ -734,6 +841,8 @@ function buildClaudeSpawn(s, { resume, sessionId }) {
     // extensions' generated docs as a third (/arigami-ext:<skill>), only when
     // one exists. See pluginDirArgs().
     ...pluginDirArgs(),
+    // --resume-session-at is not in --help. A CLI without it exits with "unknown option", and the close handler starts over.
+    ...(fork ? ['--resume', fork.conversation, '--resume-session-at', fork.point, '--fork-session'] : []),
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
     // A3: host-enforced tool/domain allowlist (agent-policy.ts) — real CLI
     // denials + a PreToolUse hook that asks the host before every call.
@@ -784,8 +893,11 @@ function buildClaudeSpawn(s, { resume, sessionId }) {
   return { bin: claudeBin(), args, env: spawnEnvFor(s, env), cwd };
 }
 
-function spawnProc(s, resume) {
+function spawnProc(s, resumes) {
   const engine = pickEngine(s);
+  const start = s.claude?.startsFrom || null;
+  const fork = start?.point && engine.conversation.forkAt ? { conversation: start.conversation, point: start.point } : null;
+  const resume = start ? !!start.conversation && !start.point : resumes;
   const refused = sandbox.launchRefusal(s, engine);
   if (refused) throw Object.assign(new Error(refused), { status: 409 }); // the caller shows it (chat / API answer)
   // a restricted session's own folder/repo (lib/restricted-repo.ts) is made BEFORE its spawn is built: an own folder with
@@ -801,12 +913,12 @@ function spawnProc(s, resume) {
   // nothing to pin — buildSpawn gets null and handleEvent stores the real id
   // (sessionId.from) when it arrives. Both cases still resume off the STORED id.
   const sessionId = resume
-    ? s.claude.sessionId
+    ? start?.conversation || s.claude.sessionId
     : engine.sessionId.mode === 'assigned'
       ? engine.sessionId.assign()
       : null;
   engine.prepare(s, { resume });
-  const built = engine.buildSpawn(s, { resume, sessionId });
+  const built = engine.buildSpawn(s, { resume, sessionId, fork });
   // A cwd that isn't there makes posix_spawn fail with ENOENT naming the
   // BINARY, not the directory — "claude failed to start: ENOENT … no such
   // file or directory, posix_spawn '/…/claude'" while claude sits right
@@ -840,13 +952,17 @@ function spawnProc(s, resume) {
     hadToken: !!built.env.CLAUDE_CODE_OAUTH_TOKEN, // F8: spawned with an account token? (a session started BEFORE Connect Claude has none)
     agent: typeof s.metadata?.agent === 'string' ? s.metadata.agent : null, // A1: born from an agent → persona + agent memory in the first turn
     child,
-    resume,
+    resume: resume || !!fork, // the conversation already holds the first-turn blocks
+    fork, // until the engine answers on the copy (appendChat): before that a failure starts over from the chat log
+    told: !start, // false = the next message gets what its conversation does not hold in front (tellMissed)
     spawnedAt: Date.now(),
     launched: s.profile ? flatten(s.profile) : null, // a restricted session: what its engine was started with
     expectKill: false,
     stderr: '',
     buf: '',
     sent: [], // user messages written since spawn — replayed if a --resume spawn dies early
+    sentFiles: [], // the attachments of each of them, until the engine answered
+    spoke: false,
     preamble: '', // LADDER1: a [host] block written in front of the NEXT user message only (compacted context / interim digest)
     pendingBg: new Map(), // tool_use_id → {command,description} awaiting its bg tool_result
     hostToolIds: new Set(), // tool_use_ids of mcp__arigami__* calls — their JSON echoes are suppressed in the transcript (they manifest as UI: status badge, action card, tabs…)
@@ -855,9 +971,9 @@ function spawnProc(s, resume) {
     lastCostUsd: 0, // A3: the CLI's cumulative total_cost_usd at the last result → per-turn delta
   };
   procs.set(s.id, p);
-  if (!resume) setClaude(s.id, { sessionId });
+  if (!resume || start) setClaude(s.id, { sessionId });
   // A3: a session run in the agent's ledger (first spawn only — a resume is the same run).
-  if (!resume && agentSlug) appendActivity(agentSlug, { kind: 'session', sessionId: s.id, model: s.claude?.modelChoice || null, detail: s.title || '' });
+  if (!resume && !start && agentSlug) appendActivity(agentSlug, { kind: 'session', sessionId: s.id, model: s.claude?.modelChoice || null, detail: s.title || '' });
 
   child.stdout.on('data', (d) => {
     p.buf += d;
@@ -889,14 +1005,20 @@ function spawnProc(s, resume) {
     reapSessionOnExit(s.id, `${engine.id} process exited`);
     // a --resume that dies almost immediately usually means the claude session
     // is gone ("No conversation found") → retry once fresh, replaying messages
-    if (p.resume && code !== 0 && Date.now() - p.spawnedAt < 5000 && !p.expectKill) {
-      setClaude(s.id, { sessionId: null });
+    if (p.resume && code !== 0 && (p.fork || Date.now() - p.spawnedAt < 5000) && !p.expectKill) {
+      const rebuilds = !p.resumeLost && (!!sess.claude?.startsFrom || chatRewinds(s.id).length > 0);
+      setClaude(s.id, { sessionId: null, startsFrom: rebuilds ? { uptoSeq: 0 } : null });
       try {
-        const np = spawnProc(sess, false);
+        const np = spawnProc(getSession(s.id), false);
         if (p.resumeLost) np.preamble = p.resumeLost();
+        if (rebuilds && p.sent.length) tellMissed(np, p.firstSeq);
         const retryEngine = pickEngine(sess);
-        for (const text of p.sent) retryEngine.writeMessage(np, { text: composeTurnText(np, text) });
-        if (p.sent.length) np.sent.push(...p.sent);
+        p.sent.forEach((text, i) => {
+          retryEngine.writeMessage(np, { text: composeTurnText(np, text), attachments: p.sentFiles[i] });
+          np.sent.push(text);
+          np.sentFiles.push(p.sentFiles[i]);
+        });
+        np.firstSeq = p.firstSeq;
         return;
       } catch {}
     }
@@ -1465,7 +1587,7 @@ function respawnFresh(id, patch, preamble) {
     procs.delete(id);
     reapSessionOnExit(id, 'session restarted');
   }
-  setClaude(id, { ...patch, sessionId: null });
+  setClaude(id, { ...patch, sessionId: null, startsFrom: null });
   const np = spawnProc(getSession(id), false);
   np.preamble = preamble || '';
   setClaude(id, { state: 'idle' });
@@ -1926,6 +2048,8 @@ async function tryAuthRecover(id, text) {
   }
 }
 
+const LOST_RE = /No (?:message|conversation) found/i;
+
 function handleEvent(id, j) {
   switch (j.type) {
     case 'system':
@@ -1973,6 +2097,7 @@ function handleEvent(id, j) {
       break;
     }
     case 'assistant':
+      if (j.uuid && !j.parent_tool_use_id) notePoint(id, j.session_id, j.uuid);
       updateUsage(id, j.message?.usage);
       noteTurnUsage(id, j.message?.usage, j.message?.id);
       for (const block of j.message?.content || []) {
@@ -2012,6 +2137,7 @@ function handleEvent(id, j) {
       }
       break;
     case 'user': // tool results echo back as user messages
+      if (j.uuid && !j.parent_tool_use_id) notePoint(id, j.session_id, j.uuid);
       for (const block of j.message?.content || []) {
         if (block.type === 'tool_result') {
           // MCP health first — even results we suppress below carry the signal.
@@ -2059,6 +2185,7 @@ function handleEvent(id, j) {
       break;
     }
     case 'result':
+      if (j.is_error && record(id)?.fork && LOST_RE.test((j.errors || []).join(' '))) break; // it exits now, and the close handler starts over
       if (j.session_id) setClaude(id, { sessionId: j.session_id, state: 'idle' });
       else setClaude(id, { state: 'idle' });
       // The turn finished — deliver any listener wakes that were queued while the
@@ -2169,6 +2296,16 @@ function extractIfArchive(file) {
   }
 }
 
+const safeName = (name) => String(name).replace(/[^\w.-]+/g, '_').slice(-90);
+
+function readManifest(file) {
+  try {
+    return JSON.parse(fs.readFileSync(`${file}.manifest.json`, 'utf8')); // host-only: uploads
+  } catch {
+    return null; // not an archive, or a corrupt sidecar: the file is described plainly
+  }
+}
+
 function saveAttachments(id, attachments) {
   if (!Array.isArray(attachments) || !attachments.length) return [];
   const dir = path.join(UPLOADS_DIR, id);
@@ -2178,8 +2315,7 @@ function saveAttachments(id, attachments) {
     try {
       if (a.dataBase64) {
         fs.mkdirSync(dir, { recursive: true });
-        const safe = String(a.name).replace(/[^\w.-]+/g, '_').slice(-90);
-        const file = path.join(dir, `${Date.now()}-${safe}`);
+        const file = path.join(dir, `${Date.now()}-${safeName(a.name)}`);
         fs.writeFileSync(file, Buffer.from(a.dataBase64, 'base64')); // host-only: uploads
         const archive = extractIfArchive(file);
         out.push({
@@ -2200,13 +2336,7 @@ function saveAttachments(id, attachments) {
           continue;
         }
         if (!fs.existsSync(real)) continue;
-        let archive = null;
-        const manifestFile = `${real}.manifest.json`;
-        if (fs.existsSync(manifestFile)) {
-          try {
-            archive = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); // host-only: uploads
-          } catch { /* ignore a corrupt sidecar — describe the file plainly */ }
-        }
+        const archive = readManifest(real);
         out.push({
           name: a.name,
           path: real,
@@ -2220,6 +2350,38 @@ function saveAttachments(id, attachments) {
     }
   }
   return out;
+}
+
+const INLINE_IMAGE_MAX = 8 * 1024 * 1024; // the composer sends a larger one by its path (web/src/lib/attachments.js)
+
+/** The attachments of a message in the chat log, ready to be sent again. `missing`: the names of those that are no longer on disk. */
+export function storedAttachments(id, ev) {
+  const files = [];
+  const missing = [];
+  for (const a of ev.attachments || []) {
+    try {
+      const file = a.path || uploadedAs(id, a.name, ev.ts);
+      const { size } = fs.statSync(file);
+      const type = a.type || (a.isImage ? Bun.file(file).type : '');
+      const archive = readManifest(file);
+      files.push({
+        name: a.name, path: file, type, isImage: !!a.isImage,
+        ...(a.isImage && size < INLINE_IMAGE_MAX ? { dataBase64: fs.readFileSync(file).toString('base64') } : {}), // host-only: uploads
+        ...(archive ? { archive } : {}),
+      });
+    } catch {
+      missing.push(a.name);
+    }
+  }
+  return { files, missing };
+}
+
+/** The log did not always keep the path of an attachment. saveAttachments names the file `<time>-<name>`, right before the message is written. */
+function uploadedAs(id, name, ts) {
+  const dir = path.join(UPLOADS_DIR, id);
+  const end = `-${safeName(name)}`;
+  const times = fs.readdirSync(dir).filter((f) => f.endsWith(end)).map((f) => f.slice(0, -end.length)).filter((t) => /^\d+$/.test(t) && Number(t) <= ts);
+  return path.join(dir, `${times.sort((a, b) => Number(a) - Number(b)).at(-1)}${end}`);
 }
 
 const humanSize = (n) => (n < 1024 ? `${n}B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`);
@@ -2428,6 +2590,34 @@ export function firstTurnPreview({ engine = 'claude', agent = null, session = nu
   };
 }
 
+const HISTORY_MAX_CHARS = 800_000; // codex refuses an input over 2^20 characters
+
+/** Puts in front of the next message what the conversation the process runs on does not hold: the live chat after `startsFrom.uptoSeq`, up to `before`. */
+function tellMissed(p, before = Infinity) {
+  p.told = true;
+  const s = getSession(p.id);
+  const start = s?.claude?.startsFrom;
+  if (!start || p.preamble) return;
+  const after = p.resume ? start.uptoSeq : 0; // a new conversation gets all of it, also where a copy was asked for and the engine cannot make one
+  const events = sinceCleared(getChat(p.id, 0)).filter((e) => e.seq > after && e.seq < before);
+  const { window } = resolveCtxWindow(s.claude.modelChoice || s.claude.model, isCodexSession(p.id) ? codexCatalogWindows() : null);
+  p.preamble = historyText(events, { maxChars: Math.min(HISTORY_MAX_CHARS, compactBudgets(window).tailChars), whole: after === 0, filesMoved: !!start.filesMoved });
+}
+
+/** The engine could not copy or resume the conversation and opened a new one in the same process: what that one needs in front of what was already sent. */
+export function startOver(id) {
+  const p = record(id);
+  if (!p) return '';
+  p.resume = false;
+  p.fork = null;
+  setClaude(id, { startsFrom: { ...getSession(id)?.claude?.startsFrom, conversation: undefined, point: undefined, uptoSeq: 0 } });
+  if (!p.sent.length) { p.told = false; return ''; } // the first message brings both
+  tellMissed(p, p.firstSeq);
+  const lead = (p.bootstrapInSystem ? '' : memoryBootstrapPrefix(p)) + p.preamble;
+  p.preamble = '';
+  return lead;
+}
+
 // Engine-agnostic turn-text assembly (persona/memory bootstrap, LADDER1 preamble, Simple-mode reminder), run once before the engine's own writeMessage().
 // Exported: server/codex.ts calls it too — the text is composed once, engine-agnostically, and only then encoded into each CLI's wire format.
 export function composeTurnText(p, text) {
@@ -2503,11 +2693,13 @@ export function budgetRefusalFor(id) {
 }
 
 // `saved`: the attachments are saveAttachments' own answer (a turn that waited in the queue).
+// `at`: an edited message goes in where the former version went in (notePoint).
 // `hidden`: the host's own turn. It is not in the chat and it never waits in the queue: false = it was not sent.
-export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false } = {}) {
+/** @param {string} id @param {string} text @param {any[]} [attachments] @param {{system?: boolean, admitted?: boolean, saved?: boolean, hidden?: boolean, at?: object | null}} [o] */
+export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false, at = null } = {}) {
   const held = hidden ? null : heldMessages.get(id);
   if (held) {
-    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved }));
+    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved, at }));
     return true;
   }
   if (!system) {
@@ -2527,14 +2719,19 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
   }
   const p = ensureRunning(id); // respawns with --resume after an exit
   const saved = isSaved ? attachments : saveAttachments(id, attachments);
-  if (!hidden) appendChat(id, {
+  if (!p.told) tellMissed(p);
+  const point = at || (p.preamble ? null : pointOf(id)); // what stands in front of the message is not in the conversation before it
+  const said = hidden ? null : appendChat(id, {
     kind: 'user',
     text,
+    ...(point ? { at: point } : {}),
     ...(saved.length
       ? {
           attachments: saved.map((a) => ({
             name: a.name,
             isImage: a.isImage,
+            path: a.path,
+            type: a.type,
             ...(a.archive
               ? {
                   archive: {
@@ -2555,6 +2752,8 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
   setClaude(id, { state: 'working' });
   pickEngine(getSession(id)).writeMessage(p, { text: composeTurnText(p, text), attachments: saved });
   p.sent.push(text);
+  if (!p.spoke) p.sentFiles.push(saved);
+  if (said) p.firstSeq ??= said.seq;
   return true;
 }
 
@@ -2833,6 +3032,7 @@ export function reviewChanges(id, mode) {
 // Session names and summaries (session-brief.ts): what that call needs from here.
 brief.wire({
   chat: getChat,
+  stillSaid,
   runOptions: (id) => restrictedText(id),
   blocks: (s) => layeredBlocks(s.metadata?.agent, s.metadata),
 });
@@ -3105,7 +3305,7 @@ export function clearConversation(id) {
   if (s.archived) throw new Error(`session ${id} is archived`);
   appendChat(id, { kind: 'system', text: CLEARED_LINE });
   s.engineThreads = {}; // a former engine would come back with what was cleared
-  setClaude(id, { sessionId: null }); // drop the --resume pointer
+  setClaude(id, { sessionId: null, startsFrom: null }); // drop the --resume pointer
   if (isRunning(id)) {
     const p = record(id);
     if (p) {

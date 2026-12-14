@@ -147,6 +147,30 @@ test('what was rewound is left out, and what was said instead is in', async () =
   expect(g.hits.map((h) => h.seq)).toEqual([5, 1]);
 });
 
+test('after a return to an earlier version only that one is found, also when it goes on and when the index is built later', async () => {
+  const p = place();
+  p.say('a', 'user', { text: 'walnut start' }); // 1
+  p.say('a', 'user', { text: 'walnut first' }); // 2
+  p.say('a', 'rewind', { toSeq: 1, of: 2, version: 2 }); // 3
+  p.say('a', 'user', { text: 'walnut second' }); // 4
+  const x = await p.index();
+  const found = (i = x) => i.search('walnut', all).groups[0].hits.map((h) => h.seq);
+  expect(found()).toEqual([4, 1]);
+  p.say('a', 'rewind', { toSeq: 2, of: 2, version: 1 }); // 5
+  x.changed('a');
+  await ready(x);
+  expect(found()).toEqual([2, 1]);
+  p.say('a', 'user', { text: 'walnut first goes on' }); // 6
+  p.say('a', 'rewind', { toSeq: 4, of: 2, version: 2 }); // 7
+  p.say('a', 'user', { text: 'walnut second goes on' }); // 8
+  x.changed('a');
+  await ready(x);
+  expect(found()).toEqual([8, 4, 1]);
+  x.close();
+  fs.rmSync(p.file);
+  expect(found(await p.index())).toEqual([8, 4, 1]);
+});
+
 test('a deleted session leaves the results at once, and its words leave the file', async () => {
   const p = place();
   for (let i = 0; i < 900; i++) p.say('a', 'user', { text: `persimmon number ${i}` });

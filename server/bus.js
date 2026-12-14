@@ -115,7 +115,7 @@ async function openChatGap(q, getSession) {
   if (!open || !Number.isInteger(seq) || seq < 0 || !getSession(open)) return null;
   try {
     const claude = await import('./claude.js');
-    const events = claude.getChat(open, seq);
+    const events = claude.chatSince(open, seq);
     if (!Array.isArray(events) || events.length > GAP_MAX_EVENTS) return null;
     const clip = Math.max(0, Number(q.get('clip')) || 0);
     return { sessionId: open, since: seq, events: clip ? claude.clipEvents(events, clip) : events };

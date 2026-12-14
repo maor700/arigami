@@ -35,6 +35,12 @@ export interface EngineConversation {
   replay: boolean;
 }
 
+/** A point in a stored conversation, as `forkAt` names it. */
+export interface ConversationPoint {
+  conversation: string;
+  point: string;
+}
+
 export interface EngineDriver {
   readonly id: EngineId;
   readonly conversation: EngineConversation;
@@ -43,7 +49,7 @@ export interface EngineDriver {
   /** Runs synchronously before spawn (codex writes $CODEX_HOME/config.toml here); claude's is a no-op. */
   prepare(session: Session, opts: { resume: boolean }): void;
   /** sessionId is already resolved by the caller; this only arranges it into argv. */
-  buildSpawn(session: Session, opts: { resume: boolean; sessionId: string | null }): BuiltSpawn;
+  buildSpawn(session: Session, opts: { resume: boolean; sessionId: string | null; fork?: ConversationPoint | null }): BuiltSpawn;
   /** One raw stdout event -> zero or more appendChat() calls plus engine-local bookkeeping; not a pure normalize() since claude's bookkeeping needs claude-shaped fields directly (see note below). */
   handleEvent(sessionId: string, rawEvent: unknown): void;
   /** Writes one already-composed turn (see composeTurnText in claude.js) to the process in the engine's wire format. */

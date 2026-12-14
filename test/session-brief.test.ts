@@ -9,7 +9,7 @@ const child = (body: string) => {
       "const acc=await import('./server/accounts.js');const until=async(f)=>{for(let i=0;i<200;i++){if(await f())return true;await Bun.sleep(10);}throw new Error('timed out: '+f);};" +
       // one call at a time is answered by `reply`, and recorded
       "const calls=[];let reply=()=>({goalChanged:true,title:'A name',now:'now',tldr:'tldr'});" +
-      "const wire=(o={})=>b.wire({chat:c.getChat,blocks:()=>pb.listBlocks(),runOptions:()=>({}),run:async(prompt,opts)=>{calls.push({prompt,opts,at:Date.now()});const r=await reply(prompt,calls.length);if(r instanceof Error)throw r;return typeof r==='string'?r:JSON.stringify(r);},...o});" +
+      "const wire=(o={})=>b.wire({chat:c.getChat,stillSaid:c.stillSaid,blocks:()=>pb.listBlocks(),runOptions:()=>({}),run:async(prompt,opts)=>{calls.push({prompt,opts,at:Date.now()});const r=await reply(prompt,calls.length);if(r instanceof Error)throw r;return typeof r==='string'?r:JSON.stringify(r);},...o});" +
       "const pb=await import('./server/prompt-blocks.ts');wire();" +
       'const turn=(id,q,a)=>{c.appendChat(id,{kind:"user",text:q});st.setClaude(id,{state:"working"});if(a===undefined)return;c.appendChat(id,{kind:"assistant-text",text:a});st.setClaude(id,{state:"idle"});c.appendChat(id,{kind:"result",text:""});};' +
       'const get=(id)=>st.getSession(id);' + body,
@@ -67,6 +67,39 @@ describe('what goes in and out', () => {
   });
   test('an answer that is not usable is refused', () => {
     for (const x of o.bad) expect(x).toStartWith('the answer ');
+  });
+});
+
+describe('an edited message', () => {
+  // turns one and two, an edit of the second, and a way to run the edit without an engine
+  const setup =
+    "process.env.ARIGAMI_CLAUDE_BIN='/bin/cat';const rw=await import('./server/rewind.ts');b.TIMES.settle=5;b.TIMES.gap=0;const s=st.createSession({title:'x',titleSource:'agent',engine:'claude',cwd:process.cwd()});const id=s.id;" +
+    "const seq=(t)=>c.getChat(id).find((e)=>e.text===t).seq;const done=async()=>{const n=calls.length;c.appendChat(id,{kind:'assistant-text',text:'ok'});st.setClaude(id,{state:'idle'});c.appendChat(id,{kind:'result',text:''});await until(()=>calls.length>n&&!get(id).summarizing);await Bun.sleep(40);};" +
+    "reply=(p)=>({goalChanged:false,title:'x',now:'n',tldr:/plum/i.test(p)?'about plums':/pear/i.test(p)?'about pears':'about fruit'});turn(id,'fruit','a');await until(()=>get(id).brief);await Bun.sleep(40);turn(id,'PLUM please','plum it is');await until(()=>get(id).brief.tldr==='about plums');await Bun.sleep(40);";
+
+  test('the summary is written again from what is left, and the one of the first version comes back with it', () => {
+    const o = child(
+      setup + "const was=get(id).brief;const from=calls.length;await rw.editMessage(id,{seq:seq('PLUM please'),text:'PEAR please'});const atOnce=get(id).brief?.tldr??null;await until(()=>calls.length>from);await done();" +
+        "const edited=get(id).brief.tldr;const prompts=calls.slice(from).map((x)=>x.prompt).join();rw.showVersion(id,{seq:seq('PEAR please'),version:1});const back=get(id).brief;" +
+        "const n=calls.length;turn(id,'and then','b');await until(()=>calls.length>n);emit({atOnce,edited,plum:/plum/i.test(prompts),fruit:prompts.includes('OWNER: fruit'),same:JSON.stringify(back)===JSON.stringify(was),folds:calls[n].prompt.includes('about plums')&&!calls[n].prompt.includes('OWNER: PLUM')});c.killAll()"
+    );
+    expect(o).toEqual({ atOnce: null, edited: 'about pears', plum: false, fruit: true, same: true, folds: true });
+  });
+
+  test('an answer that is on its way during the edit is dropped', () => {
+    const o = child(
+      setup + "let free;const slow=new Promise((r)=>{free=r;});const r0=reply;reply=async(p,i)=>{if(p.includes('LATE'))await slow;return r0(p,i);};turn(id,'PLUM LATE','x');const n=calls.length;await until(()=>calls.length>n);" +
+        "await rw.editMessage(id,{seq:seq('PLUM please'),text:'PEAR please'});free();await done();await until(()=>get(id).brief);emit([get(id).brief.tldr,/plum/i.test(calls.at(-1).prompt)]);c.killAll()"
+    );
+    expect(o).toEqual(['about pears', false]);
+  });
+
+  test("the owner's switch and language of an old summary stay, its words do not", () => {
+    const o = child(
+      setup + "st.setStatusSummary(id,{text:'PLUMS',tldr:'plums',atSeq:c.chatSeq(id),autoUpdate:true});st.setSummaryLang(id,'he');await rw.editMessage(id,{seq:seq('PLUM please'),text:'PEAR please'});" +
+        "const {text,tldr,autoUpdate,lang}=get(id).statusSummary;st.setClaude(id,{state:'idle'});rw.showVersion(id,{seq:seq('PEAR please'),version:1});emit([text,tldr,autoUpdate,lang,get(id).statusSummary.text]);c.killAll()"
+    );
+    expect(o).toEqual(['', '', true, 'he', 'PLUMS']);
   });
 });
 
@@ -152,7 +185,7 @@ describe('when it runs, and what it may change', () => {
 
   test('a restricted session: its own engine in its sandbox, the cost counts toward its caps, and over them no call', () => {
     const o = child(
-      "const l=await import('./server/profile-limits.ts');b.TIMES.settle=5;b.TIMES.gap=0;b.wire({chat:c.getChat,blocks:()=>pb.listBlocks(),runOptions:()=>({sandboxed:'SANDBOX',cwd:'/own'}),run:async(p,opts)=>{calls.push(opts);opts.onUsage({input:900,output:100,costUsd:0.6});return JSON.stringify({goalChanged:true,title:'t',now:'n',tldr:'t'});}});" +
+      "const l=await import('./server/profile-limits.ts');b.TIMES.settle=5;b.TIMES.gap=0;b.wire({chat:c.getChat,stillSaid:c.stillSaid,blocks:()=>pb.listBlocks(),runOptions:()=>({sandboxed:'SANDBOX',cwd:'/own'}),run:async(p,opts)=>{calls.push(opts);opts.onUsage({input:900,output:100,costUsd:0.6});return JSON.stringify({goalChanged:true,title:'t',now:'n',tldr:'t'});}});" +
         "l.wire({getSession:get,listSessions:()=>st.listSessions({archived:true}),send(){},interrupt(){},kill(){},appendChat(){},notify(){}});" +
         "const s=st.createSession({engine:'codex',profile:{name:'p',tools:[],parent:null,layers:[],limits:{spendUsd:1}}});get(s.id).profile={name:'p',tools:[],parent:null,layers:[],talkTo:[],limits:{spendUsd:1}};" +
         "turn(s.id,'q','a');await until(()=>get(s.id).brief);await Bun.sleep(60);const spent=l.usageOf(s.id);turn(s.id,'q2','a2');await Bun.sleep(60);const n=calls.length;turn(s.id,'q3','a3');await Bun.sleep(60);" +

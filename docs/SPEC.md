@@ -102,7 +102,12 @@ POST   /__api/sessions/:id/permission/answer {requestId, behavior:'allow'|'deny'
 POST   /__api/sessions/:id/interrupt                       → SIGINT-equivalent (stream-json interrupt)
 GET    /__api/sessions/:id/engine            → {engines:[{engine, status:'current'|'ready'|'no-quota'|'not-connected'|'refused', code?, reason?, resetAt?, returns, can}], blocked:{code, reason}|null, lastTurns}
 POST   /__api/sessions/:id/engine            {engine, model?} → {ok, session} | 409 {error, code}: the same conversation on another engine; a person only (docs/ENGINES.md)
-GET    /__api/sessions/:id/chat?since=N      → chat events tail (rehydration; live = WS)
+GET    /__api/sessions/:id/edit?seq=N        → {blocked:{code, reason}|null, text, files, missing, answers, happened:{files, commits, sent, outside, sessions, helpers, processes, stops}}: before an edit of the message N
+POST   /__api/sessions/:id/edit              {seq, text} → {ok, session} | 409 {error, code}: the same session goes on from that message; attachments stay; a person only (docs/ENGINES.md "Editing a message")
+POST   /__api/sessions/:id/version           {seq, version} → {ok, session} | 409 {error, code}: shows another version of an edited message, which the next message continues; a person only
+POST   /__api/sessions/:id/fork              {seq} → 201 session | 409 {error, code}: a new session that knows the conversation up to that message; a person only
+GET    /__api/sessions/:id/chat?since=N      → the live chat after N (rehydration; live = WS). A `rewind` event alone = the rows up to N are out of date: read a page again
+                                               a user event may carry `versions:{of, version, count}` (an edited message) and `notOwner` (the owner did not write it)
 GET    /__api/linear/tickets?filter=assigned → launcher picker (reuse PoC Linear fetch/cache)
 GET    /__api/config                         → {defaultCwd, palette, …}
 POST   /__api/config/notify                  {whatsappJid} → {notify}   (owner's WhatsApp target for notify.ts; admin)
@@ -160,6 +165,9 @@ restricted session uses its own engine, in its sandbox, and the cost counts towa
 
 The conversation is untrusted: it sits in a fence with a random name, and the answer is checked and capped field by field. The name
 changes only when the model says that the goal did. A failed call changes nothing. A late answer is dropped when a newer one exists.
+
+An edit of a message takes out the summary that covers what was cut off, and the next call writes it from the start. Each version of
+the message keeps its own summary and its own declared outcome, and a flip brings them back. An answer that read a cut-off part is dropped.
 
 ```
 POST|PATCH|DELETE /__api/sessions/:id/summary    {lang?:'auto'|'en'|'he', autoUpdate?}   DELETE clears it and stops the calls; POST starts them again
@@ -487,8 +495,8 @@ into a scheduled session — memory.ts doesn't know about cron at all.
   broken or of another `VERSION` is deleted and built again. After three failures chat search is off until the host restarts.
 - **It never holds a turn.** `appendChat` only marks the chat. The work runs later, in short slices with pauses.
 - **Deleting a session** takes it out of the results at once, and its words out of the file soon after.
-- **Rewind.** `{ kind: 'rewind', toSeq, version }` leaves out what has a `seq` after `toSeq` and before the marker: `toSeq` is the last
-  message that stays. The rows stay in the index, in `cuts`, so another version can be shown again.
+- **Edited messages.** Only the live version of a conversation is found (docs/ENGINES.md "Editing a message"). The rows of the other
+  versions stay in the index, and its `rewinds` say which rows are live, so a flip back finds them again.
 - **In the cockpit** a click on a hit opens the chat at that message (`jumpToMessage`). An older message is loaded first, and the chat then
   shows the rows around it, with "show later" and "jump to latest" as the way back.
 
