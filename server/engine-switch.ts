@@ -27,7 +27,7 @@ const windowOf = (engine: EngineId, model: string | null): number =>
 
 // ---- may it switch ----------------------------------------------------------------
 
-export type RefusalCode = 'unknown-engine' | 'same-engine' | 'switching' | 'working' | 'waiting' | 'not-connected' | 'restricted' | 'asks-first';
+export type RefusalCode = 'unknown-engine' | 'same-engine' | 'switching' | 'working' | 'waiting' | 'not-connected' | 'restricted' | 'asks-first' | 'not-live' | 'not-yours' | 'files-gone';
 
 export class SwitchRefused extends Error {
   status = 409;
@@ -36,8 +36,8 @@ export class SwitchRefused extends Error {
   }
 }
 
-/** Why this session cannot switch to any engine now, or null. */
-function notNow(s: Session): SwitchRefused | null {
+/** Why the conversation of this session cannot move now, to another engine or to another point, or null. */
+export function notNow(s: Session): SwitchRefused | null {
   const c = s.claude;
   if (s.switchingEngine) return new SwitchRefused('switching', 'the session is already switching its engine');
   if (s.action || s.credentialRequest || c.screenRequest || c.setupRequest || c.state === 'awaiting-input')
@@ -104,7 +104,7 @@ function threadToKeep(s: Session, chat: ChatEventLike[]): EngineThread | undefin
   const earlier = s.engineThreads?.[engineOf(s)];
   const since = lastOf(chat, isSwitch)?.seq || 0;
   const answered = chat.some((e) => (e.seq || 0) > since && (e.kind === 'assistant-text' || (e.kind === 'result' && !e.isError)));
-  if (!answered || !s.claude.sessionId) return earlier;
+  if (!answered || !s.claude.sessionId || s.claude.startsFrom) return earlier;
   // A model-ladder step down left the full history in an earlier conversation. That one is worth more than its digest.
   const ladder = s.claude.ladderReplay;
   if (ladder?.mode === 'compact' && ladder.originalSessionId) {

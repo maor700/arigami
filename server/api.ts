@@ -3248,6 +3248,23 @@ export function startEmptySession(opts: {
 // plays as soon as the current turn ends. Used by the task_session channel
 // (controller → child) and by cron's 'existing:<sessionId>' sessionMode.
 /** What the mods runtime (server/mods.ts) needs of a session: its id, its cwd, its agent env, a way to post a card. */
+/**
+ * MODS prompt.submit: Claude runs the mods itself; for every other engine the host is the adapter — the prompt goes
+ * through the mods here, before the engine sees it.
+ */
+async function throughMods(s: state.Session, text: string): Promise<{ text: string } | { drop: string }> {
+  if (!text.trim() || (await import('./lib/oneshot.js')).sessionEngine(s) === 'claude') return { text };
+  const mods = await import('./mods.js');
+  if (!mods.hasMods()) return { text };
+  const out = await mods.promptSubmit(modsCtx(s), text);
+  if ('drop' in out) {
+    claude.appendChat(s.id, { kind: 'ext-card', ext: 'mods', title: 'Prompt dropped by a mod', body: out.drop });
+    return out;
+  }
+  if (out.text !== text) claude.appendChat(s.id, { kind: 'ext-card', ext: 'mods', title: 'Prompt rewritten by a mod', body: 'The agent got the rewritten prompt.' });
+  return out;
+}
+
 export function modsCtx(s: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null }) {
   const cwd = String((s.metadata?.worktree as string) || s.cwd || '');
   return {
@@ -7929,21 +7946,9 @@ export async function handle(
         : [];
       if (!text.trim() && !attachments.length)
         return badRequest(res, 'text or attachments required');
-      // MODS prompt.submit: Claude runs the mods itself; for every other engine the host is the adapter — the
-      // prompt goes through the mods here, before the engine sees it.
-      let sendText = text;
-      if (text.trim() && (await import('./lib/oneshot.js')).sessionEngine(s) !== 'claude') {
-        const mods = await import('./mods.js');
-        if (mods.hasMods()) {
-          const out = await mods.promptSubmit(modsCtx(s), text);
-          if ('drop' in out) {
-            claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: 'Prompt dropped by a mod', body: out.drop });
-            return json(res, { error: `Prompt dropped by a mod: ${out.drop}`, mod: true }, 403);
-          }
-          if (out.text !== text) claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: 'Prompt rewritten by a mod', body: 'The agent got the rewritten prompt.' });
-          sendText = out.text;
-        }
-      }
+      const modded = await throughMods(s, text);
+      if ('drop' in modded) return json(res, { error: `Prompt dropped by a mod: ${modded.drop}`, mod: true }, 403);
+      const sendText = modded.text;
       try {
         claude.sendMessage(id, sendText, attachments);
       } catch (e) {
@@ -9205,6 +9210,26 @@ export async function handle(
         return json(res, { error: message, ...(code ? { code } : {}) }, status);
       }
     }
+    // Editing a sent message, its versions, and a new session from it (server/rewind.ts). The owner's alone, never a session's.
+    if ((sub === 'edit' && (m === 'GET' || m === 'POST')) || ((sub === 'version' || sub === 'fork') && m === 'POST')) {
+      if (auth.callerSession(req, (req as any).auth ?? null)) return json(res, { error: 'only the owner edits or forks a conversation' }, 403);
+      const rw = await import('./rewind.js');
+      try {
+        if (m === 'GET') return json(res, await rw.editInfo(id, Number(u.searchParams.get('seq'))));
+        const body = (await readBody(req)) as any;
+        if (sub === 'fork') return json(res, state.toWireSession(await rw.forkSession(id, body)), 201);
+        if (sub === 'version') rw.showVersion(id, body);
+        else {
+          const modded = await throughMods(s, typeof body.text === 'string' ? body.text : '');
+          if ('drop' in modded) return json(res, { error: `Prompt dropped by a mod: ${modded.drop}`, mod: true }, 403);
+          await rw.editMessage(id, { seq: body.seq, text: modded.text });
+        }
+        return json(res, { ok: true, session: state.toWireSession(s) });
+      } catch (e) {
+        const { message, status = 500, code, budget } = e as Error & { status?: number; code?: string; budget?: unknown };
+        return json(res, { error: message, ...(code ? { code } : {}), ...(budget ? { budget } : {}) }, status);
+      }
+    }
     if (sub === 'account' && m === 'POST') {
       const { accountId } = (await readBody(req)) as any;
       try {
@@ -9230,7 +9255,7 @@ export async function handle(
         const beforeSeq = Number(u.searchParams.get('before')) || Infinity;
         return json(res, (claude as any).getChatPage(id, { limit, beforeSeq, clip }));
       }
-      const evs = claude.getChat(id, Number(u.searchParams.get('since')) || 0);
+      const evs = claude.chatSince(id, Number(u.searchParams.get('since')) || 0);
       return json(res, clip ? (claude as any).clipEvents(evs, clip) : evs);
     }
     if (sub === 'cleanup' && m === 'GET') {

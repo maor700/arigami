@@ -64,6 +64,10 @@ export interface ClaudeState {
   /** lib/session-mcp.ts: the MCP servers the engine was last spawned with */
   mcpLoaded?: { at: number; servers: Array<{ name: string; via: string; kind: string }> };
   sessionId: string | null;
+  // The next process does not simply resume `sessionId` (server/rewind.ts). `conversation` + `point`: a copy of that
+  // conversation up to the point. `conversation` alone: that conversation. Neither: a new one. Chat events after `uptoSeq`
+  // go in front of the first message. Gone once the engine answered (claude.js appendChat).
+  startsFrom?: { conversation?: string; point?: string; uptoSeq: number; filesMoved?: boolean } | null;
   state: string;
   permissionMode: string;
   modelChoice?: string | null; // user-picked `claude --model` arg (null = default)

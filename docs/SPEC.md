@@ -102,7 +102,12 @@ POST   /__api/sessions/:id/permission/answer {requestId, behavior:'allow'|'deny'
 POST   /__api/sessions/:id/interrupt                       → SIGINT-equivalent (stream-json interrupt)
 GET    /__api/sessions/:id/engine            → {engines:[{engine, status:'current'|'ready'|'no-quota'|'not-connected'|'refused', code?, reason?, resetAt?, returns, can}], blocked:{code, reason}|null, lastTurns}
 POST   /__api/sessions/:id/engine            {engine, model?} → {ok, session} | 409 {error, code}: the same conversation on another engine; a person only (docs/ENGINES.md)
-GET    /__api/sessions/:id/chat?since=N      → chat events tail (rehydration; live = WS)
+GET    /__api/sessions/:id/edit?seq=N        → {blocked:{code, reason}|null, text, files, missing, answers, happened:{files, commits, sent, outside, sessions, helpers, processes, stops}}: before an edit of the message N
+POST   /__api/sessions/:id/edit              {seq, text} → {ok, session} | 409 {error, code}: the same session goes on from that message; attachments stay; a person only (docs/ENGINES.md "Editing a message")
+POST   /__api/sessions/:id/version           {seq, version} → {ok, session} | 409 {error, code}: shows another version of an edited message, which the next message continues; a person only
+POST   /__api/sessions/:id/fork              {seq} → 201 session | 409 {error, code}: a new session that knows the conversation up to that message; a person only
+GET    /__api/sessions/:id/chat?since=N      → the live chat after N (rehydration; live = WS). A `rewind` event alone = the rows up to N are out of date: read a page again
+                                               a user event may carry `versions:{of, version, count}` (an edited message) and `notOwner` (the owner did not write it)
 GET    /__api/linear/tickets?filter=assigned → launcher picker (reuse PoC Linear fetch/cache)
 GET    /__api/config                         → {defaultCwd, palette, …}
 POST   /__api/config/notify                  {whatsappJid} → {notify}   (owner's WhatsApp target for notify.ts; admin)
