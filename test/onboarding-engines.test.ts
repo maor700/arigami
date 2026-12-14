@@ -99,3 +99,20 @@ test('Claude counts as installed where the sessions find it: pinned, or in ~/.lo
   };
   expect([found('pinned/claude', true), found('.local/bin/claude', false)]).toEqual([true, true]);
 });
+
+test('Claude installed or removed while the host runs shows at the next check, without a login shell for each check', () => {
+  const dir = tmpDir('arigami-late-claude-');
+  const [onPath, home, shells] = [path.join(dir, 'bin'), path.join(dir, 'home'), path.join(dir, 'shells')];
+  fs.mkdirSync(onPath);
+  const shell = path.join(dir, 'sh');
+  fs.writeFileSync(shell, `#!/bin/sh\necho x >> ${shells}\n`, { mode: 0o755 });
+  const r = runInChild(
+    "console.log=()=>{};const fs=await import('node:fs');const path=await import('node:path');const ob=await import('./server/onboarding.js');const cli=()=>ob.defaultProbes.claudeCli();" +
+      "const put=(d)=>{fs.mkdirSync(d,{recursive:true});fs.writeFileSync(path.join(d,'claude'),'#!/bin/sh\\nexit 1\\n',{mode:0o755});};" +
+      `const out=[];for(const d of ${JSON.stringify([onPath, path.join(home, '.local', 'bin')])}){for(let i=0;i<5;i++)cli();out.push(cli());put(d);out.push(cli());fs.rmSync(path.join(d,'claude'));}` +
+      `emit({out,after:cli(),shells:fs.readFileSync(${JSON.stringify(shells)},'utf8').trim().split('\\n').length})`,
+    { ...env(), HOME: home, PATH: `${path.dirname(Bun.which('bun')!)}:${onPath}`, SHELL: shell }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual({ out: [false, true, false, true], after: false, shells: 1 });
+});
