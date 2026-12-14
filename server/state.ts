@@ -12,6 +12,7 @@ import { providerForEngine, PROVIDER_IDS, PROVIDERS } from './lib/providers.js';
 import { isEngineId } from './lib/engine-driver.js';
 import type { EngineId } from './lib/engine-driver.js';
 import * as funnel from './funnel.js';
+import { forgetChatIndex } from './chat-index.js';
 import { raiseCard, dropCard } from './lib/action-queue.js';
 import type { Card, Cards } from './lib/action-queue.js';
 
@@ -1328,6 +1329,7 @@ export function deleteSession(id: string): boolean {
   // A dead controller demotes its project folder (children untouched).
   releaseControllerOf(id);
   persist();
+  forgetChatIndex(id);
   broadcast({ type: 'session-deleted', id });
   return true;
 }

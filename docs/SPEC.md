@@ -72,6 +72,7 @@ round-robin on creation.
 GET    /__api/sessions                       → [session]   (?archived=true includes archived)
 POST   /__api/sessions                       {title?, cwd?, prompt?, permissionMode?, metadata?} → session
                                               spawns claude in cwd; if prompt given, sends it as first message
+GET    /__api/search?q=&chats=1              → {sessions:[id], chats?}   the list's search (see Search)
 GET    /__api/sessions/:id                   → session
 PATCH  /__api/sessions/:id                   {title?|color?|status?|metadata?(merge)|progress?|archived?}
 DELETE /__api/sessions/:id                   ?runCleanup=true → runs metadata.cleanup cmds first
@@ -400,6 +401,35 @@ the episode hook.
 **M2 contract:** `getMemoryBootstrap()` is the agreed hook M2's cron
 (`server/triggers.ts`, isolated-session runs) calls to load the same snapshot
 into a scheduled session — memory.ts doesn't know about cron at all.
+
+## Search (server/search.ts, server/chat-index.ts, web rail/RailSearch.jsx)
+
+`GET /__api/search?q=<text>&chats=1` answers the search of the session list.
+
+```
+{ sessions: [id],                       // a match in the details: title, status, ticket, branch, worktree, #PR, summary. Archived too
+  chats?: {                             // only with chats=1
+    groups: [{ sessionId, count, hits: [{ seq, eventId, by: 'owner'|'agent', ts, before, match, after }] }],
+    more,                               // chats with a match that are not in `groups`
+    building,                           // some chats are not indexed yet
+    short?, failed? } }                 // fewer than 3 characters · the index cannot answer
+```
+
+- **Who may search.** A signed-in person (a viewer too), the host, and a Full session. A restricted session and an API token
+  get 403, and the answer is the same whether or not the word exists. Nobody signed in gets 401.
+- **Groups.** The newest chat first, 20 at most. A group has 3 hits at most, the newest first, and `count` is all of them.
+- **A hit is plain text.** `before`, `match` and `after` come from a message that anybody may have written. Show them as text.
+- **What is searched.** `user` and `assistant-text` events. Tool calls, tool results, thoughts and the host's `[host` notices are not.
+  The query is one piece of text: it matches inside words, in any case, and it has no operators.
+- **The index** is `$ARIGAMI_DIR/chat-index/chats.sqlite` (FTS5, trigram). The chat files are the source, and the index keeps how far it
+  read each of them. So a new message, a host that was down and a build from nothing are the same step. A file that is missing,
+  broken or of another `VERSION` is deleted and built again. After three failures chat search is off until the host restarts.
+- **It never holds a turn.** `appendChat` only marks the chat. The work runs later, in short slices with pauses.
+- **Deleting a session** takes it out of the results at once, and its words out of the file soon after.
+- **Rewind.** `{ kind: 'rewind', toSeq, version }` leaves out what has a `seq` after `toSeq` and before the marker: `toSeq` is the last
+  message that stays. The rows stay in the index, in `cuts`, so another version can be shown again.
+- **In the cockpit** a click on a hit opens the chat at that message (`jumpToMessage`). An older message is loaded first, and the chat then
+  shows the rows around it, with "show later" and "jump to latest" as the way back.
 
 ## Skill roots (server/skills.ts — F2: repo `skills/` vs `$ARIGAMI_DIR/skills`)
 
