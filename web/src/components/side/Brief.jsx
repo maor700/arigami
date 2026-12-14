@@ -37,7 +37,7 @@ export function Brief({ session, goal = true, children }) {
   const loaded = useLoaded(`/sessions/${session.id}?fields=brief`, open && short?.at);
   const full = loaded?.brief;
   const { briefFields } = usePrefs(); // which parts of the full summary this device shows
-  const shows = (k) => briefFields?.[k] !== false;
+  const shows = (k) => briefFields[k];
   const toggle = () => setSide((s) => ({ full: { ...s.full, [session.id]: !open } }));
   if (!short?.tldr) {
     const start = () => api.post(`/sessions/${session.id}/summary`, {}).catch((e) => toastError(t('rail.summaryFailed', { msg: e.message || e })));
@@ -55,14 +55,14 @@ export function Brief({ session, goal = true, children }) {
       {children}
       {open && (full ? (
         <div data-brief-full="">
-          {goal && shows('goal') && <Part label={t('side.brief.goal')} value={full.goal} />}
-          {shows('done') && <Part label={t('side.brief.done')} value={full.done} />}
-          {shows('decided') && <Part label={t('side.brief.decided')} value={full.decided} />}
-          {shows('open') && <Part label={t('side.brief.open')} value={full.open} />}
-          {shows('next') && <Part label={t('side.brief.next')} value={full.next} />}
+          {goal && shows('goal') && <Part label={t('brief.goal')} value={full.goal} />}
+          {shows('done') && <Part label={t('brief.done')} value={full.done} />}
+          {shows('decided') && <Part label={t('brief.decided')} value={full.decided} />}
+          {shows('open') && <Part label={t('brief.open')} value={full.open} />}
+          {shows('next') && <Part label={t('brief.next')} value={full.next} />}
         </div>
       ) : <span className="host-spinner mt-2 block size-3" />)}
-      <button
+      {Object.values(briefFields).some(Boolean) && <button
         type="button"
         data-brief-toggle=""
         aria-expanded={open}
@@ -70,7 +70,7 @@ export function Brief({ session, goal = true, children }) {
         className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded-md py-0.5 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-11"
       >
         {t(open ? 'side.brief.less' : 'side.brief.more')}<ChevronDown className={`size-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
-      </button>
+      </button>}
     </div>
   );
 }

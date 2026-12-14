@@ -78,6 +78,20 @@ if (inFreshProcess(import.meta.url, 'the header and the side of a session')) {
       delete p.host.replies['/sessions/a'];
     });
 
+    test('the full summary shows only the parts the owner chose in the settings; the short one always shows', async () => {
+      p.host.replies['/sessions/a'] = { brief: { goal: 'The goal', done: ['One thing'], decided: ['A choice'], open: ['A question'], next: 'Next thing' } };
+      p.prefs.setPrefs({ briefFields: { goal: true, done: false, decided: true, open: false, next: false } });
+      await open({ sessions: [session('a', { brief: { now: '', tldr: 'Short', atSeq: 9, at: '2026-01-01T12:00:00Z' } })] });
+      await p.click(p.$('[data-brief-toggle]'));
+      expect(p.$('[data-brief-full]').textContent).toBe('GoalThe goalDecidedA choice');
+      expect(p.$('[data-brief-tldr]').textContent).toBe('Short');
+      const none = Object.fromEntries(['goal', 'done', 'decided', 'open', 'next'].map((k) => [k, false]));
+      await p.act(async () => p.prefs.setPrefs({ briefFields: none }));
+      expect([p.$('[data-brief-full]')?.textContent || '', p.$('[data-brief-toggle]')]).toEqual(['', null]);
+      p.prefs.setPrefs({ briefFields: Object.fromEntries(Object.keys(none).map((k) => [k, true])) });
+      delete p.host.replies['/sessions/a'];
+    });
+
     test("an agent's card: drawn from GET …/overview, and closed for good after the owner confirms", async () => {
       p.host.replies['/sessions/a/overview'] = { cards: [{ id: 'tests', title: 'Tests', ui: 'root = Stack([])', at: 't' }] };
       await open({ sessions: [session('a', { panelCards: [{ id: 'tests', title: 'Tests', at: 't' }] })] });
