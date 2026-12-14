@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Md from './Md.jsx';
-import { loadOlderChat, loadFullChatEvent, chatHasMore, useStore } from '../lib/store.js';
+import { loadOlderChat, loadFullChatEvent, chatHasMore, endChatJump, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import DiffCard from './DiffCard.jsx';
 import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
@@ -10,6 +10,7 @@ import { HostCard } from '../openui/host.jsx';
 import { usePrefs, termViewFrom } from '../lib/prefs.js';
 import { hiddenInSimple, isAction, groupHasSubstance } from '../lib/chatMode.js';
 import { agoTime } from '../lib/time.js';
+import { lastSeq } from '../lib/resume.js';
 import { useT, dirOf } from '../lib/i18n.js';
 import BidiText from './BidiText.jsx';
 import { prettyInput } from '../lib/pretty-input.js';
@@ -664,6 +665,8 @@ const Event = memo(function Event({ sessionId, event, live, stale, recap, result
 // reliably.
 const WINDOW = 150;
 const REVEAL = 300;
+// Rows mounted on each side of a message that a search hit opens.
+const AROUND = 75;
 
 // The slot decides "still streaming" from the transcript itself: the group is
 // live while its last folded event is also the transcript's tail (no prose /
@@ -680,7 +683,8 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
   // SIMPLE1: 'simple' folds tool activity per turn (see lib/chatMode.js).
   const simple = mode === 'simple';
   // F7: the merge panel keys off metadata.review/merged (wire form is enough).
-  const session = useStore().sessions.find((s) => s.id === sessionId) || null;
+  const { sessions: allSessions, chatJump, lastSent } = useStore();
+  const session = allSessions.find((s) => s.id === sessionId) || null;
   // The merge offer applies while the review is approved, unmerged, and not dismissed (the dismissal is
   // remembered per approval: a later re-approval offers again).
   const mdReview = session?.metadata?.review;
@@ -705,6 +709,11 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
   // Scrolled away from the bottom → show the floating "jump to latest" button.
   const [away, setAway] = useState(false);
   const [shown, setShown] = useState(WINDOW);
+  // The window ends at the tail, or, around an old message opened from search, at the row with this seq.
+  const [until, setUntil] = useState(null);
+  const afterUntil = until == null ? -1 : events.findIndex((e) => e.seq > until);
+  const end = afterUntil < 0 ? events.length : afterUntil;
+  const cut = end < events.length;
   // Distance-from-bottom captured when revealing earlier rows, so the content
   // the user was looking at stays put after the prepend.
   const anchorRef = useRef(null);
@@ -721,8 +730,9 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
     const el = scrollRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickRef.current = dist < 48;
-    setAway(dist > 160);
+    stickRef.current = !cut && dist < 48;
+    setAway(cut || dist > 160);
+    if (cut && dist < 120) revealLater();
     // Only a scroll that MOVED UP into the top band counts — the programmatic
     // snap-to-bottom on load/switch also fires `scroll` while the pane is
     // still short, and must not pull a page.
@@ -735,8 +745,14 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
     const el = scrollRef.current;
     if (!el) return;
     stickRef.current = true;
+    if (cut) { setUntil(null); setShown(WINDOW); }
     el.scrollTop = el.scrollHeight;
     setAway(false);
+  };
+  const revealLater = () => {
+    const next = Math.min(events.length, end + REVEAL);
+    setUntil(next < events.length ? lastSeq(events.slice(0, next)) : null);
+    setShown((n) => n + next - end);
   };
 
   // Streaming deltas merge into the LAST event and the final message replaces
@@ -747,7 +763,7 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
   useEffect(() => {
     const el = scrollRef.current;
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
-  }, [events.length, lastLen, working]);
+  }, [events.length, lastLen, working, until]);
 
   // The pane shrinks when the mobile keyboard opens (and on any window
   // resize); if the user was at the bottom, keep them there — otherwise the
@@ -768,11 +784,50 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
     lastTopRef.current = 0;
     setAway(false);
     setShown(WINDOW);
+    setUntil(null);
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [sessionId]);
 
-  const hiddenCount = Math.max(0, events.length - shown);
+  const [target, setTarget] = useState(null);
+  useEffect(() => {
+    if (chatJump?.sessionId !== sessionId) return;
+    const at = events.findIndex((e) => e.seq === chatJump.seq);
+    if (at < 0) {
+      if (chatJump.ready) endChatJump();
+      return;
+    }
+    const last = Math.min(events.length, at + AROUND);
+    stickRef.current = false;
+    setAway(true);
+    setUntil(last < events.length ? lastSeq(events.slice(0, last)) : null);
+    setShown(Math.max(WINDOW, last - at + AROUND));
+    setTarget({ id: events[at].id }); // an object, so that the same message can be opened again
+    endChatJump();
+  }, [chatJump, events, sessionId]);
+  useEffect(() => {
+    if (!target) return undefined;
+    const root = scrollRef.current;
+    const el = root?.querySelector(`[data-event-id="${CSS.escape(target.id)}"]`);
+    if (!el) return undefined;
+    const go = () => el.scrollIntoView({ block: el.offsetHeight > root.clientHeight ? 'start' : 'center' });
+    go();
+    el.animate?.([{ background: 'color-mix(in oklab, var(--term-fg) 14%, transparent)' }, { background: 'transparent' }], { duration: 1600 });
+    // Markdown and cards above it take their height late and push it away: hold it in place until that settles or the reader moves.
+    const hold = new ResizeObserver(() => { if (stickRef.current) release(); else go(); });
+    hold.observe(el.parentElement);
+    const moves = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const release = () => { clearTimeout(timer); hold.disconnect(); for (const m of moves) root.removeEventListener(m, release); };
+    const timer = setTimeout(release, 1500);
+    for (const m of moves) root.addEventListener(m, release, { passive: true });
+    return release;
+  }, [target]);
+
+  // A message sent from here belongs at the tail: go there with it.
+  const sent = lastSent?.[sessionId];
+  useEffect(() => { if (cut) jumpToBottom(); }, [sent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const hiddenCount = Math.max(0, end - shown);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const olderBusyRef = useRef(false);
   const serverHasMore = chatHasMore(sessionId);
@@ -924,7 +979,7 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
           const out = [];
           let actionRendered = false;
           let mergeOfferRendered = false;
-          const visible = events.slice(hiddenCount);
+          const visible = events.slice(hiddenCount, end);
           // SIMPLE1: in Simple mode each turn's folded events collect into one
           // group, rendered as a BehindScenes slot where the first of them was.
           // A `user` event starts a new turn (and a new group).
@@ -1004,15 +1059,22 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
           }
           // A current action with no record in the visible transcript (raised before cards were
           // recorded, or scrolled out of the window) still has to be answerable: show it last.
-          if (action && !actionRendered && !loading) out.push(<HostCard key="action-fallback" name="ActionCard" props={{ sessionId, action }} />);
+          if (action && !actionRendered && !loading && !cut) out.push(<HostCard key="action-fallback" name="ActionCard" props={{ sessionId, action }} />);
           // VAULT1: an open sign-in card is session state (no chat event — it never carries values): always last.
-          if (session?.credentialRequest && !loading) out.push(<HostCard key={`cred-${session.credentialRequest.requestId}`} name="CredentialCard" props={{ sessionId, request: session.credentialRequest }} />);
+          if (session?.credentialRequest && !loading && !cut) out.push(<HostCard key={`cred-${session.credentialRequest.requestId}`} name="CredentialCard" props={{ sessionId, request: session.credentialRequest }} />);
           // An approval with no record in the visible transcript (approved before offers were recorded,
           // or scrolled out of the window) still offers the merge — last, and dismissable.
-          if (mergeOfferLive && !mergeOfferRendered && !loading) out.push(<HostCard key="merge-fallback" name="MergePanel" props={{ session, dark: true, onDismiss: dismissMergeOffer }} />);
+          if (mergeOfferLive && !mergeOfferRendered && !loading && !cut) out.push(<HostCard key="merge-fallback" name="MergePanel" props={{ session, dark: true, onDismiss: dismissMergeOffer }} />);
           return out;
         })()}
-        {working && (
+        {cut && (
+          <div className="pt-2 text-center">
+            <Button variant="ghost" size="sm" onClick={revealLater} data-show-later>
+              <ChevronDownIcon /> {t('chat.showLater', { n: events.length - end })}
+            </Button>
+          </div>
+        )}
+        {working && !cut && (
           <div className="my-3 flex items-center gap-2 text-xs text-[var(--term-dim)]" data-working role="status">
             <span className="host-spinner size-3" />
             <span className="working-shimmer">{t('chat.working')}</span>

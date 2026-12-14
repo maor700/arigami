@@ -238,6 +238,7 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       expect(JSON.parse(dataTransfer.data['application/x-arigami-session'])).toEqual({ id: 'b', title: 'Session b' });
       expect(dataTransfer.data['text/plain']).toBe('Session b');
       p.forget();
+      await p.click(p.$('[data-rail-search]'));
       await p.type(p.$('[data-rail] input'), 'Session');
       const r = await drag(sessionSlot('b'), sessionSlot('a'), BEFORE);
       expect(r.accepted).toBe(false);
@@ -268,6 +269,7 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
 
     test('search finds title, ticket, branch and folder names, flattens the list and reaches into folded folders', async () => {
       await p.open({ hash: '#/session/a', sessions: sessions(), folders });
+      await p.click(p.$('[data-rail-search]'));
       const input = p.$('[data-rail] input[placeholder]');
       await p.type(input, 'NEEDLE');
       expect(rows()).toEqual(['b']);
@@ -279,13 +281,14 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       expect(rows()).toEqual(['c']);
       await p.type(input, 'nothing at all');
       expect(rows()).toEqual([]);
-      expect(p.$('[data-rail]').textContent).toContain('No sessions match');
+      await p.settle(230);
+      expect(p.$('[data-rail]').textContent).toContain('Nothing found');
       await p.fire(input, 'keydown', { key: 'Escape' });
-      expect(input.value).toBe('');
+      expect(p.$('[data-rail] input[placeholder]')).toBeNull();
       expect(rows()).toEqual(['a', 'c', 'd']);
     });
 
-    test('"/" puts the cursor in the search field', async () => {
+    test('"/" opens the search with the cursor in it', async () => {
       await p.open({ hash: '#/session/a', sessions: sessions(), folders });
       await p.fire(document.body, 'keydown', { key: '/' });
       expect(document.activeElement).toBe(p.$('[data-rail] input[placeholder]'));

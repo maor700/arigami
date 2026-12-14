@@ -137,6 +137,7 @@ export const strings = {
   'chat.dismissNoneTitle': 'התעלם — אף אחת מאלה',
   'chat.dismiss': 'התעלם',
   'chat.showEarlier': 'הצג קודמים ({n} מוסתרים)',
+  'chat.showLater': 'הצג מאוחרים ({n} מוסתרים)',
   'chat.loadEarlier': 'טען הודעות קודמות',
   'chat.loadingTranscript': 'טוען תמליל…',
   'chat.loadingOlder': 'טוען הודעות קודמות…',

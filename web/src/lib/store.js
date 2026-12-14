@@ -25,6 +25,7 @@ let state = {
   capsFull: {}, // sessionId -> {rev, caps}: full claude.capabilities (list payloads carry a slim form)
   explanations: {}, // RESUME: sessionId -> {key, data}: changesExplanations fetched for the open session (wire v2 carries stamps)
   chatStale: {}, // RESUME: sessionId -> seq: a loaded chat a reconnect has not gap-filled yet (filled from that seq on open)
+  chatJump: null, // {sessionId, seq, ready}: the message a search hit opens; the chat takes it once the message is on screen
   openSessionId: null, // RESUME: the session on screen — a reconnect refills its chat first
   drafts: {}, // sessionId -> unsent composer draft {text, attachments}
   lastSent: {}, // sessionId -> the draft most recently sent (for Esc-restore)
@@ -580,14 +581,18 @@ export async function ensureChangesExplanations(session) {
 // is marked {clipped:true}; the pane fetches the full row on "more" (see
 // loadFullChatEvent). A working session's 150-event tail was 2–9MB unclipped.
 const CLIP = 1500;
-const chatInflight = new Set();
+const chatInflight = new Map(); // sessionId -> the running request
 
 export async function loadChat(sessionId) {
   if (sessionId && state.chatLoaded[sessionId] && state.chatStale[sessionId] != null) return gapFill(sessionId);
-  if (!sessionId || state.chatLoaded[sessionId] || chatInflight.has(sessionId)) return;
+  if (!sessionId || state.chatLoaded[sessionId]) return;
+  if (!chatInflight.has(sessionId)) chatInflight.set(sessionId, loadChatTail(sessionId));
+  return chatInflight.get(sessionId);
+}
+
+async function loadChatTail(sessionId) {
   // chatLoaded flips only once the page has LANDED — while the request is in
   // flight the pane shows its skeleton (App: loading = !chatLoaded && no rows).
-  chatInflight.add(sessionId);
   try {
     const res = await api.get(`/sessions/${sessionId}/chat?limit=${INITIAL_PAGE}&clip=${CLIP}`);
     const events = Array.isArray(res) ? res : res?.events;
@@ -638,12 +643,12 @@ export async function loadFullChatEvent(sessionId, seq) {
 
 const OLDER_PAGE = 200;
 
-export async function loadOlderChat(sessionId) {
+export async function loadOlderChat(sessionId, limit = OLDER_PAGE) {
   if (!sessionId) return false;
   const oldest = (state.chatOldestSeq || {})[sessionId];
   if (oldest == null || oldest <= 1) return false;
   try {
-    const res = await api.get(`/sessions/${sessionId}/chat?limit=${OLDER_PAGE}&before=${oldest}&clip=${CLIP}`);
+    const res = await api.get(`/sessions/${sessionId}/chat?limit=${limit}&before=${oldest}&clip=${CLIP}`);
     const events = Array.isArray(res) ? res : res?.events;
     if (Array.isArray(events) && events.length) {
       const live = state.chats[sessionId] || [];
@@ -658,6 +663,20 @@ export async function loadOlderChat(sessionId) {
     }
   } catch {}
   return false;
+}
+
+const BEFORE_JUMP = 40;
+/** Open the chat at one message, loading back to it when it is older than what is here. ChatPane does the scrolling. */
+export async function jumpToMessage(sessionId, seq) {
+  const jump = { sessionId, seq, ready: false };
+  setState({ chatJump: jump });
+  await loadChat(sessionId);
+  const oldest = (state.chatOldestSeq || {})[sessionId];
+  if (oldest > seq) await loadOlderChat(sessionId, oldest - seq + BEFORE_JUMP);
+  if (state.chatJump === jump) setState({ chatJump: { ...jump, ready: true } });
+}
+export function endChatJump() {
+  if (state.chatJump) setState({ chatJump: null });
 }
 
 export function chatHasMore(sessionId) {

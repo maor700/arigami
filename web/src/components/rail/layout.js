@@ -9,7 +9,9 @@ function statusSort(a, b) {
   return ia - ib;
 }
 
+// The host searches the same texts, and the rest of the summary (server/search.ts matchesDetails).
 export function matches(s, q) {
+  q = q.trim();
   if (!q) return true;
   const hay = [
     s.id,
@@ -18,6 +20,9 @@ export function matches(s, q) {
     s.metadata?.ticket,
     s.metadata?.branch,
     s.metadata?.worktree,
+    s.metadata?.prNumber && `#${s.metadata.prNumber}`,
+    s.brief?.now,
+    s.brief?.tldr,
   ]
     .filter(Boolean)
     .join(' ')

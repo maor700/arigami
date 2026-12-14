@@ -1,4 +1,4 @@
-import { ChevronDown, FolderKanban, FolderPlus, Layers, Plus, Rows3, X } from 'lucide-react';
+import { ChevronDown, FolderKanban, FolderPlus, Layers, Rows3, X } from 'lucide-react';
 import { useShell, openMachines } from '../../lib/shell.js';
 import { useT } from '../../lib/i18n.js';
 import { Dot } from '../ui.jsx';
@@ -6,7 +6,7 @@ import { Logo } from '../Logo.jsx';
 import { RailCallButton } from '../VoiceOutButtons.jsx';
 import { Button } from '../ui/button.jsx';
 import { Tip } from '../ui/tooltip.jsx';
-import { SearchField } from './RailSearch.jsx';
+import { SearchRow } from './RailSearch.jsx';
 
 // The desktop shell's machine switcher. Hidden in a browser (no
 // window.__arigami) and hidden while "this computer" is the only machine —
@@ -59,13 +59,7 @@ export default function RailHeader({ selectedId, isDesktop, onClose, onNew, q, s
           </Button>
         )}
       </div>
-      {/* new session + search */}
-      <div className="flex flex-col gap-2 px-3 pt-2 pb-2">
-        <Button variant="default" onClick={onNew} data-rail-new className="w-full justify-start gap-2 text-foreground">
-          <Plus /> {t('rail.newSession')}
-        </Button>
-        <SearchField q={q} setQ={setQ} inputRef={searchRef} />
-      </div>
+      <SearchRow q={q} setQ={setQ} onNew={onNew} searchRef={searchRef} />
 
       {/* header row + new folder + flat/grouped toggle */}
       <div className="flex items-center gap-1.5 ps-4 pe-3 pt-2 pb-1">

@@ -1106,7 +1106,9 @@ function Cockpit() {
           side the text starts on). */}
       {isDesktop ? rail : (
         <Sheet open={railOpen} onOpenChange={setRailOpen}>
-          <SheetContent side="start" showClose={false} className="w-[min(20rem,88vw)] gap-0 p-0" data-rail-drawer>
+          <SheetContent side="start" showClose={false} className="w-[min(20rem,88vw)] gap-0 p-0" data-rail-drawer
+            onEscapeKeyDown={(e) => { if (e.target.closest?.('[data-rail-search-open]')) e.preventDefault(); /* closes the search, not the drawer */ }}
+          >
             <SheetTitle className="sr-only">{t('chrome.topbar.openSessions')}</SheetTitle>
             <SheetDescription className="sr-only">{t('chrome.topbar.openSessions')}</SheetDescription>
             {rail}

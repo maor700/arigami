@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
+import { useStore } from '../../lib/store.js';
 import { useIsDesktop } from '../../lib/useMedia.js';
 import { CHANGES_TAB_ID, ORCH_TAB_ID } from './tabs.js';
 
@@ -62,6 +63,13 @@ export function useActiveTab({ session, tabs, visible }) {
       }
     }
   };
+
+  // A search hit opens on the chat, whatever tab the session was left on.
+  const { chatJump } = useStore();
+  useEffect(() => {
+    if (chatJump?.sessionId === session.id && chatTabId && activeTabId !== chatTabId) onActivate({ id: chatTabId });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatJump, session.id]);
 
   // URL ↔ active tab. The hash carries `#/session/<id>/tab/<tabId>` so a
   // refresh (or shared link) lands on the same tab. replaceState only — tab
