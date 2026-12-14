@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
-import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, hasOpenScreenRequest, interruptSession, restartSession, getState, screenPanelOpen, closeScreenTakeover } from './lib/store.js';
+import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, hasOpenScreenRequest, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
 import { usePrefs, setPrefs, getPrefs, setTermOverride } from './lib/prefs.js';
 import { useIsDesktop } from './lib/useMedia.js';
 import { isVncInputTarget } from './lib/useScreenConnection.js';
@@ -14,7 +14,6 @@ import { ESC_INTERRUPT_MS, escInterruptStep, overlayOpen } from './lib/esc-inter
 import { Icon } from './lib/icons.js';
 import Rail from './components/Rail.jsx';
 import SessionView, { resolveTabs, CHANGES_TAB_ID } from './components/SessionView.jsx';
-import ScreenSidePanel from './components/ScreenSidePanel.jsx';
 import FirstRun from './components/FirstRun.jsx';
 import { EngineToggle } from './components/EngineToggle.jsx';
 import { parseHash, parseLocation, routeFromState, sessionFromSearch } from './lib/route.js';
@@ -1139,10 +1138,7 @@ function Cockpit() {
         )}
         {/* The keep-alive pool: the visible session plus the last few visited,
             hidden. It renders under every view (settings, launcher…) so coming
-            back from one doesn't reload the session's tabs either. The machine
-            side panel docks to the right of the visible session (desktop only);
-            it auto-opens while this session has an open request_screen, or via
-            the header's 🖥 chip. See ScreenSidePanel.jsx. */}
+            back from one doesn't reload the session's tabs either. */}
         {/* rendered in a STABLE order (by id), not most-recent-first: React
             moves a keyed node to reorder it, and moving an iframe in the DOM
             reloads it — exactly what the pool exists to prevent */}
@@ -1157,20 +1153,17 @@ function Cockpit() {
               className={visible ? 'flex min-h-0 flex-1' : 'kept-hidden absolute inset-0 flex'}
               {...(visible ? {} : { inert: '', 'aria-hidden': 'true' })}
             >
-              <div className="flex min-w-0 flex-1 flex-col">
-                <SessionView
-                  session={s}
-                  visible={visible}
-                  onEdit={(x) => setDialog({ type: 'edit', session: x })}
-                  onArchive={(x) => setDialog({ type: 'archive', session: x })}
-                  onRestore={(x) => api.patch(`/sessions/${x.id}`, { archived: false }).catch(() => {})}
-                  events={chats[s.id] || []}
-                  chatLoading={!chatLoaded[s.id] && !(chats[s.id]?.length)}
-                  addTabOpen={visible && addTabOpen}
-                  setAddTabOpen={setAddTabOpen}
-                />
-              </div>
-              {visible && screenPanelOpen(storeState, s.id) && <ScreenSidePanel session={s} />}
+              <SessionView
+                session={s}
+                visible={visible}
+                onEdit={(x) => setDialog({ type: 'edit', session: x })}
+                onArchive={(x) => setDialog({ type: 'archive', session: x })}
+                onRestore={(x) => api.patch(`/sessions/${x.id}`, { archived: false }).catch(() => {})}
+                events={chats[s.id] || []}
+                chatLoading={!chatLoaded[s.id] && !(chats[s.id]?.length)}
+                addTabOpen={visible && addTabOpen}
+                setAddTabOpen={setAddTabOpen}
+              />
             </div>
           );
         })}

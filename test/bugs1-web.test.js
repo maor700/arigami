@@ -101,7 +101,7 @@ test('B1/B7/B21/B31: known statuses get a locale label, custom ones pass through
   expect(src('components/rail/SessionRow.jsx')).toContain("statusLabel(session.status)");
   expect(src('components/Rail.jsx')).toContain('label={statusLabel(sec.label)}');
   expect(src('components/rail/FolderRow.jsx')).toContain('[statusLabel(controller.status)');
-  expect(src('components/SessionView.jsx')).toContain('statusLabel(session.status || cState)');
+  expect(src('components/session/SessionHeader.jsx')).toContain('statusLabel(session.status || cState)');
 });
 
 test('B4/B22: Hebrew gets a gap between number and unit; dates follow the UI language', async () => {
@@ -142,7 +142,7 @@ test('B2/B3/B6/B9/B12/B13/B15/B27/B36: wiring', () => {
   expect(src('locales/he/chat.js')).not.toContain('מקומט');
   expect(src('components/Launcher.jsx')).toMatch(/value=\{cwd\}\s+dir="ltr"/);
   expect(src('components/TabBar.jsx')).toMatch(/value=\{url\}\s+dir="ltr"/);
-  expect(src('components/SessionView.jsx')).toContain("['he', t('rail.hebrew')]");
+  expect(src('components/session/SummaryChip.jsx')).toContain("['he', t('rail.hebrew')]");
   expect(src('locales/he/rail.js')).toContain("'rail.hebrew': 'עברית'");
   expect(src('components/ScreenSidePanel.jsx')).toContain("status !== 'connected' && own !== false");
   expect(src('App.jsx')).toContain("if (ctx.railOpen) { e.preventDefault(); setRailOpen(false); return; }");

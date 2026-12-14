@@ -711,7 +711,7 @@ doing.* Tabs (horizontal, scrollable on a phone; each deep-linkable):
 
 | tab | |
 |---|---|
-| **Home** | the DM chat, embedded (`AgentHomeChat` in `SessionView.jsx`: transcript + composer, no tab bar, no `claude-code` header). Opening the tab is what get-or-creates the home session |
+| **Home** | the DM chat, embedded (`AgentHomeChat` in `session/ChatTab.jsx`: transcript + composer, no tab bar, no `claude-code` header). Opening the tab is what get-or-creates the home session |
 | Persona / Memory / Connections / Routine / Activity | A1–A3, unchanged (Activity lost its sessions list to Runs) |
 | **Runs** | every session born from the agent with its state and cost — `sessions[]` of `GET /agents/:slug/activity` now carries `tokens`/`costUsd`/`turns` per session, summed over the WHOLE ledger so an old run still shows what it cost |
 
