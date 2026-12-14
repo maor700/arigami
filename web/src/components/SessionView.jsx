@@ -6,7 +6,6 @@ import { ChatModeItems } from './ChatReadingMenu.jsx';
 import { managesProject, resolveTabs, CHANGES_TAB_ID, ORCH_TAB_ID } from './session/tabs.js';
 import { useActiveTab } from './session/useActiveTab.js';
 import { useKeepAlive } from './session/useKeepAlive.js';
-import { useSeen } from './session/useSeen.js';
 import TabBody from './session/TabBody.jsx';
 import ProgressStrip from './session/ProgressStrip.jsx';
 import SessionHeader from './session/SessionHeader.jsx';
@@ -41,7 +40,6 @@ export default function SessionView({ session, events, chatLoading, addTabOpen, 
     : resolveTabs(session, project);
   const { activeTabId, onActivate } = useActiveTab({ session, tabs, visible });
   const side = useSide({ session, tabs, activeTabId, onActivate, project, enabled: !homeAgent });
-  useSeen(session, visible);
   const onChat = tabs.find((tb) => tb.id === activeTabId)?.type === 'session';
 
   const bodies = useKeepAlive(visible, () => (

@@ -1,5 +1,5 @@
 // The header above the tabs and the side of a session, on the whole cockpit: where you are, the overview and its cards, a tab
-// brought beside the chat, the project view, a phone, and telling the host that the owner saw the session.
+// brought beside the chat, the project view, a phone, and a search hit.
 import { test, expect, describe, beforeAll } from 'bun:test';
 import { cockpit, inFreshProcess } from './_cockpit-dom.js';
 
@@ -202,18 +202,18 @@ if (inFreshProcess(import.meta.url, 'the header and the side of a session')) {
     });
   });
 
-  describe('seen', () => {
-    test('the host hears it when the owner opens a session with a turn they did not see, and when a turn ends in front of them', async () => {
-      const ended = { finishedAt: '2026-01-01T12:00:00Z', seenAt: '2026-01-01T11:00:00Z' };
-      await open({ sessions: [session('a', { sortOrder: 0 }), session('b', { sortOrder: 1, ...ended }), session('c', { sortOrder: 2 })] });
-      await p.click(p.$('[data-session-row="c"]'));
-      expect(p.writes()).toEqual([]); // nothing new to see
-      await p.click(p.$('[data-session-row="b"]'));
-      expect(writes('/sessions/b/seen').length).toBe(1);
-      await p.pushSession(session('b', { sortOrder: 1, finishedAt: '2026-01-01T13:00:00Z', seenAt: '2026-01-01T12:00:01Z' }));
-      await p.pushSession(session('a', { sortOrder: 0, ...ended }));
-      expect(writes('/sessions/b/seen').length).toBe(2);
-      expect(writes('/sessions/a/seen').length).toBe(0);
+  describe('a search hit', () => {
+    test('opens on the chat with the side or another tab open, and the side keeps its tab', async () => {
+      await open();
+      await p.click(p.$('[data-tab-pin="site"]'));
+      await p.act(async () => { await p.store.jumpToMessage('a', 7); });
+      await p.settle();
+      expect([body('a', 'chat').dataset.place, body('a', 'site').dataset.place]).toEqual(['main', 'side']);
+      await p.click(p.$('[data-side-expand]'));
+      expect(body('a', 'site').dataset.place).toBe('main');
+      await p.act(async () => { await p.store.jumpToMessage('a', 8); });
+      await p.settle();
+      expect([body('a', 'chat').dataset.place, body('a', 'site').dataset.place]).toEqual(['main', 'side']);
     });
   });
 }

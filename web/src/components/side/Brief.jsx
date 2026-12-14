@@ -5,6 +5,7 @@ import { useT } from '../../lib/i18n.js';
 import { setSide, useSideState } from '../../lib/side.js';
 import { toastError } from '../../lib/toast.js';
 import { useLoaded } from '../../lib/useLoaded.js';
+import { usePrefs } from '../../lib/prefs.js';
 import BidiText from '../BidiText.jsx';
 import { Ago } from '../session-state/index.js';
 import { Button } from '../ui/button.jsx';
@@ -35,6 +36,8 @@ export function Brief({ session, goal = true, children }) {
   const short = session.brief;
   const loaded = useLoaded(`/sessions/${session.id}?fields=brief`, open && short?.at);
   const full = loaded?.brief;
+  const { briefFields } = usePrefs(); // which parts of the full summary this device shows
+  const shows = (k) => briefFields?.[k] !== false;
   const toggle = () => setSide((s) => ({ full: { ...s.full, [session.id]: !open } }));
   if (!short?.tldr) {
     const start = () => api.post(`/sessions/${session.id}/summary`, {}).catch((e) => toastError(t('rail.summaryFailed', { msg: e.message || e })));
@@ -52,11 +55,11 @@ export function Brief({ session, goal = true, children }) {
       {children}
       {open && (full ? (
         <div data-brief-full="">
-          {goal && <Part label={t('side.brief.goal')} value={full.goal} />}
-          <Part label={t('side.brief.done')} value={full.done} />
-          <Part label={t('side.brief.decided')} value={full.decided} />
-          <Part label={t('side.brief.open')} value={full.open} />
-          <Part label={t('side.brief.next')} value={full.next} />
+          {goal && shows('goal') && <Part label={t('side.brief.goal')} value={full.goal} />}
+          {shows('done') && <Part label={t('side.brief.done')} value={full.done} />}
+          {shows('decided') && <Part label={t('side.brief.decided')} value={full.decided} />}
+          {shows('open') && <Part label={t('side.brief.open')} value={full.open} />}
+          {shows('next') && <Part label={t('side.brief.next')} value={full.next} />}
         </div>
       ) : <span className="host-spinner mt-2 block size-3" />)}
       <button
