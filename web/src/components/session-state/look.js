@@ -41,10 +41,12 @@ export function lookOf(session, states) {
 /** The host's reason code as a sentence. A code that this cockpit does not know, from a newer host, gives the word of the state. */
 export function reasonText(sessionState) {
   if (!sessionState?.reason) return '';
-  const { state, reason } = sessionState;
+  const { state, reason, subagent } = sessionState;
   const key = state === 'fail' && reason === 'limit' ? 'state.reason.limitLost' : `state.reason.${reason}`;
-  const text = t(key);
-  return text !== key ? text : STATE_IDS.includes(state) ? t(`state.${state}`) : '';
+  const found = t(key);
+  const text = found !== key ? found : STATE_IDS.includes(state) ? t(`state.${state}`) : '';
+  // One of the session's helpers asks: the session says which one (server/lib/subagents.ts).
+  return subagent?.title && text ? t('sub.asks', { name: subagent.title, what: text }) : text;
 }
 
 /** The one line that says what is going on: what is asked, what it waits for, or what the summary says happens now. */

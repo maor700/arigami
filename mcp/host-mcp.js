@@ -117,12 +117,14 @@ export async function createArigamiServer(env = process.env) {
       description:
         'Create a new host session (spawns an agent process — claude or codex — in cwd). Returns {id, url} — `url` is a host-RELATIVE path ' +
         '(/__host/?session=<id>) that works from any device; show it as-is, never prefix it with http://localhost.\n' +
-        'DISPATCH (orchestration): pass `kind` to spawn a CHILD under you — you (the caller) automatically become ' +
-        'its master, and the host places it in your project folder (auto-created on first spawn). Kinds: ' +
-        '"mutating" = thin worker with a host-made `dispatch/<subtask>` worktree+branch off `base`; ' +
-        '"readonly" = thin worker in your repo, no worktree; ' +
-        '"full" = a REGULAR session (project-folder child) — no thinning, it provisions itself (pass `skill` to have ' +
-        'it run a specific bundled skill, e.g. from a ticket) and the human works with it like any session. ' +
+        'DISPATCH (orchestration): pass `kind` to spawn a CHILD under you — you (the caller) automatically become its master. Kinds: ' +
+        '"mutating" = a SUB-AGENT (helper) with a host-made `dispatch/<subtask>` worktree+branch off `base`; ' +
+        '"readonly" = a SUB-AGENT in your repo, no worktree. A sub-agent shows in YOUR session (the owner sees it beside ' +
+        'your chat and can write to it), never in the session list or a project; it never gets more permission than you; ' +
+        'it cannot start another session or sub-agent; stopping or archiving you stops it. ' +
+        '"full" = a REGULAR session that joins your project folder (auto-created on the first full child) — no thinning, ' +
+        'it provisions itself (pass `skill` to have it run a specific bundled skill, e.g. from a ticket) and the human works ' +
+        'with it like any session. ' +
         'Global caps apply across the whole tree — if at capacity you get `{deferred:true, reason:"at-capacity"}` and ' +
         'NO session is created (leave the node ready and retry next wake). Children report back via report_to_master; ' +
         'task a RUNNING child later with task_session.',
@@ -136,7 +138,7 @@ export async function createArigamiServer(env = process.env) {
         effort: { type: 'string', description: 'Reasoning effort (low | medium | high | xhigh | max, plus whatever the model adds). claude: `--effort` (low…max). codex: the `model_reasoning_effort` config key, and its ladder is per-model — gpt-5.6-terra adds `ultra`, gpt-5.5 stops at `xhigh`. Omit for the model\'s own default.' },
         permission_mode: { type: 'string', enum: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] },
         metadata: { type: 'object' },
-        kind: { type: 'string', enum: ['mutating', 'readonly', 'full'], description: 'Spawn as your child: thin dispatch worker (mutating/readonly) or full regular session (full)' },
+        kind: { type: 'string', enum: ['mutating', 'readonly', 'full'], description: 'Spawn as your child: a sub-agent of your session (mutating/readonly) or a full regular session in your project (full)' },
         subtask: { type: 'string', description: 'ORCHESTRATION.json node id this worker owns (names its branch/worktree)' },
         base: { type: 'string', description: 'Branch/ref to fork the worktree off (default = your current branch)' },
         worktree: { type: ['boolean', 'string'], description: 'full only: true (default when `subtask` is given) → the HOST creates <reposDir>/<repo>-wt-<subtask> on branch <prefix>/<subtask>-<id> off `base`, stamps metadata.worktree/branch/base/cleanup and starts the child IN it (its Changes tab works at once; after human approval you merge it with merge_session). A string = explicit worktree path. false → the child provisions itself (legacy).' },
@@ -144,7 +146,7 @@ export async function createArigamiServer(env = process.env) {
         needs_server: { type: 'boolean', description: 'Worker needs a dev server — host allocates a free port from the pool into metadata.port and passes it to the worker as $PORT' },
         needs_screen: { type: 'boolean', description: 'Session will drive a browser/machine — host allocates a per-session desktop (Xvfb+VNC) up front instead of lazily on the first request_screen/capture_screen/browser open' },
         agent: { type: 'string', description: 'Slug of an agent (see list_agents) the session is born from: it inherits the agent\'s engine and default model (unless `engine` / `model` are given), persona (system prompt), referenced skills, memory namespace and rail emoji/color, and carries metadata.agent. Unknown slug → error.' },
-        folder_name: { type: 'string', description: 'Project folder name (trimmed, exact match); creates it if missing. folder_id takes precedence. Dispatch children inherit their master folder.' },
+        folder_name: { type: 'string', description: 'Project folder name (trimmed, exact match); creates it if missing. folder_id takes precedence. A full child goes to its master\'s project folder; a sub-agent (mutating/readonly) is in no folder.' },
         folder_id: { type: 'string', description: 'Project-folder rail id to place the new session in at creation time (same effect as dragging it into that folder afterward). Works regardless of which other fields are set — an unknown id is silently ignored (session lands at root). Not needed for `kind` dispatch: that already places the child in your own project folder.' },
       }),
       run: async (a) => {

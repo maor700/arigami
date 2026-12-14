@@ -22,6 +22,8 @@ import { policyFor, isRestrictive, serverTouched, checkToolCall } from './agent-
 import { openPermission, dismissPermission } from './api.js';
 import type { PermissionResult } from './api.js';
 import { onTurnEnd } from './codex.js';
+import { helperOfCall, onGeminiTurnEnd, onHelperCall } from './gemini-subagents.js';
+import { logHelper } from './subagents.js';
 import { appendChat, getChat, describeAttachment, noteMcpResult, updateUsage, noteTurnUsage, recordTurn, mcpServersFor, memoryBootstrapPrefix, startOver } from './claude.js';
 import {
   requireAgy,
@@ -65,6 +67,10 @@ interface ToolState extends ToolName {
   denied?: string;
   /** agy's ask_question: shown as the question card, answered by the next message */
   question?: boolean;
+  /** the session's helper that made the call (gemini-subagents.ts): it goes to the helper's view, not the chat */
+  helper?: string;
+  /** the call that started a helper */
+  starts?: boolean;
 }
 
 interface AcpState {
@@ -627,9 +633,13 @@ function onPromptDone(id: string, st: AcpState, r: { result?: any; error?: any }
   flushText(id, st);
   // A tool the turn left without a final status (cancelled, or a command agy moved to the background).
   for (const [toolCallId, t] of st.tools) {
-    if (!t.done && !t.host && !t.question) appendChat(id, { kind: 'tool-result', toolUseId: toolCallId, content: t.denied || '', isError: !!t.denied });
+    if (t.done || t.host || t.question || t.starts) continue;
+    const row = { kind: 'tool-result' as const, toolUseId: toolCallId, content: t.denied || '', isError: !!t.denied };
+    if (t.helper) logHelper(id, t.helper, row);
+    else appendChat(id, row);
   }
   st.tools.clear();
+  onGeminiTurnEnd(id, !!r.error || String(r.result?.stopReason || '') === 'cancelled');
   const wasCompaction = st.compacting;
   st.running = false;
   st.compacting = false;
@@ -710,6 +720,16 @@ function toolOf(id: string, st: AcpState, u: any): ToolState {
     appendChat(id, { kind: 'tool-use', toolUseId: toolCallId, name: 'AskUserQuestion', input: questionInput(rawArgs) });
     return t;
   }
+  if (onHelperCall(id, toolCallId, raw, effectiveArgs, appendChat)) {
+    t.starts = true;
+    return t;
+  }
+  const helper = helperOfCall(id, toolCallId);
+  if (helper) {
+    t.helper = helper;
+    if (!t.host) logHelper(id, helper, { kind: 'tool-use', toolUseId: toolCallId, name: t.name, input: toolInput(t.name, effectiveArgs) });
+    return t;
+  }
   // Arigami's own tools show as UI (a badge, a card, a tab) — both halves of the raw call stay out of the transcript.
   if (!t.host) appendChat(id, { kind: 'tool-use', toolUseId: toolCallId, name: t.name, input: toolInput(t.name, effectiveArgs) });
   return t;
@@ -733,7 +753,9 @@ function onToolUpdate(id: string, st: AcpState, u: any): void {
   if (diff) setClaude(id, { turnDiff: { at: Date.now(), ...diff } } as any);
   const content = toolResultText(u) || (isError ? t.denied || 'failed' : '');
   if (t.server) noteMcpResult(id, t.server, { content, is_error: isError && !t.denied });
-  if (!t.host) appendChat(id, { kind: 'tool-result', toolUseId: String(u.toolCallId), content, isError });
+  if (t.starts || t.host) return;
+  if (t.helper) logHelper(id, t.helper, { kind: 'tool-result', toolUseId: String(u.toolCallId), content, isError });
+  else appendChat(id, { kind: 'tool-result', toolUseId: String(u.toolCallId), content, isError });
 }
 
 // ---- permission requests ------------------------------------------------------------

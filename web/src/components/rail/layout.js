@@ -49,7 +49,8 @@ const FIRST_SECTIONS = [{ id: 'first', name: '', openBy: 'last' }, { id: 'team',
 const bySort = (a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9);
 
 /** The home chat of an agent is a tab of the agent's page, not a row of the list. */
-export const isListed = (s) => !s.metadata?.agentHome;
+// A helper the host runs for a session shows in that session, never as a row (server/lib/subagents.ts).
+export const isListed = (s) => !s.metadata?.agentHome && !s.subagentOf;
 
 /**
  * The whole list: the sections in their order, each of the owner's with its items (`{type, id, folder|session}`), and the

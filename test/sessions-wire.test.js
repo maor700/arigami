@@ -57,7 +57,7 @@ test('listSessionsForWire slims capabilities and caps finished summaries; the fu
   for (const k of ['id', 'title', 'color', 'status', 'cwd', 'archived', 'tabs', 'activeTabId', 'metadata', 'progress', 'claude', 'createdAt', 'updatedAt'])
     expect(o.keys).toContain(k);
   // With nothing to slim, only what the host computes on every send differs from the record.
-  expect(o.nothingElseChanged).toEqual(['brief', 'sessionState']);
+  expect(o.nothingElseChanged).toEqual(['brief', 'sessionState', 'subagents']);
 });
 
 // ?full=1 (host-mcp list_sessions): bearer/internal principals may read the
