@@ -11,6 +11,8 @@ import { t } from './i18n.js';
 import { sessionLabel } from '../components/ui.jsx';
 import { applyState, explanationsKey, inflateFrame, nextCursor, planGapFill, stateChatGap, wsQuery, lastSeq, WIRE } from './resume.js';
 import { needsHuman, subscribeGrants } from './vault-grants.js';
+import { createBell } from './attention.js';
+import { needsOwner } from '../components/session-state/look.js';
 
 let state = {
   sessions: [], // includes archived (REST snapshot merges them in)
@@ -83,37 +85,25 @@ function setState(patch) {
 // VAULT4: a grant given, revoked or failed changes who needs the human — recompute without waiting for a session update
 subscribeGrants(() => setState({}));
 
-/* ---------------- "needs attention" detection ---------------------------- */
-// A session needs attention when it has a pending question for the human.
-export function needsAttention(s) {
-  // VAULT4: an open vault card is the human's too — unless this tab's grant is about to fill it
-  return !!(s && (s.action || s.claude?.state === 'awaiting-input' || (s.credentialRequest && needsHuman(s.id, s.credentialRequest))));
-}
+/* ---------------- what rings ---------------------------------------------- */
+// Who waits for the owner is needsOwner (session-state/look.js), with one exception that only this tab knows.
+// VAULT4: a vault card that this tab's grant is about to fill needs nobody, so it must not interrupt.
+export const interruptsOwner = (s) =>
+  needsOwner(s) && !(s.sessionState.reason === 'vault' && s.credentialRequest && !needsHuman(s.id, s.credentialRequest));
 
-// Set of session ids currently needing attention (kept across setState calls).
-let attentionSet = new Set();
-// Callback fired ONCE per (clean → attention) transition, with the session.
-let onAttention = null;
-
+const ring = createBell(interruptsOwner);
+let onAttention = null; // called once for each new request, with the session
 export function setAttentionHandler(fn) {
   onAttention = fn;
 }
-
 function detectAttention() {
-  const next = new Set();
-  for (const s of state.sessions) {
-    if (needsAttention(s)) {
-      next.add(s.id);
-      if (!attentionSet.has(s.id) && onAttention) {
-        try {
-          onAttention(s);
-        } catch {
-          /* never let a beep break the store */
-        }
-      }
+  for (const s of ring(state.sessions)) {
+    try {
+      onAttention?.(s);
+    } catch {
+      /* never let a beep break the store */
     }
   }
-  attentionSet = next;
 }
 
 export function subscribe(fn) {

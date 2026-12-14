@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
-import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
+import { useStore, loadChat, setOpenSession, setAttentionHandler, interruptsOwner, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
 import { usePrefs, setPrefs, getPrefs, setTermOverride } from './lib/prefs.js';
 import { useIsDesktop } from './lib/useMedia.js';
 import { isVncInputTarget } from './lib/useScreenConnection.js';
@@ -484,9 +484,8 @@ function Cockpit() {
     ? sessions.find((s) => s.id === dialog.session.id) || dialog.session
     : null;
 
-  // Question beep + title badge: beep ONCE per (clean→attention) transition when
-  // the session is unfocused/unselected or the page is hidden. Store fires the
-  // handler exactly once per transition, so no double-beeping here.
+  // Beep when a session starts to wait for the owner and is not in front of them.
+  // The store calls the handler once for each new request (lib/attention.js), so no double-beeping here.
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   useEffect(() => {
@@ -497,9 +496,9 @@ function Cockpit() {
     return () => setAttentionHandler(null);
   }, []);
 
-  // Title badge: show "(?)" while any UNSELECTED session needs attention.
+  // Title badge: show "(?)" while any UNSELECTED session waits for the owner.
   const anyOtherNeedsAttention = sessions.some(
-    (s) => needsAttention(s) && s.id !== selectedId,
+    (s) => interruptsOwner(s) && s.id !== selectedId,
   );
   useEffect(() => {
     const base = 'Arigami';
