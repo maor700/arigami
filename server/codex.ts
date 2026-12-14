@@ -986,6 +986,7 @@ function onTurnEnd(id: string): void {
 
 const codexDriver: EngineDriver = {
   id: 'codex',
+  conversation: { resume: true, forkAt: null, replay: true }, // `codex exec` has no fork
   sandbox: true,
   prepare: codexPrepare,
   buildSpawn: codexBuildSpawn,

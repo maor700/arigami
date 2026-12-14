@@ -3419,7 +3419,7 @@ export async function destroySession(id: string): Promise<reap.ReapReport | null
   // dies with it too. Dynamically imported: codex.ts imports this module.
   import('./codex.js').then((m) => m.removeCodexSession(id)).catch(() => {});
   // A gemini session's hooks/skills dir and the conversations agy kept for it.
-  if (s.engine === 'gemini') {
+  if (s.engine === 'gemini' || (s.claude as any)?.acpSessions) {
     const conversations = [...new Set([...(((s.claude as any)?.acpSessions || []) as string[]), ...(s.claude?.sessionId ? [s.claude.sessionId] : [])])];
     import('./gemini-acp.js').then((m) => m.removeGeminiSession(id, conversations)).catch(() => {});
   }
@@ -9123,6 +9123,19 @@ export async function handle(
       } catch (e) {
         const error = e instanceof Error ? e : new Error(String(e));
         return json(res, { error: error.message }, 500);
+      }
+    }
+    // The session continues on another engine (server/engine-switch.ts). The owner decides this, never a session.
+    if (sub === 'engine' && (m === 'GET' || m === 'POST')) {
+      const sw = await import('./engine-switch.js');
+      if (m === 'GET') return json(res, sw.engineChoices(id));
+      if (auth.callerSession(req, (req as any).auth ?? null)) return json(res, { error: 'only the owner switches the engine of a session' }, 403);
+      const { engine, model } = (await readBody(req)) as any;
+      try {
+        return json(res, { ok: true, session: state.toWireSession(await sw.switchEngine(id, { engine, model })) });
+      } catch (e) {
+        const { message, status = 500, code } = e as Error & { status?: number; code?: string };
+        return json(res, { error: message, ...(code ? { code } : {}) }, status);
       }
     }
     if (sub === 'account' && m === 'POST') {

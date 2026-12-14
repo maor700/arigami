@@ -487,6 +487,7 @@ export async function sweep({ act = false }: { act?: boolean } = {}): Promise<He
 
   for (const s of sessions) {
     live.add(s.id);
+    if (s.switchingEngine) continue; // a recovery step would act on the engine that is being left
     const t = trackOf(s.id);
     const v = viewOf(s, th.now, withLiveChildren.has(s.id));
 
