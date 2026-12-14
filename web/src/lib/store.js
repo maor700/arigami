@@ -290,6 +290,7 @@ export function setChatTap(fn) { chatTap = typeof fn === 'function' ? fn : null;
 
 function appendChat(sessionId, event) {
   if (!sessionId || !event) return;
+  if (event.kind === 'rewind') return void rewindChat(sessionId, event);
   try { chatTap?.(sessionId, event); } catch { /* a listener must never break the chat */ }
   const cur = state.chats[sessionId] || [];
   // A permission request arrives both as a chat event and as its own WS
@@ -612,6 +613,42 @@ async function loadChatTail(sessionId) {
   }
 }
 
+// An edited message, or another version of one: the rows after `toSeq` are not part of the chat any more, and which rows
+// take their place only the host knows. The chat is read again, and what the socket delivers meanwhile stays.
+const rereading = new Map(); // sessionId -> seq of the last rewind
+function rewindChat(sessionId, rewind) {
+  const rows = state.chats[sessionId];
+  if (rows) setState({ chats: { ...state.chats, [sessionId]: rows.filter((e) => !(e.seq > rewind.toSeq) && !e.partial) } });
+  if (state.chatLoaded[sessionId]) return rereadChat(sessionId, rewind.seq);
+}
+
+async function rereadChat(sessionId, from) {
+  const busy = rereading.has(sessionId);
+  rereading.set(sessionId, from);
+  if (busy) return;
+  try {
+    for (let done = null; done !== rereading.get(sessionId); ) {
+      done = rereading.get(sessionId);
+      const res = await api.get(`/sessions/${sessionId}/chat?limit=${INITIAL_PAGE}&clip=${CLIP}`);
+      if (done !== rereading.get(sessionId)) continue;
+      const newest = lastSeq(res.events);
+      const { [sessionId]: _s, ...stale } = state.chatStale;
+      setState({
+        chats: { ...state.chats, [sessionId]: foldSetupUpdates([...res.events, ...(state.chats[sessionId] || []).filter((e) => e.partial || (e.seq > newest && e.seq > done))]) },
+        chatStale: stale,
+        chatHasMore: { ...(state.chatHasMore || {}), [sessionId]: res.hasMore },
+        chatOldestSeq: { ...(state.chatOldestSeq || {}), [sessionId]: res.oldestSeq },
+      });
+    }
+  } catch {
+    setState({ chatStale: { ...state.chatStale, [sessionId]: from } }); // read again when the chat is opened or the link is back
+  } finally {
+    rereading.delete(sessionId);
+  }
+}
+
+const rewindIn = (events) => (Array.isArray(events) ? events.findLast((e) => e?.kind === 'rewind') : null);
+
 // The full (unclipped) row for one event — replaces the clipped copy in place.
 const fullInflight = new Set();
 export async function loadFullChatEvent(sessionId, seq) {
@@ -694,6 +731,8 @@ function gapFill(sid, from = state.chatStale[sid] ?? lastSeq(state.chats[sid])) 
     .get(`/sessions/${sid}/chat?since=${from}&clip=${CLIP}`)
     .then((res) => {
       const events = Array.isArray(res) ? res : res?.events;
+      const rewind = rewindIn(events);
+      if (rewind) return rewindChat(sid, rewind);
       const { [sid]: _done, ...stale } = state.chatStale;
       const patch = { chatStale: stale };
       if (Array.isArray(events) && events.length) {
@@ -1131,7 +1170,9 @@ function onState(r, msg) {
   resumeGap = null;
   const events = stateChatGap(msg, gap);
   let gapDone = null;
-  if (events) {
+  const rewind = rewindIn(events);
+  if (rewind) gapDone = rewindChat(gap.sid, rewind);
+  else if (events) {
     const { [gap.sid]: _f, ...stale } = state.chatStale;
     setState({
       chatStale: stale,

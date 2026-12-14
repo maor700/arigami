@@ -4,6 +4,7 @@ import { loadOlderChat, loadFullChatEvent, chatHasMore, endChatJump, useStore } 
 import { api } from '../lib/api.js';
 import DiffCard from './DiffCard.jsx';
 import { EngineSwitchLine } from './EngineSwitch.jsx';
+import { EditMessage, ForkedLine, MessageActions, Versions } from './EditMessage.jsx';
 import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
 import ScreenView from './ScreenView.jsx';
 import OpenUICard from './OpenUICard.jsx';
@@ -151,27 +152,36 @@ function CopyButton({ text }) {
 }
 
 // The quiet meta line under a message: time + copy + quote.
-function MsgMeta({ event, text }) {
+function MsgMeta({ event, text, versions, children }) {
   return (
-    <div className="mt-0.5 flex items-center gap-0.5 text-2xs text-[var(--term-faint)] tabular-nums">
+    <div className="mt-0.5 flex flex-wrap items-center gap-0.5 text-2xs text-[var(--term-faint)] tabular-nums">
       {event.ts && <span className="me-1">{agoTime(event.ts)}</span>}
+      {versions}
       <CopyButton text={text} />
       <QuoteButton event={event} />
+      {children}
     </div>
   );
 }
 
-function UserMsg({ event }) {
+function UserMsg({ event, sessionId, busy, readOnly }) {
   const t = useT();
+  const [editing, setEditing] = useState(false);
+  const row = useRef(null);
+  const closeEdit = () => {
+    setEditing(false);
+    requestAnimationFrame(() => row.current?.querySelector('[data-msg-edit] button')?.focus());
+  };
   const atts = Array.isArray(event.attachments) ? event.attachments : [];
   const text = textOf(event);
   const d = dirOf(text); // the bubble's side follows the prompt's own language
   useNow(30_000); // Event is memoized, so each stamp refreshes itself
+  if (editing && !readOnly) return <EditMessage sessionId={sessionId} event={event} onClose={closeEdit} />;
   return (
     // Align the block to the side that matches its text — Hebrew/RTL → right,
     // English/LTR → left — regardless of the app language. Setting the row's dir
     // to the text direction makes `items-start` resolve to that physical side.
-    <div dir={d} data-user-msg className="group my-4 flex flex-col items-start">
+    <div ref={row} dir={d} data-user-msg className="group my-4 flex flex-col items-start">
       <span className="sr-only">{t('chat.you')}</span>
       <div
         dir={d}
@@ -203,7 +213,9 @@ function UserMsg({ event }) {
           </div>
         )}
       </div>
-      <MsgMeta event={event} text={text} />
+      <MsgMeta event={event} text={text} versions={<Versions sessionId={sessionId} event={event} busy={busy || readOnly} />}>
+        {!readOnly && event.seq > 0 && <MessageActions sessionId={sessionId} event={event} onEdit={() => setEditing(true)} RowAction={RowAction} />}
+      </MsgMeta>
     </div>
   );
 }
@@ -588,10 +600,10 @@ function ChatSkeleton({ label }) {
 // Memoized: the store keeps every settled event's object identity stable and
 // only replaces the trailing (streaming) one, so a delta re-renders exactly one
 // row instead of re-parsing markdown for the whole transcript.
-const Event = memo(function Event({ sessionId, event, live, stale, recap, result }) {
+const Event = memo(function Event({ sessionId, event, live, stale, recap, result, busy, readOnly }) {
   switch (event.kind) {
     case 'user':
-      return <UserMsg event={event} />;
+      return <UserMsg event={event} sessionId={sessionId} busy={busy} readOnly={readOnly} />;
     case 'assistant-text':
     case 'assistant':
       return <AssistantMsg event={event} recap={recap} />;
@@ -621,6 +633,8 @@ const Event = memo(function Event({ sessionId, event, live, stale, recap, result
       return <HostCard name="AgentAdoptLine" props={{ event, sessionId }} />;
     case 'engine-switch':
       return <EngineSwitchLine event={event} />;
+    case 'forked':
+      return <ForkedLine event={event} />;
     case 'system':
       return <SystemLine event={event} />;
     case 'permission-request': {
@@ -1058,7 +1072,7 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
               continue;
             }
             const live = !!awaiting && i === lastBlockIdx;
-            out.push(<div key={keys[i]} data-event-id={e.id || keys[i]}><Event sessionId={sessionId} event={e} live={live} stale={stale.has(i)} recap={recap.has(i)} result={results.get(e.toolUseId)} /></div>);
+            out.push(<div key={keys[i]} data-event-id={e.id || keys[i]}><Event sessionId={sessionId} event={e} live={live} stale={stale.has(i)} recap={recap.has(i)} result={results.get(e.toolUseId)} {...(e.kind === 'user' ? { busy: !!(working || awaiting), readOnly: !!session?.archived } : {})} /></div>);
           }
           // A current action with no record in the visible transcript (raised before cards were
           // recorded, or scrolled out of the window) still has to be answerable: show it last.
