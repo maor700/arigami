@@ -105,6 +105,17 @@ test('what was done since the message: from the chat, from git, from the session
   });
 });
 
+test('a file that git already tracks is listed by its whole path, and a change from before the message is not listed', () => {
+  const ws = path.join(dir, 'tracked');
+  const out = run(
+    `const $=(...a)=>Bun.spawnSync(['git','-C',${JSON.stringify(ws)},'-c','user.name=Dana Levi','-c','user.email=dana@example.com',...a]);const fs=await import('node:fs');const put=(f,v)=>fs.writeFileSync(${JSON.stringify(ws)}+'/'+f,v);` +
+      `fs.mkdirSync(${JSON.stringify(ws)}+'/src',{recursive:true});$('init','-q');put('src/money.ts','1');put('src/total.ts','1');$('add','.');$('commit','-qm','earlier');` +
+      `put('src/money.ts','2');await Bun.sleep(20);const s=st.createSession({engine:'claude',cwd:${JSON.stringify(ws)}});const m=say(s.id,'user',{text:'go'});const old=(await am.aftermath(s,m)).files;` +
+      "await Bun.sleep(20);put('src/money.ts','3');const first=(await am.aftermath(s,m)).files;put('src/total.ts','2');emit([old,first,(await am.aftermath(s,m)).files])"
+  );
+  expect(out).toEqual([[], ['src/money.ts'], ['src/money.ts', 'src/total.ts']]);
+});
+
 test('codex exec cannot go back in its own thread: it gets the history', () => {
   const body =
     "const s=st.createSession({engine:'codex',cwd:process.cwd()});say(s.id,'user',{text:'one'});say(s.id,'assistant-text',{text:'1'});" +
