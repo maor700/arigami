@@ -117,6 +117,26 @@ POST   /__api/share/revoke-all               → {revoked}                      
 GET    /__artifacts/:aid/[v<N>/]<file>        static snapshot (not JSON; CSP sandbox; `?t=<share-token>` or `/~t/<token>/` opens it cookie-less — K2)
 ```
 
+### Where a session stands (`server/session-state.ts`)
+
+Every session on the wire (list, WS, `GET /sessions/:id`) carries these. `sessionState` is computed on each send and never
+stored. All the others are optional on the record, so an older host starts on the same data.
+
+```
+sessionState {state, reason, since, sourceEvent, stateId?}
+   state        screen | ask | approve | merge | fail | work | wait | done | quiet, by priority. The first five wait for the owner
+   reason       a code the cockpit turns into a sentence (StateReason)
+   stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
+titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
+outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
+ownerState?     {stateId, at}   set by hand; a new turn clears it
+finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
+brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
+                a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
+```
+
+A client that merges sessions gets the short `brief` in every update, so it keeps the long one apart and loads it again when `brief.at` changes.
+
 Archive = PATCH {archived:true}: kill claude proc + leave record; rail shows under
 "Archived" group; un-archive respawns claude with `--resume <claude.sessionId>`.
 
