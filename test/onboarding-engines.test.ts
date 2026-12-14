@@ -86,3 +86,16 @@ test('the CLI "Not logged in" notice is recognised (the chat shows the localized
   if (!r.ok) throw new Error(r.error);
   expect(r.out[0]).toEqual({ a: true, b: true, c: false, d: false });
 });
+
+test('Claude counts as installed where the sessions find it: pinned, or in ~/.local/bin with a PATH that lacks it', () => {
+  const found = (at: string, pinned: boolean) => {
+    const e = { ...env(), PATH: path.dirname(Bun.which('bun')!) };
+    const bin = path.join(e.HOME, at);
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const r = runInChild("const ob=await import('./server/onboarding.js');emit(ob.defaultProbes.claudeCli())", pinned ? { ...e, ARIGAMI_CLAUDE_BIN: bin } : e);
+    if (!r.ok) throw new Error(r.error);
+    return r.out[0];
+  };
+  expect([found('pinned/claude', true), found('.local/bin/claude', false)]).toEqual([true, true]);
+});
