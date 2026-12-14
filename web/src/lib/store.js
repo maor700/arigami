@@ -15,6 +15,7 @@ import { needsHuman, subscribeGrants } from './vault-grants.js';
 let state = {
   sessions: [], // includes archived (REST snapshot merges them in)
   folders: [], // rail folders (session.folderId points here)
+  sections: [], // the sections of the list, in their order (server/sections.ts)
   states: [], // how the session states look, and the owner's own ones (components/session-state)
   agents: [], // A1: the team (GET /__api/agents; 'agents-updated' over WS)
   listeners: [], // deterministic pollers armed by sessions (PR watches etc.)
@@ -1333,6 +1334,8 @@ function handleEvent(msg) {
       onState(replaceSnapshot(msg.sessions ? msg : payload), msg.sessions ? msg : payload);
       if (Array.isArray(msg.folders ?? payload?.folders))
         setState({ folders: msg.folders ?? payload.folders });
+      if (Array.isArray(msg.sections ?? payload?.sections))
+        setState({ sections: msg.sections ?? payload.sections });
       if (Array.isArray(msg.states ?? payload?.states))
         setState({ states: msg.states ?? payload.states });
       if (Array.isArray(msg.listeners ?? payload?.listeners))
@@ -1342,6 +1345,9 @@ function handleEvent(msg) {
       if (Array.isArray(msg.pending ?? payload?.pending))
         setState({ pending: msg.pending ?? payload.pending });
       if (msg.queue ?? payload?.queue) setState({ queue: msg.queue ?? payload.queue });
+      return;
+    case 'sections-updated':
+      if (Array.isArray(msg.sections ?? payload?.sections)) setState({ sections: msg.sections ?? payload.sections });
       return;
     case 'states':
       if (Array.isArray(msg.states ?? payload?.states)) setState({ states: msg.states ?? payload.states });

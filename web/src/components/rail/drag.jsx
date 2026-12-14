@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { api } from '../../lib/api.js';
+import { placeBeside, placeInFolder, placeInSection, placeSection } from './moves.js';
 
 // How far a row's neighbours part to open a drop slot (px). Roughly half a row
 // so it reads as "space for the dragged item".
@@ -47,234 +47,121 @@ export function insertAt(ids, from, target, zone) {
   return next;
 }
 
-// The drag and drop model of the list, over the layout of railLayout(). `enabled` is whether the list can be reordered
-// now. A row can always be dragged, because the composer takes it as a reference. `onGroup` gets the two sessions when
-// one is dropped on the other.
-export function useRailDrag({ sessions, layout, enabled, onGroup }) {
-  const { allActive, folderById, folderKids, rootEntries } = layout;
-  const sDragId = useRef(null); // flat-mode session drag
-  const fDragId = useRef(null); // flat-mode folder drag
-  const [sOver, setSOver] = useState(null); // {id, zone: 'before'|'after'} | {id:'__end'}
-
-  const onSDragStart = (e, id) => {
-    sDragId.current = id;
-    e.dataTransfer.effectAllowed = 'move';
-    // Cross-component payload: dropping a session on a chat composer attaches
-    // it as a reference (the reorder path ignores this and uses sDragId).
-    const s = sessions.find((x) => x.id === id);
-    try {
-      e.dataTransfer.setData('application/x-arigami-session', JSON.stringify({ id, title: s?.title || '' }));
-      e.dataTransfer.setData('text/plain', s?.title || id);
-    } catch { /* older engines can be picky about custom types */ }
+// The drag and drop of the list, over the layout of railLayout(). `enabled` is whether the list can be reordered now. A row
+// can always be dragged, because the composer takes it as a reference. `onGroup` gets the two sessions when one is dropped
+// on the other. `over` is {kind, id, zone: 'before' | 'after' | 'into'}, or {kind: 'end'} for the bare area below the rows.
+export function useRailDrag({ layout, enabled, onGroup, onMove }) {
+  const item = useRef(null); // {type: 'session' | 'folder' | 'section', id}
+  const [over, setOver] = useState(null);
+  const mark = (kind, id, zone) => setOver((prev) => (prev?.kind === kind && prev.id === id && prev.zone === zone ? prev : { kind, id, zone }));
+  const end = () => {
+    setOver(null);
+    item.current = null;
   };
-  // Every drop is applied atomically: mutate a copy of the canonical layout,
-  // diff folder membership into `moves`, POST the whole thing once. One
-  // broadcast burst — no window where a session is in a folder but unplaced.
-  const buildModel = () => ({
-    root: rootEntries.map((e) => ({ type: e.type, id: e.id })),
-    folders: Object.fromEntries(
-      [...folderById.keys()].map((fid) => [
-        fid,
-        (folderKids.get(fid) || []).map((s) => s.id),
-      ])
-    ),
-  });
-  const pullSession = (model, sid) => {
-    model.root = model.root.filter((x) => !(x.type === 'session' && x.id === sid));
-    for (const fid of Object.keys(model.folders))
-      model.folders[fid] = model.folders[fid].filter((x) => x !== sid);
-  };
-  const commitDrop = (mutate) => {
-    const model = buildModel();
-    const before = {};
-    for (const [fid, ids] of Object.entries(model.folders))
-      for (const sid of ids) before[sid] = fid;
-    mutate(model);
-    const after = {};
-    for (const [fid, ids] of Object.entries(model.folders))
-      for (const sid of ids) after[sid] = fid;
-    const moves = [];
-    for (const sid of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      if ((before[sid] || null) !== (after[sid] || null))
-        moves.push({ sessionId: sid, folderId: after[sid] || null });
-    }
-    api.post('/rail/reorder', { ...model, moves }).catch(() => {});
-  };
-
-  const clearDrag = () => {
-    setSOver(null);
-    sDragId.current = null;
-    fDragId.current = null;
-  };
-
-  // Hover a session row. Three zones when "into" means something: on a free
-  // root session it groups (create-folder), on a foldered session it moves the
-  // drag into that folder — unless the drag is already there.
-  const onSDragOver = (e, s) => {
-    const fromF = fDragId.current;
-    const fromS = sDragId.current;
-    if (!fromF && !fromS) return;
-    if (fromF && s.folderId) return; // folders never drop inside folders
-    if (fromS === s.id) return;
+  const accept = (e) => {
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move'; // show the move cursor, not "no-drop"
-    const from = fromS ? allActive.find((x) => x.id === fromS) : null;
-    const three =
-      !fromF && (s.folderId ? (from?.folderId || null) !== s.folderId : true);
-    const zone = dropZone(e, three);
-    setSOver((prev) => (prev?.id === s.id && prev.zone === zone ? prev : { id: s.id, zone }));
   };
-  const onSDrop = (e, s) => {
+  const take = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const fromF = fDragId.current;
-    const fromS = sDragId.current;
-    clearDrag();
-    if (fromF) {
-      if (s.folderId) return;
-      const zone = dropZone(e);
-      commitDrop((m) => {
-        m.root = m.root.filter((x) => !(x.type === 'folder' && x.id === fromF));
-        const ti = m.root.findIndex((x) => x.type === 'session' && x.id === s.id);
-        if (ti < 0) return;
-        m.root.splice(zone === 'after' ? ti + 1 : ti, 0, { type: 'folder', id: fromF });
-      });
-      return;
-    }
-    if (!fromS || fromS === s.id) return;
-    const from = allActive.find((x) => x.id === fromS);
-    if (s.folderId && folderById.has(s.folderId)) {
-      const sameFolder = (from?.folderId || null) === s.folderId;
-      const zone = dropZone(e, !sameFolder);
-      commitDrop((m) => {
-        pullSession(m, fromS);
-        const list = m.folders[s.folderId] || (m.folders[s.folderId] = []);
-        if (zone === 'into') list.push(fromS);
-        else {
-          const ti = list.indexOf(s.id);
-          list.splice(zone === 'after' ? ti + 1 : ti, 0, fromS);
-        }
-      });
-      return;
-    }
-    const zone = dropZone(e, true);
-    if (zone === 'into') {
-      // Grouping is confirmed in a dialog — the drop itself changes nothing.
-      if (from) onGroup(s, from);
-      return;
-    }
-    commitDrop((m) => {
-      pullSession(m, fromS);
-      const ti = m.root.findIndex((x) => x.type === 'session' && x.id === s.id);
-      if (ti < 0) return;
-      m.root.splice(zone === 'after' ? ti + 1 : ti, 0, { type: 'session', id: fromS });
-    });
+    const d = item.current;
+    end(); // the browser can skip dragend when the drop moves the dragged row
+    return d;
   };
 
-  // Folder header targets: gaps reorder the root; the middle moves a dragged
-  // session into the folder (folders can't nest, so folder-drags get gaps only).
-  const onFDragStart = (e, fid) => {
-    fDragId.current = fid;
+  // Where a drop on this row would go. Null: it is not a target for what is dragged.
+  const zoneOnSession = (e, d, s) => {
+    const inFolder = s.folderId && layout.folderById.has(s.folderId);
+    if (!d || d.type === 'section' || d.id === s.id || (d.type === 'folder' && inFolder)) return null;
+    const mine = d.type === 'session' ? layout.sessionById.get(d.id) : null;
+    // The middle means "into the folder" or "group with", so it is there only when that would change something.
+    return dropZone(e, !!mine && (!inFolder || mine.folderId !== s.folderId));
+  };
+  const zoneOnFolder = (e, d, id) => (!d || d.type === 'section' || d.id === id ? null : dropZone(e, d.type === 'session'));
+
+  const start = (e, type, id, title) => {
+    e.stopPropagation();
+    item.current = { type, id };
     e.dataTransfer.effectAllowed = 'move';
     try {
-      e.dataTransfer.setData('text/plain', folderById.get(fid)?.name || fid);
-    } catch { /* ignore */ }
-  };
-  const onFDragOver = (e, fid) => {
-    const fromF = fDragId.current;
-    const fromS = sDragId.current;
-    if (!fromF && !fromS) return;
-    if (fromF === fid) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = 'move';
-    const zone = dropZone(e, !fromF);
-    setSOver((prev) => (prev?.id === fid && prev.zone === zone ? prev : { id: fid, zone }));
-  };
-  const onFDrop = (e, fid) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const fromF = fDragId.current;
-    const fromS = sDragId.current;
-    clearDrag();
-    if (fromF) {
-      if (fromF === fid) return;
-      const zone = dropZone(e);
-      commitDrop((m) => {
-        m.root = m.root.filter((x) => !(x.type === 'folder' && x.id === fromF));
-        const ti = m.root.findIndex((x) => x.type === 'folder' && x.id === fid);
-        if (ti < 0) return;
-        m.root.splice(zone === 'after' ? ti + 1 : ti, 0, { type: 'folder', id: fromF });
-      });
-      return;
-    }
-    if (!fromS) return;
-    const zone = dropZone(e, true);
-    commitDrop((m) => {
-      pullSession(m, fromS);
-      if (zone === 'into') {
-        (m.folders[fid] = m.folders[fid] || []).push(fromS);
-        return;
-      }
-      const ti = m.root.findIndex((x) => x.type === 'folder' && x.id === fid);
-      if (ti < 0) return;
-      m.root.splice(zone === 'after' ? ti + 1 : ti, 0, { type: 'session', id: fromS });
-    });
-  };
-
-  // Bare area below the rows = drop at the end of the root (also the drag-out
-  // path for a foldered session).
-  const onListDragOver = (e) => {
-    if (!enabled || e.target !== e.currentTarget) return;
-    if (!sDragId.current && !fDragId.current) return;
-    e.preventDefault();
-    setSOver((prev) => (prev?.id === '__end' ? prev : { id: '__end' }));
-  };
-  const onListDrop = (e) => {
-    if (e.target !== e.currentTarget) return;
-    e.preventDefault();
-    const fromF = fDragId.current;
-    const fromS = sDragId.current;
-    clearDrag();
-    if (fromF) {
-      commitDrop((m) => {
-        m.root = m.root.filter((x) => !(x.type === 'folder' && x.id === fromF));
-        m.root.push({ type: 'folder', id: fromF });
-      });
-    } else if (fromS) {
-      commitDrop((m) => {
-        pullSession(m, fromS);
-        m.root.push({ type: 'session', id: fromS });
-      });
-    }
-  };
-
-  // ⋯ menu escape hatch for drag-out: back to the root, end of the list.
-  const removeFromFolder = (s) => {
-    commitDrop((m) => {
-      pullSession(m, s.id);
-      m.root.push({ type: 'session', id: s.id });
-    });
+      // Cross-component payload: dropping a session on a chat composer attaches it as a reference.
+      if (type === 'session') e.dataTransfer.setData('application/x-arigami-session', JSON.stringify({ id, title: title || '' }));
+      e.dataTransfer.setData('text/plain', title || id);
+    } catch { /* older engines can be picky about custom types */ }
   };
 
   return {
-    over: sOver,
-    sessionProps: (s) => ({
-      draggable: true,
-      onDragStart: (e) => onSDragStart(e, s.id),
-      onDragEnd: clearDrag,
-      onDragOver: enabled ? (e) => onSDragOver(e, s) : undefined,
-      onDrop: enabled ? (e) => onSDrop(e, s) : undefined,
-    }),
-    folderProps: (fid) => ({
-      draggable: true,
-      onDragStart: (e) => onFDragStart(e, fid),
-      onDragEnd: clearDrag,
-      onDragOver: (e) => onFDragOver(e, fid),
-      onDrop: (e) => onFDrop(e, fid),
-    }),
-    listProps: { onDragOver: onListDragOver, onDrop: onListDrop },
-    removeFromFolder,
+    over,
+    start,
+    end,
+    overSession: (e, s) => {
+      const zone = enabled ? zoneOnSession(e, item.current, s) : null;
+      if (!zone) return;
+      accept(e);
+      mark('session', s.id, zone);
+    },
+    dropSession: (e, s) => {
+      const zone = zoneOnSession(e, item.current, s);
+      if (!zone) return;
+      const d = take(e);
+      if (s.folderId && layout.folderById.has(s.folderId)) onMove(placeInFolder(layout, d.id, s.folderId, zone === 'into' ? null : s.id, zone));
+      else if (zone === 'into') onGroup(s, layout.sessionById.get(d.id)); // confirmed in a dialog: the drop itself changes nothing
+      else onMove(placeBeside(layout, d, { type: 'session', id: s.id }, zone));
+    },
+    overFolder: (e, id) => {
+      const zone = enabled ? zoneOnFolder(e, item.current, id) : null;
+      if (!zone) return;
+      accept(e);
+      mark('folder', id, zone);
+    },
+    dropFolder: (e, id) => {
+      const zone = zoneOnFolder(e, item.current, id);
+      if (!zone) return;
+      const d = take(e);
+      onMove(zone === 'into' ? placeInFolder(layout, d.id, id) : placeBeside(layout, d, { type: 'folder', id }, zone));
+    },
+    // A heading, and an empty section, take an item: it goes to the start of the section.
+    overHead: (e, section) => {
+      const d = item.current;
+      if (!enabled || !d || d.type === 'section' || section.system) return;
+      accept(e);
+      mark('section', section.id, 'into');
+    },
+    dropHead: (e, section) => {
+      if (!item.current || item.current.type === 'section' || section.system) return;
+      onMove(placeInSection(layout, take(e), section.id, 'start'));
+    },
+    // The whole section, rows and all, takes another section before or after it.
+    overSection: (e, section) => {
+      const d = item.current;
+      if (!enabled || d?.type !== 'section' || d.id === section.id) return;
+      accept(e);
+      mark('section', section.id, halfOf(e));
+    },
+    dropSection: (e, section) => {
+      if (item.current?.type !== 'section' || item.current.id === section.id) return;
+      const zone = halfOf(e);
+      onMove(placeSection(layout, take(e).id, section.id, zone));
+    },
+    listProps: {
+      onDragOver: (e) => {
+        if (!enabled || e.target !== e.currentTarget || !item.current || item.current.type === 'section') return;
+        e.preventDefault();
+        mark('end', null, 'before');
+      },
+      onDrop: (e) => {
+        if (e.target !== e.currentTarget) return;
+        const d = take(e);
+        if (d && d.type !== 'section') onMove(placeInSection(layout, d, layout.ownSections.at(-1).id));
+      },
+    },
   };
+}
+
+// Measured on the section itself: it has no gap that opens, so the box is steady under the pointer.
+function halfOf(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  return e.clientY - r.top < r.height / 2 ? 'before' : 'after';
 }

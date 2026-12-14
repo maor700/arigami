@@ -156,7 +156,7 @@ test('findSettings: translated name or keyword, page + section, empty query → 
   expect(Find.findSettings('zzzz', t)).toEqual([]);
   // every target section really exists on its page
   for (const [, cat, section] of Find.SETTINGS_INDEX) {
-    const pages = { appearance: ['Appearance', 'MemoryLearning', 'Automation', 'Voice'], connections: ['Connections', 'Integrations', 'Channels', 'Accounts'], host: ['Host'], extensions: ['Extensions'] }[cat];
+    const pages = { appearance: ['Appearance', 'MemoryLearning', 'Automation', 'Voice'], connections: ['Connections', 'Integrations', 'Channels', 'Accounts'], host: ['Host'], extensions: ['Extensions'], customization: ['SessionLook', 'StateSettings'] }[cat];
     const hit = pages.some((f) => fs.readFileSync(web(`components/settings/${f}.jsx`), 'utf8').match(new RegExp(`id=["{']${section}["}']`)));
     expect(hit).toBe(true);
   }

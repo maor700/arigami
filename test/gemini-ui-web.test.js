@@ -210,7 +210,7 @@ test('badges and settings rows name Gemini', () => {
   }
 });
 
-test('a rail row names its engine only when it is not the host default', () => {
+test('a rail row wears the mark of its engine, whatever the host default is', () => {
   const noop = () => {};
   const sessions = [
     { id: 'sess_g', title: 'gemini job', status: 'In Progress', color: '#2C6BD6', engine: 'gemini', metadata: {}, claude: { state: 'idle' }, createdAt: '2026-11-22T10:00:00Z' },
@@ -218,17 +218,8 @@ test('a rail row names its engine only when it is not the host default', () => {
   ];
   const mount = () => render(h(Rail, { sessions, selectedId: null, onSelect: noop, onNew: noop, onOpenSettings: noop, onOpenSkills: noop, onOpenBrain: noop, onOpenSetup: noop, onArchive: noop, onRestore: noop, onRestart: noop, onDelete: noop, onEdit: noop, config: { defaultCwd: '/tmp/ws' }, conn: 'open', onOpenAgent: noop }));
   const html = mount();
-  expect(html).toMatch(/data-row-engine="gemini"[^>]*>Gemini</);
-  expect(html).not.toContain('data-row-engine="claude"');
+  expect(html).toMatch(/aria-label="Gemini"[^>]*data-engine-logo="gemini"/);
+  expect(html).toMatch(/aria-label="Claude Code"[^>]*data-engine-logo="claude"/);
   expect(engines.engineBadge('codex')).toBe('Codex');
   expect(engines.engineBadge(undefined)).toBeNull();
-  // on a gemini-default host it is the claude row that says so
-  engines.setDefaultEngine('gemini');
-  try {
-    const flipped = mount();
-    expect(flipped).toMatch(/data-row-engine="claude"[^>]*>Claude</);
-    expect(flipped).not.toContain('data-row-engine="gemini"');
-  } finally {
-    engines.setDefaultEngine('claude');
-  }
 });

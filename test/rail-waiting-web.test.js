@@ -101,19 +101,19 @@ test('no pulse-yellow anywhere, and no aggregated top section, when something is
   expect(out).not.toContain('Waiting for you');
 });
 
-test('a session with no agent gets the badge on its own row', async () => {
+test('a session with no agent says on its own row that it waits, by its state', async () => {
   HEALTH = {
     sessions: [],
     waiting: [{ sessionId: 's1', title: 'plain session', kind: 'setup', unblock: 'connect', since: new Date().toISOString(), agent: null }],
   };
   const sessions = [
-    { id: 's1', title: 'plain session', metadata: {}, claude: { state: 'idle' } },
+    { id: 's1', title: 'plain session', metadata: {}, claude: { state: 'idle' }, sessionState: { state: 'approve', reason: 'setup' } },
     { id: 's2', title: 'other session', metadata: {}, claude: { state: 'idle' } },
   ];
   const out = await renderRail(sessions);
-  expect(out).toContain('plain session');
-  // single waiting item on the row → the glyph, not a count
-  expect(out).toMatch(/plain session[\s\S]*?>\s*!\s*</);
+  const row = out.slice(out.indexOf('data-session-row="s1"'), out.indexOf('data-session-row="s2"'));
+  expect(row).toMatch(/data-state="approve"[^>]*title="A connection is missing"[\s\S]*?Approve/);
+  expect(out).not.toContain('data-waiting-badge');
 });
 
 test('a session born from an agent gets the badge on the agent row, not the session row', async () => {
@@ -144,21 +144,16 @@ test('more than one waiting item on the same row shows the count, not the glyph'
   expect(out).toMatch(/Scout[\s\S]*?>\s*2\s*</);
 });
 
-test('a waiting session hidden inside a collapsed folder rolls up onto the folder chip', async () => {
-  HEALTH = {
-    sessions: [],
-    waiting: [{ sessionId: 's1', title: 'in a folder', kind: 'merge', unblock: 'merge', since: new Date().toISOString(), agent: null }],
-  };
+test('a waiting session hidden inside a collapsed folder rolls up onto the folder row', async () => {
   FOLDERS = [{ id: 'f1', name: 'My Folder', collapsed: true, sortOrder: 0 }];
   const sessions = [
-    { id: 's1', title: 'in a folder', folderId: 'f1', metadata: {}, claude: { state: 'idle' } },
+    { id: 's1', title: 'in a folder', folderId: 'f1', metadata: {}, claude: { state: 'idle' }, sessionState: { state: 'merge', reason: 'merge-pending' } },
     { id: 's2', title: 'also in the folder', folderId: 'f1', metadata: {}, claude: { state: 'idle' } },
   ];
   const out = await renderRail(sessions);
-  // collapsed folder: the two rows never render, so the badge would
-  // otherwise be invisible — it must show up on the count chip instead.
-  expect(out).not.toContain('in a folder<');
-  expect(out).toMatch(/My Folder[\s\S]*?>2 · !<\/button>/);
+  // collapsed folder: the two rows never render, so what waits shows on the folder row instead of its count
+  expect(out).not.toContain('data-session-row="s1"');
+  expect(out).toMatch(/My Folder[\s\S]*?data-waiting-count=""[^>]*>1 waiting for you</);
   expect(out).not.toContain('pulse-yellow');
 });
 
@@ -183,7 +178,7 @@ test('a collapsed Team section rolls up hidden per-agent waiting onto its header
   );
   // collapsed: no per-agent rows render, so the header count carries it.
   expect(out).not.toContain('Scout');
-  expect(out).toMatch(/>1 · !<\/span>/);
+  expect(out).toMatch(/data-rail-team-count=""[^>]*>1 · !<\/span>/);
   expect(out).not.toContain('pulse-yellow');
 });
 

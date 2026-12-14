@@ -54,9 +54,6 @@ export function nowText(session) {
 }
 
 const SCRATCH = /^scratch-\d+$/;
-/** The name to show. Until somebody or something names the session, the host's scratch-N is not one. */
-export function sessionTitle(session) {
-  const title = (session?.title || '').trim();
-  if (!title || (session.titleSource === 'placeholder' && SCRATCH.test(title))) return t('session.unnamed');
-  return title;
-}
+/** Until somebody or something names the session, the host's scratch-N is not a name. */
+export const isUnnamed = (session) => !session?.title?.trim() || (session.titleSource === 'placeholder' && SCRATCH.test(session.title.trim()));
+export const sessionTitle = (session) => (isUnnamed(session) ? t('session.unnamed') : session.title.trim());

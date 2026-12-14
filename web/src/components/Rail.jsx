@@ -1,24 +1,37 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../lib/api.js';
 import { statusLabel } from '../lib/status.js';
-import { hasOpenScreenRequest, needsAttention, setFolderCollapsed, useStore } from '../lib/store.js';
+import { setFolderCollapsed, useStore } from '../lib/store.js';
 import { usePrefs } from '../lib/prefs.js';
+import { toastError } from '../lib/toast.js';
 import { useT } from '../lib/i18n.js';
+import { isSectionOpen, setSectionOpen, useSectionOpen } from '../lib/sectionOpen.js';
 import { openAgent } from './DelegatedLine.jsx';
 import { nextCronFor } from './RoutineList.jsx';
-import { indexWaiting, matches, parentInfo, railLayout, statusSections } from './rail/layout.js';
+import { indexWaitingByAgent, inOrder, isListed, matches, nextWaiting, placeOf, railLayout, statusSections, waitsForOwner } from './rail/layout.js';
+import { step, stepSection } from './rail/moves.js';
 import { dropZone, insertAt, useRailDrag } from './rail/drag.jsx';
 import ResizeHandle from './rail/ResizeHandle.jsx';
-import RailHeader from './rail/RailHeader.jsx';
+import RailHeader, { NextWaiting } from './rail/RailHeader.jsx';
 import { matchingFolders, SearchFooter, SearchResults, useRailSearch } from './rail/RailSearch.jsx';
-import { EndSlot, FolderItem, NeedsYouStrip, SessionItem } from './rail/RailList.jsx';
-import SessionRow from './rail/SessionRow.jsx';
-import { GroupHeader, SectionToggle } from './rail/SectionHeading.jsx';
+import { EndSlot, OwnSection, SessionItem } from './rail/RailList.jsx';
+import { GroupHeader, SectionBox, SectionHeading } from './rail/SectionHeading.jsx';
 import { AgentMenuItems, TeamSection } from './rail/TeamSection.jsx';
 import PendingSection from './rail/PendingSection.jsx';
 import RailFooter from './rail/RailFooter.jsx';
-import FolderDialogs from './rail/FolderDialogs.jsx';
+import RailDialogs from './rail/RailDialogs.jsx';
+import RailMenu, { useRailMenu } from './rail/RailMenu.jsx';
 
 export { AgentMenuItems, TeamSection, dropZone, insertAt, nextCronFor };
+
+const COARSE = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+
+// The same object on every draw, whose functions run the latest version: a row that gets it does not redraw for nothing.
+function useStable(handlers) {
+  const latest = useRef(handlers);
+  latest.current = handlers;
+  return useMemo(() => Object.fromEntries(Object.keys(latest.current).map((k) => [k, (...a) => latest.current[k](...a)])), []);
+}
 
 export default function Rail({
   sessions,
@@ -47,49 +60,40 @@ export default function Rail({
 }) {
   const t = useT();
   const [q, setQ] = useState('');
-  const [mode, setMode] = useState('flat'); // 'flat' | 'grouped'
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  const [teamOpen, setTeamOpen] = useState(true); // A1: the Team section
-  const [folderDialog, setFolderDialog] = useState(null); // see FolderDialogs
-  const { railWidth } = usePrefs();
-  const { listeners, pending, queue, folders, agents, triggers, health, waiting } = useStore();
-  const { waitingBySession, waitingByAgent } = indexWaiting(waiting);
-
-  // Per-session listener summary for the row badge (live listeners only).
-  const watchFor = (id) => {
-    const ls = (listeners || []).filter((l) => l.sessionId === id && l.status !== 'stopped');
-    if (!ls.length) return null;
-    return {
-      count: ls.length,
-      errored: ls.some((l) => l.status === 'errored'),
-      fired: ls.reduce((n, l) => n + (l.firedCount || 0), 0),
-    };
-  };
+  const [dialog, setDialog] = useState(null); // see RailDialogs
+  const { railWidth, rowLayout, listOrder } = usePrefs();
+  const { pending, queue, folders, agents, triggers, waiting, sections } = useStore();
+  useSectionOpen();
+  const waitingByAgent = useMemo(() => indexWaitingByAgent(waiting), [waiting]);
 
   // UX1: the rail marks WHAT IS ON SCREEN. While an agent surface is open, the
   // selected thing is the AGENT — keeping the session row highlighted as well
   // lit up two rows at once and read as "both are open".
   const selectedRow = agentOpen ? null : selectedId;
   // UX1: an agent's home chat is the Home tab of its agent surface, not a row
-  // here. It stays in the API, resumable and counted in the agent's ledger — it
-  // just stops competing with the work sessions for the same list. Everything
-  // below (search, folders, drag, archived) works off the filtered view; the
-  // Team section still gets the FULL list so an agent that is mid-turn in its
-  // home chat still reads as "working".
-  const workSessions = sessions.filter((s) => !s.metadata?.agentHome);
+  // here. The Team section still gets the FULL list, so an agent that is
+  // mid-turn in its home chat still reads as "working".
+  const workSessions = useMemo(() => sessions.filter(isListed), [sessions]);
+  const layout = useMemo(() => railLayout(workSessions, folders, sections), [workSessions, folders, sections]);
   const search = useRailSearch(q);
   const hit = (s) => matches(s, q) || search.ids.has(s.id);
-  const active = workSessions.filter((s) => !s.archived && hit(s));
+  const active = layout.allActive.filter(hit);
   const archived = workSessions.filter((s) => s.archived && hit(s));
+  const byStatus = listOrder === 'status';
 
-  const layout = railLayout(workSessions, folders);
+  const folderOpen = (f) => setFolderCollapsed(f.id, false);
+  // A phone starts with the queue folded, so that the sessions have the height.
+  const sectionOpen = (s) => isSectionOpen(s, s.system !== 'queue' || isDesktop);
 
-  // Selecting a session hidden inside a collapsed folder (search hit, deep
-  // link) auto-expands the folder so the selection is visible.
+  // Selecting a session that a closed folder or section hides (a search hit, a
+  // deep link, "next") opens them, so the selection is visible.
   useEffect(() => {
-    const sel = sessions.find((s) => s.id === selectedId);
-    const f = sel?.folderId ? (folders || []).find((x) => x.id === sel.folderId) : null;
-    if (f?.collapsed) setFolderCollapsed(f.id, false);
+    const sel = layout.sessionById.get(selectedId);
+    if (!sel) return;
+    const { folder, sectionId } = placeOf(sel, layout);
+    if (folder?.collapsed && folder.controllerSessionId !== sel.id) folderOpen(folder);
+    const section = layout.sections.find((s) => s.id === sectionId);
+    if (!sectionOpen(section)) setSectionOpen(sectionId, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
   // B5: keep the selected row visible — a session created from the launcher
@@ -110,44 +114,81 @@ export default function Rail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, selectedRowMounted]);
 
-  // D3 (C): "Needs you" pinned on top of the flat list — sessions waiting for the
-  // human (a question, a permission, a take-over request). Not while searching
-  // and not in the status grouping; the selected row is already open.
-  const needsList = mode === 'flat' && !q
-    ? layout.allActive.filter((s) => s.id !== selectedRow && (needsAttention(s) || hasOpenScreenRequest(s)))
-    : [];
+  const move = (body) => body && api.post('/rail/reorder', body).catch((e) => toastError(t('rail.couldntSave', { msg: e?.message || e })));
+  // The list is in the owner's order, so a place in it means something. A search or the statuses show another order.
+  const reordering = !byStatus && !q;
+  const drag = useRailDrag({ layout, enabled: reordering, onGroup: (target, dragged) => setDialog({ type: 'create', target, dragged }), onMove: move });
+  const menu = useRailMenu();
 
-  // Flat-mode drag-to-reorder (disabled while searching — the list is filtered).
-  const canDragSessions = mode === 'flat' && !q;
-  const drag = useRailDrag({
-    sessions,
-    layout,
-    enabled: canDragSessions,
-    // Grouping is confirmed in a dialog — the drop itself changes nothing.
-    onGroup: (target, dragged) => setFolderDialog({ type: 'create', target, dragged }),
-  });
-
-  const rowProps = (s, { muted } = {}) => ({
-    session: s,
-    selected: s.id === selectedRow,
-    onSelect,
-    onArchive,
-    onRestore,
-    onRestart,
-    onDelete,
-    onEdit,
-    onRemoveFromFolder: s.folderId ? drag.removeFromFolder : undefined,
-    watch: watchFor(s.id),
-    health: health?.[s.id],
-    waiting: waitingBySession.get(s.id),
-    muted,
-  });
-
-  const itemProps = { drag, rowProps, onSelect };
-  const renderSession = (s) => <SessionItem key={s.id} session={s} parent={parentInfo(s, layout)} {...itemProps} />;
-  const renderChild = (s) => <SessionItem key={s.id} session={s} mark {...itemProps} />;
+  const waits = inOrder(layout).filter(waitsForOwner).length;
+  const next = () => {
+    const s = nextWaiting({ sessions, folders, sections }, selectedRow);
+    if (s) onSelect(s.id);
+  };
 
   const serverCount = sessions.filter((s) => !s.archived).length;
+  // Empty, the queue shows only to whoever uses it. F8: not before the first session.
+  const hasQueue = pending?.length > 0 || (serverCount > 0 && (triggers?.length > 0 || queue?.autoplay));
+  const shown = layout.sections.filter((s) => (s.system === 'team' ? agents?.length > 0 : s.system === 'archive' ? archived.length > 0 : s.system === 'queue' ? hasQueue : true));
+  const shownIds = shown.map((s) => s.id);
+  const moveKey = (e, item) => {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !reordering) return;
+    e.preventDefault();
+    const dir = e.key === 'ArrowUp' ? -1 : 1;
+    move(item.type === 'section' ? stepSection(layout, item.id, dir, shownIds) : step(layout, item, dir));
+  };
+
+  const on = useStable({
+    select: onSelect,
+    menu: menu.openFrom,
+    moveKey,
+    toggleFolder: (f) => setFolderCollapsed(f.id, !f.collapsed),
+    dragStart: drag.start,
+    dragEnd: drag.end,
+    overSession: drag.overSession,
+    dropSession: drag.dropSession,
+    overFolder: drag.overFolder,
+    dropFolder: drag.dropFolder,
+    overHead: drag.overHead,
+    dropHead: drag.dropHead,
+    overSection: drag.overSection,
+    dropSection: drag.dropSection,
+  });
+  // A finger that presses long gets the menu. The browser would start a drag with the same press.
+  const row = { layout, look: rowLayout, selectedId: selectedRow, over: drag.over, draggable: !COARSE, on };
+
+  const own = layout.ownSections;
+  const plain = own.length === 1 && !own[0].name;
+  const draw = (s) => {
+    const open = sectionOpen(s);
+    const toggle = () => setSectionOpen(s.id, !open);
+    if (!s.system) return <OwnSection key={s.id} section={s} open={open || plain} onToggle={toggle} plain={plain} row={row} />;
+    const over = drag.over?.kind === 'section' && drag.over.id === s.id ? drag.over.zone : null;
+    const heading = { section: s, on, draggable: row.draggable, over };
+    // Last in the list, the queue is stuck to the bottom of the rail.
+    const pinned = s.system === 'queue' && s === shown.at(-1);
+    return (
+      <SectionBox key={s.id} section={s} over={over} on={on} className={pinned ? 'shrink-0' : 'mb-3'}>
+        {s.system === 'team' && (
+          <TeamSection agents={agents} sessions={sessions} triggers={triggers} agentOpen={agentOpen} onOpenAgent={onOpenAgent} open={open} onToggle={toggle} waitingByAgent={waitingByAgent} onNewAgent={onNewAgent} heading={heading} />
+        )}
+        {s.system === 'archive' && (
+          <>
+            <SectionHeading {...heading} open={open} onToggle={toggle} data-rail-archived end={<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{archived.length}</span>} />
+            {open && archived.map((x) => <SessionItem key={x.id} session={x} row={row} named faded />)}
+          </>
+        )}
+        {s.system === 'queue' && (
+          <PendingSection pending={pending || []} queue={queue || { autoplay: false, maxConcurrent: 3 }} onPreview={(x) => onPreviewTicket?.(x)} onOpenTriggers={onOpenTriggers} open={open} onToggle={toggle} pinned={pinned} heading={heading} />
+        )}
+      </SectionBox>
+    );
+  };
+  // UX2: no interview session — the button opens the same agent surface an
+  // existing agent uses, just in create mode (AgentView, slug '__new__').
+  const onNewAgent = () => openAgent('__new__', 'persona');
+  const scrolling = shown.filter((s) => !(s.system === 'queue' && s === shown.at(-1)));
+  const pinnedQueue = shown.at(-1)?.system === 'queue' ? shown.at(-1) : null;
 
   return (
     <div
@@ -160,6 +201,7 @@ export default function Rail({
       // The stored width is at UI size medium; it follows --ui-scale like the rows do.
       style={isDesktop ? { width: `calc(${railWidth}px * var(--ui-scale, 1))` } : undefined}
       data-rail
+      {...menu.props}
     >
       {isDesktop && <ResizeHandle />}
       <RailHeader
@@ -167,94 +209,43 @@ export default function Rail({
         isDesktop={isDesktop}
         onClose={onClose}
         onNew={onNew}
+        onNewAgent={onNewAgent}
+        onOpenTriggers={onOpenTriggers}
         q={q}
         setQ={setQ}
         searchRef={searchRef}
-        mode={mode}
-        setMode={setMode}
+        grouped={byStatus}
         activeCount={active.length}
-        openDialog={setFolderDialog}
+        openDialog={setDialog}
       />
+      {!q && <NextWaiting count={waits} onNext={next} />}
 
       {/* rows */}
-      <div
-        className="thin-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1.5 py-0.5"
-        {...drag.listProps}
-      >
-        {mode === 'grouped' ? (
-          statusSections(active, t('rail.noStatus')).map((sec) => (
-            <div key={sec.label}>
-              <GroupHeader label={statusLabel(sec.label)} count={sec.items.length} />
-              {sec.items.map(renderSession)}
-            </div>
-          ))
-        ) : q ? (
-          <SearchResults q={q} sessions={active} folders={folders} folderKids={layout.folderKids} renderSession={renderSession} />
+      <div className="thin-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1.5 py-0.5" {...drag.listProps}>
+        {q ? (
+          <>
+            <SearchResults q={q} sessions={active} folders={folders} folderKids={layout.folderKids} renderSession={(s) => <SessionItem key={s.id} session={s} row={row} named />} />
+            {shown.filter((s) => s.system === 'archive').map(draw)}
+          </>
+        ) : byStatus ? (
+          <>
+            {statusSections(active, t('rail.noStatus')).map((g) => (
+              <div key={g.label}>
+                <GroupHeader label={statusLabel(g.label)} count={g.items.length} />
+                {g.items.map((s) => <SessionItem key={s.id} session={s} row={row} named />)}
+              </div>
+            ))}
+            {scrolling.filter((s) => s.system).map(draw)}
+          </>
         ) : (
           <>
-            <NeedsYouStrip sessions={needsList} layout={layout} rowProps={rowProps} onSelect={onSelect} />
-            {layout.rootEntries.map((entry) =>
-              entry.type === 'folder' ? (
-                <FolderItem
-                  key={entry.id}
-                  folder={entry.folder}
-                  layout={layout}
-                  drag={drag}
-                  selectedId={selectedRow}
-                  onSelect={onSelect}
-                  watchFor={watchFor}
-                  waitingBySession={waitingBySession}
-                  openDialog={setFolderDialog}
-                  renderChild={renderChild}
-                />
-              ) : (
-                renderSession(entry.session)
-              ),
-            )}
-            {canDragSessions && <EndSlot over={drag.over} />}
+            {scrolling.map(draw)}
+            <EndSlot open={drag.over?.kind === 'end'} />
           </>
         )}
-        {active.length === 0 && !q && (
+        {active.length === 0 && byStatus && !q && (
           <div className="px-2 py-4 text-center text-xs text-muted-foreground">{t('rail.noActiveSessions')}</div>
         )}
-
-        {/* A1: the Team section — below folders/free sessions, above archived */}
-        {!q && (
-          <TeamSection
-            agents={agents}
-            sessions={sessions}
-            triggers={triggers}
-            agentOpen={agentOpen}
-            onOpenAgent={onOpenAgent}
-            open={teamOpen}
-            onToggle={() => setTeamOpen((v) => !v)}
-            waitingByAgent={waitingByAgent}
-            // UX2: no interview session — the button opens the same agent surface
-            // an existing agent uses, just in create mode (AgentView, slug '__new__').
-            onNewAgent={() => openAgent('__new__', 'persona')}
-          />
-        )}
-
-        {/* archived: collapsed group at the bottom */}
-        {archived.length > 0 && (
-          <div className="mt-2">
-            <SectionToggle
-              label={t('rail.archived')}
-              count={archived.length}
-              open={archivedOpen}
-              onToggle={() => setArchivedOpen((v) => !v)}
-              data-rail-archived
-            />
-            {archivedOpen &&
-              archived.map((s) => (
-                // Dimmed: archived rows read as history (their menus are portaled, so they stay full strength).
-                <div key={s.id} className="opacity-70">
-                  <SessionRow {...rowProps(s)} />
-                </div>
-              ))}
-          </div>
-        )}
-
         {q.trim() && (
           <SearchFooter
             search={search}
@@ -265,15 +256,7 @@ export default function Rail({
         )}
       </div>
 
-      {/* Pending tasks — stuck to the bottom, always visible (autoplay control). On a phone it starts folded to one line. */}
-      {(serverCount > 0 || (pending || []).length > 0) && (
-      <PendingSection
-        pending={pending || []}
-        queue={queue || { autoplay: false, maxConcurrent: 3 }}
-        onPreview={(t) => onPreviewTicket?.(t)}
-        onOpenTriggers={onOpenTriggers}
-      />
-      )}
+      {pinnedQueue && draw(pinnedQueue)}
 
       <RailFooter
         sessions={sessions}
@@ -289,7 +272,8 @@ export default function Rail({
         onOpenShortcuts={onOpenShortcuts}
       />
 
-      <FolderDialogs dialog={folderDialog} defaultCwd={config?.defaultCwd || ''} onClose={() => setFolderDialog(null)} />
+      <RailMenu menu={menu.menu} onClose={menu.close} sessions={workSessions} layout={layout} shown={shownIds} move={move} openDialog={setDialog} reordering={reordering} onArchive={onArchive} onRestore={onRestore} onRestart={onRestart} onDelete={onDelete} onEdit={onEdit} />
+      <RailDialogs dialog={dialog} defaultCwd={config?.defaultCwd || ''} onClose={() => setDialog(null)} />
     </div>
   );
 }
