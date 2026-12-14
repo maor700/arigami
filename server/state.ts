@@ -683,6 +683,8 @@ export function sessionStateOf(s: Session): SessionState {
     permission: live.permission,
     screenRequest: s.claude?.screenRequest,
     setupRequest: s.claude?.setupRequest,
+    credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
+    inboxAt: (s.inbox?.items || []).filter((i) => i.signal && !i.settled).map((i) => i.createdAt).sort()[0] || null,
     approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
     waitsForReviewers: !!live.approval?.reviewers,
     recovers: cfg.supervisor?.enabled !== false,

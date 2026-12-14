@@ -36,6 +36,9 @@ describe('each state', () => {
     ['review card', ONE.approve, { state: 'approve', reason: 'review' }],
     ['card that names its action', { cards: [{ kind: 'send-email', at: T(6) }] }, { state: 'approve', reason: 'card' }],
     ['connection card', { view: { claudeState: 'awaiting-input' }, setupRequest: { at: T(6) } }, { state: 'approve', reason: 'setup' }],
+    ['sign-in card', { credential: { kind: 'sign-in', at: T(6) } }, { state: 'approve', reason: 'sign-in', since: T(6), sourceEvent: 'credential-request' }],
+    ['vault form or field', { credential: { kind: 'vault', at: T(6) } }, { state: 'approve', reason: 'vault', since: T(6), sourceEvent: 'credential-request' }],
+    ['messages from people wait for a decision', { inboxAt: T(6) }, { state: 'approve', reason: 'inbox', since: T(6), sourceEvent: 'inbox' }],
     ['daily budget spent', { view: { budgetExceeded: true } }, { state: 'approve', reason: 'over-budget', sourceEvent: 'budget' }],
     ['approved, only the merge is left', ONE.merge, { state: 'merge', reason: 'merge-pending', since: T(6), sourceEvent: 'review-approved' }],
     ['failed turn', ONE.fail, { state: 'fail', reason: 'turn-failed', since: T(6), sourceEvent: 'turn-error' }],
@@ -89,6 +92,8 @@ describe('priority', () => {
     }
 
   const rows: [string, Patch, string][] = [
+    ['a sign-in card wins over a running turn', { ...working, credential: { kind: 'sign-in', at: T(6) } }, 'approve'],
+    ['a sign-in card is not hidden by what the turn declared', { ...declared('finished'), credential: { kind: 'vault', at: T(6) } }, 'approve'],
     ['a spent quota does not hide an approval', { cards: [{ kind: 'review', at: T(1) }], view: { lastErrorClass: 'limit' }, quotaBackAt: T(50) }, 'approve'],
     ['a new turn hides the limit of the one before', { view: { claudeState: 'working', lastErrorClass: 'limit' }, quotaBackAt: T(50) }, 'work'],
     ['a question wins over a review card, whichever came first', { cards: [{ kind: 'review', at: T(1) }, { at: T(2) }] }, 'ask'],

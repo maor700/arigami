@@ -134,6 +134,8 @@ sessionState {state, reason, since, sourceEvent, stateId?}
    reason       a code the cockpit turns into a sentence (StateReason)
    stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
                 a spent quota: wait/limit until its known reset time, fail/limit after it or when the time is not known
+                waiting for the owner, all counted: a card (no kind = ask, a kind = approve), a sign-in or vault card (credentialRequest),
+                a permission or question of the engine, a screen or setup request, the daily budget, Inbox messages not decided yet
 titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
 outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
 ownerState?     {stateId, at}   set by hand; a new turn clears it
