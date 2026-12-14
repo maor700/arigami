@@ -52,14 +52,10 @@ async function api(method: string, p: string, body?: unknown): Promise<{ status:
 const lastUserText = (sid: string): string | null => {
   const f = path.join(stdinLogDir, `${sid}.jsonl`);
   if (!fs.existsSync(f)) return null;
-  const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
+  // The stub may be in the middle of a line: what comes after the last newline is not a line yet, and the caller polls again.
+  const lines = fs.readFileSync(f, 'utf8').split('\n').slice(0, -1).filter(Boolean);
   if (!lines.length) return null;
-  let j: any;
-  try {
-    j = JSON.parse(lines[lines.length - 1]);
-  } catch {
-    return null; // the stub is mid-write (torn last line) — the caller polls again
-  }
+  const j = JSON.parse(lines[lines.length - 1]);
   return (j.message?.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
 };
 
@@ -422,13 +418,8 @@ sys.stdout.buffer.write(buf.getvalue())
     });
     expect(sent.status).toBe(200);
     const injected = await until(() => {
-      const f = path.join(stdinLogDir, `${sid2}.jsonl`);
-      if (!fs.existsSync(f)) return Promise.resolve(null);
-      const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
-      if (!lines.length) return Promise.resolve(null);
-      const j = JSON.parse(lines[lines.length - 1]);
-      const t = (j.message?.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
-      return Promise.resolve(t.includes('partial archive') ? t : null);
+      const t = lastUserText(sid2);
+      return Promise.resolve(t && t.includes('partial archive') ? t : null);
     });
     // "3 of 4 entries", never a bare "3 entries" that reads as complete
     expect(injected).toContain('3 of 4 entries');

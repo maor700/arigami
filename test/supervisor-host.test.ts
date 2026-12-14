@@ -66,7 +66,8 @@ const chatText = async (sid: string): Promise<string> =>
 const spawns = (sid: string): string[][] => {
   const f = path.join(argvDir, `${sid}.jsonl`);
   if (!fs.existsSync(f)) return [];
-  return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // Polled while it is written: what comes after the last separator is not whole yet.
+  return fs.readFileSync(f, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l));
 };
 const modelOf = (argv: string[]): string | null => {
   const i = argv.indexOf('--model');

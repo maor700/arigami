@@ -58,13 +58,14 @@ const chatText = async (sid: string): Promise<string> =>
 const spawns = (sid: string): string[][] => {
   const f = path.join(argvDir, `${sid}.jsonl`);
   if (!fs.existsSync(f)) return [];
-  return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // Polled while it is written: what comes after the last separator is not whole yet.
+  return fs.readFileSync(f, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l));
 };
 /** Every user message text the stub received for a session (stdin), oldest first. */
 const received = (sid: string): string[] => {
   const f = path.join(argvDir, `${sid}.msgs`);
   if (!fs.existsSync(f)) return [];
-  return fs.readFileSync(f, 'utf8').split('\n\x1e\n').filter(Boolean);
+  return fs.readFileSync(f, 'utf8').split('\n\x1e\n').slice(0, -1).filter(Boolean);
 };
 const flag = (argv: string[], name: string): string | null => {
   const i = argv.indexOf(name);
