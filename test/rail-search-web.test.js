@@ -92,7 +92,7 @@ if (inFreshProcess(import.meta.url, 'rail search')) {
       expect(rows()).toEqual(['a']);
       await p.type(field(), ' COURIER ');
       expect(rows()).toEqual(['b']);
-      expect(text('[data-rail-archived]')).toContain('1');
+      expect(text('[data-section="archive"]')).toContain('1');
       p.host.replies['/search'] = { sessions: ['c'] };
       await search('ship the parcels');
       expect(rows()).toEqual(['c']);

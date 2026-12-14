@@ -69,7 +69,7 @@ test('B18: diff code rows are forced LTR (the cockpit document is RTL in Hebrew)
 
 test('B5: the rail scrolls the selected session row into view', () => {
   const rail = src('components/Rail.jsx');
-  expect(src('components/rail/SessionRow.jsx')).toContain("'data-session-row': session.id");
+  expect(src('components/rail/SessionRow.jsx')).toContain('data-session-row={session.id}');
   expect(rail).toMatch(/querySelector\(`\[data-session-row="\$\{selectedId\}"\]`\)/);
   expect(rail).toContain("scrollIntoView({ block: 'nearest' })");
 });
@@ -99,8 +99,7 @@ test('B1/B7/B21/B31: known statuses get a locale label, custom ones pass through
   expect(statusLabel('In Progress')).toBe('In progress');
   // every surface that showed the raw string now goes through statusLabel
   expect(src('components/rail/SessionRow.jsx')).toContain("statusLabel(session.status)");
-  expect(src('components/Rail.jsx')).toContain('label={statusLabel(sec.label)}');
-  expect(src('components/rail/FolderRow.jsx')).toContain('[statusLabel(controller.status)');
+  expect(src('components/Rail.jsx')).toContain('label={statusLabel(g.label)}');
   expect(src('components/session/SessionHeader.jsx')).toContain('statusLabel(session.status || cState)');
 });
 
@@ -150,6 +149,6 @@ test('B2/B3/B6/B9/B12/B13/B15/B27/B36: wiring', () => {
   expect(src('components/ChangesTab.jsx')).toContain("const noRepo = !loading && data?.emptyReason === 'no-repo';");
   expect(src('components/ChangesTab.jsx')).toContain('{!noRepo && (\n          <Tabs value={changesMode}');
   expect(src('components/ChangesTab.jsx')).toContain('{noRepo ? null : desktop ? (');
-  expect(src('components/rail/RailList.jsx')).not.toContain('api.del(');
-  expect(src('components/rail/RailList.jsx')).toContain("onDelete={() => openDialog({ type: 'delete', folder, kids: members })}");
+  expect(src('components/rail/RailMenu.jsx')).not.toContain('api.del(`/folders');
+  expect(src('components/rail/RailMenu.jsx')).toContain("onSelect={() => openDialog({ type: 'delete', folder, kids })}");
 });

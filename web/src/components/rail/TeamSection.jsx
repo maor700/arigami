@@ -9,8 +9,8 @@ import { StatusDot } from '../ui/badge.jsx';
 import { Button } from '../ui/button.jsx';
 import { Tip } from '../ui/tooltip.jsx';
 import { DropdownMenu, DropdownMenuContent } from '../ui/dropdown-menu.jsx';
-import { DD, META_CLS, MoreButton, ROW_CLS, StatusWord, TRAIL_CLS, WaitingBadge } from './parts.jsx';
-import { SectionToggle } from './SectionHeading.jsx';
+import { DD, META_CLS, MoreTrigger, ROW_CLS, StatusWord, TRAIL_CLS, WaitingBadge } from './parts.jsx';
+import { SectionHeading } from './SectionHeading.jsx';
 
 // The agent menu items, shared by the row's ⋯ menu; `M` carries the parts so a
 // test can render them without a Radix menu around them.
@@ -34,8 +34,9 @@ export function AgentMenuItems({ M, agent, onOpenAgent, t }) {
   );
 }
 
-// A1 — the Team section: one row per agent, BELOW folders/free
-// sessions and above the archived group. Status: working when any live session
+const TEAM = { id: 'team', name: '', system: 'team' };
+
+// A1 — the Team section: one row per agent. Status: working when any live session
 // born from the agent is mid-turn, else its WORK-session count / idle.
 // A2: an idle agent with an enabled cron job shows its NEXT run instead
 // ("⏰ in 3h"), read from the store's triggers (`agent` + `nextRunAt`).
@@ -43,7 +44,7 @@ export function AgentMenuItems({ M, agent, onOpenAgent, t }) {
 // the DM chat — the home chat is not a session row anymore, so "click an agent"
 // and "open a session" stopped looking like the same act. ⋯ still offers both
 // doors explicitly (Home / the persona page).
-export function TeamSection({ agents, sessions, triggers, onOpenAgent, onNewAgent, agentOpen, open, onToggle, waitingByAgent }) {
+export function TeamSection({ agents, sessions, triggers, onOpenAgent, onNewAgent, agentOpen, open, onToggle, waitingByAgent, heading }) {
   const t = useT();
   const list = agents || [];
   const byAgent = new Map();
@@ -59,27 +60,24 @@ export function TeamSection({ agents, sessions, triggers, onOpenAgent, onNewAgen
     ? 0
     : [...(waitingByAgent?.values() || [])].reduce((n, items) => n + items.length, 0);
   return (
-    <div data-rail-team className="mt-3">
-      <SectionToggle
-        label={t('rail.team')}
-        count={`${list.length}${hiddenWaiting ? ` · !${hiddenWaiting > 1 ? hiddenWaiting : ''}` : ''}`}
+    <div data-rail-team>
+      <SectionHeading
+        section={TEAM}
+        {...heading}
         open={open}
         onToggle={onToggle}
         title={hiddenWaiting ? t('rail.waitingInsideClick', { n: hiddenWaiting }) : t('agent.oneLiner')}
-      >
-        <Tip label={t('rail.teamNewAgent')}>
-          <Button
-            variant="ghost"
-            size="xs"
-            data-rail-team-new
-            aria-label={t('rail.teamNewAgent')}
-            onClick={onNewAgent}
-            className="text-muted-foreground"
-          >
-            <Plus /> <span className="truncate">{t('rail.teamNewAgent').replace(/^\+\s*/, '')}</span>
-          </Button>
-        </Tip>
-      </SectionToggle>
+        end={
+          <>
+            <span data-rail-team-count="" className="shrink-0 text-xs tabular-nums text-muted-foreground">{`${list.length}${hiddenWaiting ? ` · !${hiddenWaiting > 1 ? hiddenWaiting : ''}` : ''}`}</span>
+            <Tip label={t('rail.teamNewAgent')}>
+              <Button variant="ghost" size="xs" data-rail-team-new aria-label={t('rail.teamNewAgent')} onClick={onNewAgent} className="text-muted-foreground">
+                <Plus /> <span className="truncate">{t('rail.teamNewAgent').replace(/^\+\s*/, '')}</span>
+              </Button>
+            </Tip>
+          </>
+        }
+      />
       {open && list.length === 0 && (
         <div className="px-2.5 py-1.5 text-2xs text-muted-foreground">{t('rail.teamEmpty')}</div>
       )}
@@ -136,7 +134,7 @@ export function TeamSection({ agents, sessions, triggers, onOpenAgent, onNewAgen
               </span>
               <span className={TRAIL_CLS}>
                 <DropdownMenu>
-                  <MoreButton label={t('rail.teamActions')} className="coarse:col-auto" />
+                  <MoreTrigger label={t('rail.teamActions')} className="coarse:col-auto" />
                   <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} data-agent-menu="">
                     <AgentMenuItems M={DD} agent={a} onOpenAgent={onOpenAgent} t={t} />
                   </DropdownMenuContent>

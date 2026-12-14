@@ -28,3 +28,11 @@ test('every static t() key in web/src exists in en and he', async () => {
   const missing = [...used].filter((k) => !(k in en) || !(k in he)).sort();
   expect(missing).toEqual([]);
 });
+
+test('no key is written twice in one file: the later one would win in silence', () => {
+  const twice = walk(path.join(SRC, 'locales')).flatMap((f) => {
+    const keys = [...fs.readFileSync(f, 'utf8').matchAll(/^\s*'([^']+)':/gm)].map((m) => m[1]);
+    return keys.filter((k, i) => keys.indexOf(k) !== i).map((k) => `${path.relative(SRC, f)}: ${k}`);
+  });
+  expect(twice).toEqual([]);
+});

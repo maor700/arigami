@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
-import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, hasOpenScreenRequest, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
+import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
 import { usePrefs, setPrefs, getPrefs, setTermOverride } from './lib/prefs.js';
 import { useIsDesktop } from './lib/useMedia.js';
 import { isVncInputTarget } from './lib/useScreenConnection.js';
@@ -13,6 +13,9 @@ import { toast, dismissToast } from './lib/toast.js';
 import { ESC_INTERRUPT_MS, escInterruptStep, overlayOpen } from './lib/esc-interrupt.js';
 import { Icon } from './lib/icons.js';
 import Rail from './components/Rail.jsx';
+import { useRowLookOpen } from './lib/rowLook.js';
+import { useSeen } from './lib/useSeen.js';
+import { nextWaiting } from './components/rail/layout.js';
 import SessionView, { resolveTabs, CHANGES_TAB_ID } from './components/SessionView.jsx';
 import FirstRun from './components/FirstRun.jsx';
 import { EngineToggle } from './components/EngineToggle.jsx';
@@ -44,6 +47,7 @@ const Wizard = lazy(() => import('./components/Wizard.jsx'));
 const Launcher = lazy(() => import('./components/Launcher.jsx'));
 const SessionOptionsPicker = lazyNamed(() => import('./components/Launcher.jsx'), 'SessionOptionsPicker');
 const QuickSwitcher = lazy(() => import('./components/QuickSwitcher.jsx'));
+const RowLayoutDialog = lazy(() => import('./components/RowLayoutDialog.jsx'));
 const ShortcutsHelp = lazy(() => import('./components/ShortcutsHelp.jsx'));
 const ScreenModal = lazy(() => import('./components/ScreenModal.jsx'));
 const ArchiveDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'ArchiveDialog');
@@ -367,6 +371,7 @@ function Cockpit() {
   // Take control / close.
   const screenModalOpen = !!storeState.screen.modal;
   useEffect(() => { if (screenModalOpen) setRailOpen(false); }, [screenModalOpen]);
+  const rowLookOpen = useRowLookOpen();
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchRef = useRef(null);
@@ -468,6 +473,9 @@ function Cockpit() {
   useEffect(() => {
     if (selected?.id) loadChat(selected.id);
   }, [selected?.id]);
+
+  // An agent's page has its own chat on the screen, and marks it by itself (AgentView.jsx).
+  useSeen(settingsOpen || skillsOpen || brainOpen || agentOpen || setupOpen || launcher || previewTicket ? null : selected);
 
   // keep the dialog's session object fresh (WS may patch it)
   const dialogSession = dialog
@@ -636,31 +644,20 @@ function Cockpit() {
     return () => setCommandHandlers({});
   }, []);
 
-  // D13: jump to the next session (after the current one, wrapping) that is
-  // waiting on the human — a question, a permission, a take-over request.
+  // D13: jump to the next session that waits for the owner, in the order of the list (rail/layout.js).
   // Reads the live store, so the keyboard handler and the palette share it.
   const goToNextNeedingMe = () => {
-    const st = getState();
-    const list = st.sessions
-      .filter((s) => !s.archived && !s.metadata?.agentHome)
-      .sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9));
-    const waiting = (s) => needsAttention(s) || hasOpenScreenRequest(s);
-    const cur = list.findIndex((s) => s.id === keyCtx.current.selected?.id);
-    for (let step = 1; step <= list.length; step++) {
-      const cand = list[(Math.max(cur, -1) + step) % list.length];
-      if (cand && cand.id !== keyCtx.current.selected?.id && waiting(cand)) {
-        setSelectedId(cand.id);
-        setLauncher(null);
-        setPreviewTicket(null);
-        setSettingsOpen(false);
-        setSkillsOpen(false);
-        setBrainOpen(false);
-        setAgentOpen(null);
-        setSetupOpen(false);
-        return true;
-      }
-    }
-    return false;
+    const s = nextWaiting(getState(), keyCtx.current.selected?.id);
+    if (!s) return false;
+    setSelectedId(s.id);
+    setLauncher(null);
+    setPreviewTicket(null);
+    setSettingsOpen(false);
+    setSkillsOpen(false);
+    setBrainOpen(false);
+    setAgentOpen(null);
+    setSetupOpen(false);
+    return true;
   };
 
   // keyboard: '/' search, cmd+1..9 sessions, cmd+t tab popover, esc closes
@@ -1185,6 +1182,7 @@ function Cockpit() {
           onClose={() => setQuickSwitcherOpen(false)}
         />
       )}
+      {rowLookOpen && <RowLayoutDialog />}
       {shortcutsOpen && <ShortcutsHelp onClose={() => setShortcutsOpen(false)} />}
       {dialog?.type === 'archive' && (
         <ArchiveDialog session={dialogSession} onClose={() => setDialog(null)} />

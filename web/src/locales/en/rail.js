@@ -8,7 +8,6 @@ export const strings = {
   'rail.deletePermanently': 'Delete permanently',
 
   // ---- Rail.jsx: session row ----
-  'rail.summary': 'Tap for summary',
   'rail.screen': 'Shared machine',
   'rail.screenConnecting': 'Connecting…',
   'rail.screenIdle': 'Desktop is idle',

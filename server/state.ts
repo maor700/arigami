@@ -7,6 +7,7 @@ import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — n
 import { sessionState, type SessionState, type TurnOutcome } from './session-state.js';
 import { factsOf, forgetFacts } from './session-facts.js';
 import { groupOf } from './own-states.js';
+import * as sections from './sections.js';
 import { prRefOf } from './lib/review-approval.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
@@ -391,6 +392,7 @@ export interface Session {
   autoPlayHold?: 'action' | null; // wire-only (toWireSession): why the queue isn't moving
   sortOrder?: number; // manual flat-mode rail order (set by reorderSessions)
   folderId?: string | null; // rail folder membership (null/absent = root)
+  sectionId?: string | null; // its section (sections.ts) while it is in no folder; absent or not known = the first one
   changesExplaining?: 'pr' | 'uncommitted' | 'work' | null;
   changesExplanations?: Record<string, ChangesExplanation>;
   autoReviewing?: 'pr' | 'uncommitted' | 'work' | null;
@@ -412,6 +414,7 @@ export interface Folder {
   name: string;
   collapsed: boolean;
   sortOrder?: number; // shares the root ordering axis with free sessions
+  sectionId?: string | null; // its section (sections.ts); absent or not known = the first one
   controllerSessionId?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1599,7 +1602,8 @@ export function uniqueFolderName(base: string): string {
 export function createFolder({
   name,
   sortOrder,
-}: { name?: string; sortOrder?: number } = {}): Folder {
+  sectionId,
+}: { name?: string; sortOrder?: number; sectionId?: string | null } = {}): Folder {
   const now = new Date().toISOString();
   const wanted = (name || '').trim() || 'New folder';
   const clash = findFolderByName(wanted);
@@ -1609,6 +1613,7 @@ export function createFolder({
     name: wanted,
     collapsed: false,
     ...(sortOrder != null ? { sortOrder } : {}),
+    ...(sections.asSectionId(sectionId) ? { sectionId: sections.asSectionId(sectionId) } : {}),
     controllerSessionId: null,
     createdAt: now,
     updatedAt: now,
@@ -1650,6 +1655,7 @@ export function deleteFolder(id: string): { folder: Folder; children: Session[] 
   const base = f.sortOrder ?? 1e9;
   children.forEach((s, i) => {
     s.folderId = null;
+    s.sectionId = f.sectionId ?? null;
     s.sortOrder = base + (i + 1) / (children.length + 1);
   });
   db.folders.delete(id);
@@ -1672,55 +1678,85 @@ export function releaseControllerOf(sessionId: string): void {
   }
 }
 
-// Atomic drop application: membership moves + full root order + per-folder
-// internal order, in one call → one consistent broadcast burst (no window
-// where a session is in a folder but not yet placed).
+type RootItem = { type: 'session' | 'folder'; id: string };
+
+/** The items of the root in the order the list shows them: by section, and inside one by sortOrder. */
+function rootInOrder(): (Session | Folder)[] {
+  const rank = new Map(sections.listSections().map((x) => [x.id, x.order]));
+  const key = (x: Session | Folder) => rank.get(sections.sectionOf(x)) ?? 0;
+  return [...db.folders.values(), ...[...db.sessions.values()].filter((s) => !s.archived && !(s.folderId && db.folders.has(s.folderId)))]
+    .sort((a, b) => key(a) - key(b) || (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9));
+}
+
+// Atomic drop application: membership moves + section contents + per-folder internal order + the order of the sections,
+// in one call → one consistent broadcast burst (no window where a session is in a folder but not yet placed).
+// `sections`: the full content of each section that changed. `root`: the older form, one list for the whole root, which
+// says nothing about sections.
 export function railReorder({
   root = [],
+  sections: contents = {},
+  sectionOrder,
   folders = {},
   moves = [],
 }: {
-  root?: { type: 'session' | 'folder'; id: string }[];
+  root?: RootItem[];
+  sections?: Record<string, RootItem[]>;
+  sectionOrder?: string[];
   folders?: Record<string, string[]>;
   moves?: { sessionId: string; folderId: string | null }[];
 }): void {
-  const touched = new Set<string>();
+  const now = new Date().toISOString();
+  const place = (x: { folderId?: string | null; sectionId?: string | null; sortOrder?: number }) => `${x.folderId ?? ''} ${x.sectionId ?? ''} ${x.sortOrder ?? ''}`;
+  const all = [...db.sessions.values(), ...db.folders.values()];
+  const before = new Map(all.map((x) => [x.id, place(x)]));
+
   for (const mv of moves || []) {
     const s = db.sessions.get(String(mv.sessionId));
     if (!s) continue;
+    const from = s.folderId ? db.folders.get(s.folderId) : null;
     s.folderId = mv.folderId && db.folders.has(mv.folderId) ? mv.folderId : null;
-    touched.add(s.id);
+    if (from && !s.folderId) s.sectionId = from.sectionId ?? null;
   }
-  (root || []).forEach((entry, i) => {
-    if (entry?.type === 'folder') {
-      const f = db.folders.get(String(entry.id));
-      if (f) {
-        f.sortOrder = i;
-        f.updatedAt = new Date().toISOString();
-      }
-    } else if (entry) {
-      const s = db.sessions.get(String(entry.id));
-      if (s) {
-        s.sortOrder = i;
-        touched.add(s.id);
-      }
-    }
+  const item = (e: RootItem | null | undefined) => (e?.type === 'folder' ? db.folders.get(String(e.id)) : e ? db.sessions.get(String(e.id)) : undefined);
+  (root || []).forEach((e, i) => {
+    const x = item(e);
+    if (x) x.sortOrder = i;
   });
   for (const [fid, ids] of Object.entries(folders || {})) {
     (ids || []).forEach((sid, i) => {
       const s = db.sessions.get(String(sid));
-      if (s && s.folderId === fid) {
-        s.sortOrder = i;
-        touched.add(s.id);
-      }
+      if (s && s.folderId === fid) s.sortOrder = i;
     });
   }
-  persist();
-  for (const sid of touched) {
-    const s = db.sessions.get(sid);
-    if (s) broadcast({ type: 'session-updated', session: toWireSession(s) });
+  const bySection = Object.entries(contents || {}).filter(([id]) => sections.asSectionId(id));
+  for (const [id, items] of bySection) {
+    (items || []).forEach((e, i) => {
+      const x = item(e);
+      if (!x || ('folderId' in x && x.folderId && db.folders.has(x.folderId))) return;
+      x.sectionId = id;
+      x.sortOrder = i;
+    });
   }
+  if (Array.isArray(sectionOrder)) broadcast({ type: 'sections-updated', sections: sections.orderSections(sectionOrder) });
+  // One axis for the whole root, in the order of the screen: whoever sorts by sortOrder alone sees the same list.
+  if (bySection.length || Array.isArray(sectionOrder)) rootInOrder().forEach((x, i) => { x.sortOrder = i; });
+
+  const moved = all.filter((x) => before.get(x.id) !== place(x));
+  for (const x of moved) if (db.folders.has(x.id)) x.updatedAt = now;
+  persist();
+  for (const x of moved) if (db.sessions.has(x.id)) broadcast({ type: 'session-updated', session: toWireSession(x as Session) });
   broadcast({ type: 'folders-updated', folders: listFolders() });
+}
+
+/** A section goes, and what was in it goes to the end of the first one. Returns what moved, in order, for an undo. */
+export function deleteSection(id: string): RootItem[] | null {
+  const content = rootInOrder().filter((x) => sections.sectionOf(x) === id).map((x) => ({ type: db.folders.has(x.id) ? 'folder' as const : 'session' as const, id: x.id }));
+  if (!sections.removeSection(id)) return null;
+  const first = sections.sectionOf({});
+  const rest = rootInOrder().filter((x) => sections.sectionOf(x) === first && !content.some((c) => c.id === x.id)).map((x) => ({ type: db.folders.has(x.id) ? 'folder' as const : 'session' as const, id: x.id }));
+  broadcast({ type: 'sections-updated', sections: sections.listSections() });
+  railReorder({ sections: { [first]: [...rest, ...content] } });
+  return content;
 }
 
 // ---- Listeners ----

@@ -153,9 +153,32 @@ GET    /__api/states                         → {states:[State], icons, colors}
 POST   /__api/states                         {name, group?, when?, icon?, color?} a state of the owner's own (admin, up to 20)
 PATCH  /__api/states/:id                     a system state: name, icon, color, hidden (one that waits for the owner cannot be hidden)
 DELETE /__api/states/:id                     an own state is deleted, a system state gets its first look back; with no id: every system state
-WS     {type:'states', states}
+WS     {type:'states', states} on every change; the `state` message on connect carries `states` too
 ```
 An empty `name` on a system state means the cockpit's own word. `icon` and `color` are tokens from the closed lists. Saved in `states.json`.
+
+### The list: sections and order (`server/sections.ts`)
+
+The list is made of sections in an order the owner sets, and every device shows the same one. Only open or closed belongs to a
+device, in its browser. The first start has one section with everything in it, then the host's own three: `team`, `archive`, `queue`.
+
+```
+Section {id, name, order, openBy:'open'|'closed'|'last', system?:'team'|'queue'|'archive'}      saved in sections.json
+   name ''       the cockpit's own word
+   system        the host fills it. Nothing can be put in it, and it cannot be deleted
+Session.sectionId?, Folder.sectionId?    absent or not known = the first section. A session in a folder is where its folder is
+```
+
+```
+GET    /__api/sections                       → {sections}
+POST   /__api/sections                       {name, openBy?, index?, items?:[{type:'session'|'folder', id}]}                (a person)
+PATCH  /__api/sections/:id                   {name?, openBy?}                                                                (a person)
+DELETE /__api/sections/:id                   → {moved:[item]} the content goes to the end of the first section              (a person)
+POST   /__api/rail/reorder                   {sections?:{[id]:[item]}, sectionOrder?:[id], folders?:{[id]:[sessionId]}, moves?:[{sessionId, folderId|null}], root?:[item]}
+WS     {type:'sections-updated', sections}; the `state` message on connect carries `sections`
+```
+A drop is one `rail/reorder` with the full content of each section and folder that changed. The host then numbers `sortOrder`
+over the whole root in the order of the screen, so a reader that knows no sections sees the same order. `root` is the older form.
 
 ### Name and summary (`server/session-brief.ts`)
 

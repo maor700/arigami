@@ -9,7 +9,7 @@ import { Badge } from '../ui/badge.jsx';
 import { Button } from '../ui/button.jsx';
 import { Tip } from '../ui/tooltip.jsx';
 import { DropLine, dropZone, insertAt } from './drag.jsx';
-import { SectionToggle } from './SectionHeading.jsx';
+import { SectionHeading } from './SectionHeading.jsx';
 
 // A queued, not-yet-a-session item. Click → ticket preview (no session yet);
 // ▶ starts it (via startPending); ✕ dismisses (kept in the trigger's seen set).
@@ -85,15 +85,11 @@ function PendingRow({ item, onPreview, onDragStart, onDragEnd, onDragOver, onDro
   );
 }
 
-// Stuck to the bottom of the sidebar, always visible (even with no items) so the
-// autoplay control is always reachable. Collapsible; header carries the triggers
-// shortcut + autoplay ▶/⏸ + concurrency cap.
-export default function PendingSection({ pending, queue, onPreview, onOpenTriggers }) {
+// The queue. While it is the last section it is stuck to the bottom of the sidebar, always visible (`pinned`). The heading
+// carries the triggers shortcut + autoplay ▶/⏸ + concurrency cap.
+export default function PendingSection({ pending, queue, onPreview, onOpenTriggers, open, onToggle, pinned, heading }) {
   const t = useT();
   const isDesktop = useIsDesktop();
-  // Desktop keeps the historical default-open; mobile starts collapsed so it
-  // doesn't eat screen space on first load (still toggleable either way).
-  const [open, setOpen] = useState(isDesktop);
   const [order, setOrder] = useState(pending);
   const dragId = useRef(null);
   const [over, setOver] = useState(null); // {id, zone: 'before'|'after'}
@@ -144,57 +140,59 @@ export default function PendingSection({ pending, queue, onPreview, onOpenTrigge
   };
 
   return (
-    <div className="shrink-0 border-t border-border bg-rail" data-rail-pending>
-      <div className="flex items-center gap-0.5 px-1.5 py-1">
-        <SectionToggle
-          label={t('rail.pendingTasks')}
-          count={pending.length}
-          open={open}
-          onToggle={() => setOpen((v) => !v)}
-          title={open ? t('rail.collapse') : t('rail.expand')}
-          className="min-w-0 flex-1 !pe-0"
-        />
-        {/* Phone: folded = just the label + count; the queue controls come with the open list. */}
-        {(isDesktop || open) && <>
-        <Tip label={t('rail.manageTriggers')}>
-          <Button variant="ghost" size="xs" onClick={onOpenTriggers} aria-label={t('rail.manageTriggers')} data-rail-triggers className="text-muted-foreground">
-            <Zap /> <span className="capitalize">{t('rail.triggers')}</span>
-          </Button>
-        </Tip>
-        <Tip label={queue.autoplay ? t('rail.autoplayOnPause') : t('rail.autoplayOffStart')}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={toggleAutoplay}
-            aria-pressed={!!queue.autoplay}
-            aria-label={queue.autoplay ? t('rail.autoplayOnPause') : t('rail.autoplayOffStart')}
-            className={queue.autoplay ? 'bg-muted text-foreground' : 'text-muted-foreground'}
-          >
-            {queue.autoplay ? <Pause /> : <Play />}
-          </Button>
-        </Tip>
-        <Tip label={t('rail.maxConcurrent')}>
-          <span className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
-            <span aria-hidden="true">×</span>
-            <input
-              type="number"
-              min="1"
-              max="10"
-              aria-label={t('rail.maxConcurrent')}
-              value={maxDraft}
-              onChange={(e) => setMaxDraft(e.target.value)}
-              onBlur={commitMax}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-              }}
-              className="h-6 w-9 rounded-md border border-input bg-background px-1 text-center text-xs tabular-nums text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 coarse:h-11 coarse:w-12"
-            />
-          </span>
-        </Tip>
-        </>}
-      </div>
+    <div className={pinned ? 'shrink-0 border-t border-border bg-rail px-1.5 py-1' : ''} data-rail-pending>
+      <SectionHeading
+        {...heading}
+        open={open}
+        onToggle={onToggle}
+        title={open ? t('rail.collapse') : t('rail.expand')}
+        className="h-8"
+        end={
+          <>
+            <span data-rail-pending-count="" className="shrink-0 text-xs tabular-nums text-muted-foreground">{pending.length}</span>
+          {/* Phone: folded = just the label + count; the queue controls come with the open list. */}
+          {(isDesktop || open) && <>
+          <Tip label={t('rail.manageTriggers')}>
+            <Button variant="ghost" size="xs" onClick={onOpenTriggers} aria-label={t('rail.manageTriggers')} data-rail-triggers className="text-muted-foreground">
+              <Zap /> <span className="capitalize">{t('rail.triggers')}</span>
+            </Button>
+          </Tip>
+          <Tip label={queue.autoplay ? t('rail.autoplayOnPause') : t('rail.autoplayOffStart')}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={toggleAutoplay}
+              aria-pressed={!!queue.autoplay}
+              aria-label={queue.autoplay ? t('rail.autoplayOnPause') : t('rail.autoplayOffStart')}
+              className={queue.autoplay ? 'bg-muted text-foreground' : 'text-muted-foreground'}
+            >
+              {queue.autoplay ? <Pause /> : <Play />}
+            </Button>
+          </Tip>
+          <Tip label={t('rail.maxConcurrent')}>
+            <span className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
+              <span aria-hidden="true">×</span>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                aria-label={t('rail.maxConcurrent')}
+                value={maxDraft}
+                onChange={(e) => setMaxDraft(e.target.value)}
+                onBlur={commitMax}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+                className="h-6 w-9 rounded-md border border-input bg-background px-1 text-center text-xs tabular-nums text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 coarse:h-11 coarse:w-12"
+              />
+            </span>
+          </Tip>
+          </>}
+          </>
+        }
+      />
       {open && (
-        <div className="thin-scroll max-h-[38vh] overflow-y-auto px-1.5 pb-2 max-md:max-h-[28vh]">
+        <div className={pinned ? 'thin-scroll max-h-[38vh] overflow-y-auto pb-1 max-md:max-h-[28vh]' : ''}>
           {pending.length === 0 ? (
             <div className="px-2 py-2 text-center text-2xs text-muted-foreground">
               {t('rail.noPendingTasks')}{' '}

@@ -77,19 +77,19 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
   describe('the menu of a row', () => {
     test('edit, archive and delete open their dialogs; restart and restore go to the host', async () => {
       await p.open({ sessions: [session('a', { sortOrder: 0 }), session('b', { sortOrder: 1 })] });
-      const open = async (id) => { await p.menu(row(id).querySelector('button[aria-label="Session actions"]')); return p.$$('[data-row-menu] [role="menuitem"]').map((x) => x.textContent.trim()); };
-      expect(await open('b')).toEqual(['Edit details', 'Restart session', 'Archive session', 'Delete permanently']);
-      await p.click(p.$$('[data-row-menu] [role="menuitem"]')[2]);
+      const open = async (id) => { await p.click(row(id).querySelector('button[aria-label="Session actions"]')); return p.$$('[data-row-menu] [role="menuitem"]').map((x) => x.textContent.trim()); };
+      expect(await open('b')).toEqual(['Rename', 'New automatic name', 'State', 'Move to section', 'Move to folder', 'Move up', 'Move down', 'Edit details', 'Restart session', 'Archive session', 'Delete permanently']);
+      await p.click(p.$$('[data-row-menu] [role="menuitem"]').find((x) => x.textContent.includes('Archive')));
       expect(p.$('[role="dialog"]')).not.toBeNull();
       expect(selected()).toEqual(['a']);
     });
 
     test('a session in a folder can leave it: it goes to the end of the root list', async () => {
       await p.open({ sessions: [session('a', { sortOrder: 1 }), session('b', { folderId: 'f1', sortOrder: 0 })], folders: [folder('f1')] });
-      await p.menu(row('b').querySelector('button[aria-label="Session actions"]'));
+      await p.click(row('b').querySelector('button[aria-label="Session actions"]'));
       await p.click(p.$$('[data-row-menu] [role="menuitem"]').find((x) => x.textContent.includes('Remove from folder')));
       expect(p.writes()).toEqual([{ method: 'POST', path: '/rail/reorder', body: {
-        root: [{ type: 'folder', id: 'f1' }, { type: 'session', id: 'a' }, { type: 'session', id: 'b' }], folders: { f1: [] }, moves: [{ sessionId: 'b', folderId: null }],
+        sections: { first: [{ type: 'folder', id: 'f1' }, { type: 'session', id: 'a' }, { type: 'session', id: 'b' }] }, folders: { f1: [] }, moves: [{ sessionId: 'b', folderId: null }],
       } }]);
     });
   });
@@ -111,26 +111,29 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       await p.click(folderHead('p1'));
       expect(p.writes()).toEqual([]);
       expect(location.hash).toBe('#/session/boss');
-      expect(folderHead('p1').className).toContain('row-selected');
+      expect(folderHead('p1').getAttribute('aria-current')).toBe('true');
       await p.click(folderHead('p1').querySelector('button[aria-expanded]'));
       expect(p.writes()).toEqual([{ method: 'PATCH', path: '/folders/p1', body: { collapsed: true } }]);
       expect(rows()).toEqual(['x']);
     });
 
-    test('the count chip opens a folded folder and never folds it', async () => {
+    test('a folded folder or project opens with its arrow, and Enter on a folder does what a click does', async () => {
       await p.open(state({ collapsed: true }));
-      await p.click([...folderHead('f1').querySelectorAll('button')].find((b) => b.textContent.trim() === '1'));
+      await p.click(folderHead('p1').querySelector('[data-folder-toggle]'));
+      expect(p.writes()).toEqual([{ method: 'PATCH', path: '/folders/p1', body: { collapsed: false } }]);
+      p.forget();
+      await p.fire(folderHead('f1'), 'keydown', { key: 'Enter' });
       expect(p.writes()).toEqual([{ method: 'PATCH', path: '/folders/f1', body: { collapsed: false } }]);
     });
 
     test('the folder menu renames, makes a project (plain folders only) and asks before it deletes', async () => {
       await p.open(state());
-      const items = async (id) => { await p.menu(folderHead(id).querySelector('button[aria-label="Folder actions"]')); return p.$$('[role="menuitem"]'); };
-      expect((await items('p1')).length).toBe(2);
+      const items = async (id) => { await p.click(folderHead(id).querySelector('button[aria-label="Folder actions"]')); return p.$$('[role="menuitem"]'); };
+      expect((await items('p1')).map((x) => x.textContent.trim())).toEqual(['Rename folder', 'Move to section', 'Move up', 'Move down', 'Delete folder']);
       await p.open(state());
       const plain = await items('f1');
-      expect(plain.length).toBe(3);
-      await p.click(plain[2]);
+      expect(plain.map((x) => x.textContent.trim())).toEqual(['Rename folder', 'Make project folder', 'Move to section', 'Move up', 'Move down', 'Delete folder']);
+      await p.click(plain.at(-1));
       expect(p.$('[role="dialog"]')).not.toBeNull();
       expect(p.writes()).toEqual([]);
     });
@@ -170,10 +173,10 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       await open();
       const { marked } = await drag(sessionSlot('b'), sessionSlot('a'), BEFORE);
       expect(marked).toEqual({ line: 1, ring: 0 });
-      expect(reorder()).toEqual([{ root: [S('b'), S('a'), F('f1'), F('f2')], folders: { f1: ['k1', 'k2'], f2: [] }, moves: [] }]);
+      expect(reorder()).toEqual([{ sections: { first: [S('b'), S('a'), F('f1'), F('f2')] }, folders: {}, moves: [] }]);
       p.forget();
       await drag(sessionSlot('a'), sessionSlot('b'), AFTER);
-      expect(reorder()[0].root).toEqual([S('b'), S('a'), F('f1'), F('f2')]);
+      expect(reorder()[0].sections.first).toEqual([S('b'), S('a'), F('f1'), F('f2')]);
       expect(p.$$('[data-rail] .h-0\\.5.flex-1').length).toBe(0);
     });
 
@@ -190,7 +193,7 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
     test('a session enters a folder: on its header, on a member, or between two members', async () => {
       await open();
       await drag(sessionSlot('a'), folderSlot('f2'), INTO);
-      expect(reorder()).toEqual([{ root: [S('b'), F('f1'), F('f2')], folders: { f1: ['k1', 'k2'], f2: ['a'] }, moves: [{ sessionId: 'a', folderId: 'f2' }] }]);
+      expect(reorder()).toEqual([{ sections: { first: [S('b'), F('f1'), F('f2')] }, folders: { f2: ['a'] }, moves: [{ sessionId: 'a', folderId: 'f2' }] }]);
       p.forget();
       await drag(sessionSlot('a'), sessionSlot('k1'), INTO);
       expect(reorder()[0].folders.f1).toEqual(['k1', 'k2', 'a']);
@@ -203,28 +206,28 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       await open();
       const { marked } = await drag(sessionSlot('k2'), sessionSlot('k1'), 40);
       expect(marked).toEqual({ line: 1, ring: 0 });
-      expect(reorder()).toEqual([{ root: [S('a'), S('b'), F('f1'), F('f2')], folders: { f1: ['k2', 'k1'], f2: [] }, moves: [] }]);
+      expect(reorder()).toEqual([{ sections: {}, folders: { f1: ['k2', 'k1'] }, moves: [] }]);
     });
 
     test('a member leaves its folder at the edge of a folder header, or on the bare area at the end', async () => {
       await open();
       await drag(sessionSlot('k1'), folderSlot('f1'), BEFORE);
-      expect(reorder()).toEqual([{ root: [S('a'), S('b'), S('k1'), F('f1'), F('f2')], folders: { f1: ['k2'], f2: [] }, moves: [{ sessionId: 'k1', folderId: null }] }]);
+      expect(reorder()).toEqual([{ sections: { first: [S('a'), S('b'), S('k1'), F('f1'), F('f2')] }, folders: { f1: ['k2'] }, moves: [{ sessionId: 'k1', folderId: null }] }]);
       p.forget();
       await drag(sessionSlot('k1'), list(), INTO);
-      expect(reorder()[0].root).toEqual([S('a'), S('b'), F('f1'), F('f2'), S('k1')]);
+      expect(reorder()[0].sections.first).toEqual([S('a'), S('b'), F('f1'), F('f2'), S('k1')]);
     });
 
     test('folders reorder among folders and free sessions, and never enter a folder', async () => {
       await open();
       await drag(folderSlot('f2'), folderSlot('f1'), INTO - 1);
-      expect(reorder()[0].root).toEqual([S('a'), S('b'), F('f2'), F('f1')]);
+      expect(reorder()[0].sections.first).toEqual([S('a'), S('b'), F('f2'), F('f1')]);
       p.forget();
       await drag(folderSlot('f2'), sessionSlot('a'), BEFORE);
-      expect(reorder()[0].root).toEqual([F('f2'), S('a'), S('b'), F('f1')]);
+      expect(reorder()[0].sections.first).toEqual([F('f2'), S('a'), S('b'), F('f1')]);
       p.forget();
       await drag(folderSlot('f1'), list(), INTO);
-      expect(reorder()[0].root).toEqual([S('a'), S('b'), F('f2'), F('f1')]);
+      expect(reorder()[0].sections.first).toEqual([S('a'), S('b'), F('f2'), F('f1')]);
       p.forget();
       expect((await drag(folderSlot('f2'), sessionSlot('k1'), AFTER)).accepted).toBe(false);
       expect((await drag(folderSlot('f2'), folderSlot('f2'), AFTER)).accepted).toBe(false);
@@ -244,9 +247,11 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       expect(r.accepted).toBe(false);
       expect(r.dataTransfer.data['text/plain']).toBe('Session b');
       await p.type(p.$('[data-rail] input'), '');
-      await p.click(button('Group by status'));
+      p.prefs.setPrefs({ listOrder: 'status' });
+      await p.settle();
       expect((await drag(sessionSlot('b'), sessionSlot('a'), BEFORE)).accepted).toBe(false);
       expect(reorder()).toEqual([]);
+      p.prefs.setPrefs({ listOrder: 'manual' });
     });
 
     test('a file or a tab dragged over the rail is not accepted', async () => {
@@ -262,7 +267,7 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       session('a', { title: 'Alpha', sortOrder: 0, status: 'In Review' }),
       session('b', { title: 'Beta', sortOrder: 1, status: 'In Progress', folderId: 'f1', metadata: { branch: 'fix/needle' } }),
       session('c', { title: 'Gamma', sortOrder: 2, status: 'zz custom', metadata: { ticket: 'ABC-1' } }),
-      session('d', { title: 'Delta', sortOrder: 3, claude: { state: 'awaiting-input' } }),
+      session('d', { title: 'Delta', sortOrder: 3, claude: { state: 'awaiting-input' }, sessionState: { state: 'ask', reason: 'question' } }),
       session('z', { title: 'Alpha archived', archived: true }),
     ];
     const folders = [folder('f1', { name: 'Needle folder', collapsed: true, sortOrder: 9 })];
@@ -294,33 +299,34 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       expect(document.activeElement).toBe(p.$('[data-rail] input[placeholder]'));
     });
 
-    test('grouping by status: known statuses in their fixed order, then the rest, then back', async () => {
+    test('ordered by status (a choice in Settings): known statuses in their fixed order, then the rest, then back', async () => {
       await p.open({ hash: '#/session/a', sessions: sessions(), folders });
-      await p.click(button('Group by status'));
+      p.prefs.setPrefs({ listOrder: 'status' });
+      await p.settle();
       expect(rows()).toEqual(['b', 'a', 'd', 'c']);
-      expect(p.$('[data-rail-needs]')).toBeNull();
-      expect(button('New folder')).toBeUndefined();
-      await p.click(button('Flat list'));
+      expect(p.$('[data-rail]').textContent).toContain('Grouped by status');
+      p.prefs.setPrefs({ listOrder: 'manual' });
+      await p.settle();
       expect(rows()).toEqual(['a', 'c', 'd']);
-      expect(button('New folder')).toBeDefined();
     });
 
-    test('what waits for the owner is pinned on top as a second row, except the open session', async () => {
+    test('one line on top counts what waits for the owner, and goes to the next one', async () => {
       await p.open({ hash: '#/session/a', sessions: sessions(), folders });
-      expect(p.$$('[data-needs-row]').map((x) => x.dataset.needsRow)).toEqual(['d']);
-      expect(rows()).toContain('d');
-      await p.click(p.$('[data-needs-row="d"]'));
+      expect(p.$('[data-rail-next]').textContent).toContain('1 waiting for you');
+      expect(rows().filter((x) => x === 'd')).toEqual(['d']);
+      await p.click(p.$('[data-rail-next]'));
       expect(location.hash).toBe('#/session/d');
-      expect(p.$('[data-rail-needs]')).toBeNull();
+      await p.pushState({ sessions: sessions().map((x) => ({ ...x, sessionState: { state: 'quiet', reason: 'idle' } })), folders });
+      expect(p.$('[data-rail-next]')).toBeNull();
     });
 
-    test('new session, new folder and new project each open their own surface', async () => {
-      await p.open({ hash: '#/session/a', sessions: sessions(), folders });
-      await p.click(button('New folder'));
-      expect(p.$('[role="dialog"]')).not.toBeNull();
-      await p.open({ hash: '#/session/a', sessions: sessions(), folders });
-      await p.click(p.$('[data-rail-new-project]'));
-      expect(p.$('[role="dialog"]')).not.toBeNull();
+    test('new session, and from the + menu a new folder, project or section, each open their own surface', async () => {
+      const pick = async (sel) => { await p.menu(p.$('[data-rail-add]')); await p.click(p.$(sel)); };
+      for (const sel of ['[data-rail-new-folder]', '[data-rail-new-project]', '[data-rail-new-section]']) {
+        await p.open({ hash: '#/session/a', sessions: sessions(), folders });
+        await pick(sel);
+        expect(p.$('[role="dialog"]')).not.toBeNull();
+      }
       await p.open({ hash: '#/session/a', sessions: sessions(), folders });
       await p.click(p.$('[data-rail-new]'));
       expect(location.hash).toStartWith('#/new');

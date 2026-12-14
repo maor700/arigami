@@ -71,7 +71,7 @@ test('Launcher source: the ticket tab is always there but never the default with
 test('Rail source: Pending/Triggers and Usage are hidden until a session exists', () => {
   const src = fs.readFileSync(web('components/Rail.jsx'), 'utf8');
   const footer = fs.readFileSync(web('components/rail/RailFooter.jsx'), 'utf8');
-  expect(src).toMatch(/\{\(serverCount > 0 \|\| \(pending \|\| \[\]\)\.length > 0\) && \(\s*<PendingSection/);
+  expect(src).toContain('const hasQueue = pending?.length > 0 || (serverCount > 0 && (triggers?.length > 0 || queue?.autoplay));');
   expect(footer).toMatch(/\{serverCount > 0 && <UsageMini/);
 });
 

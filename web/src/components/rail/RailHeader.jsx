@@ -1,4 +1,4 @@
-import { ChevronDown, FolderKanban, FolderPlus, Layers, Rows3, X } from 'lucide-react';
+import { Bot, ChevronDown, FolderKanban, FolderPlus, Rows3, SlidersHorizontal, SquarePlus, X, Zap } from 'lucide-react';
 import { useShell, openMachines } from '../../lib/shell.js';
 import { useT } from '../../lib/i18n.js';
 import { Dot } from '../ui.jsx';
@@ -6,6 +6,10 @@ import { Logo } from '../Logo.jsx';
 import { RailCallButton } from '../VoiceOutButtons.jsx';
 import { Button } from '../ui/button.jsx';
 import { Tip } from '../ui/tooltip.jsx';
+import { Kbd } from '../ui/kbd.jsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu.jsx';
+import { openRowLook } from '../../lib/rowLook.js';
+import { waitingText } from './parts.jsx';
 import { SearchRow } from './RailSearch.jsx';
 
 // The desktop shell's machine switcher. Hidden in a browser (no
@@ -40,7 +44,22 @@ function MachineChip() {
   );
 }
 
-export default function RailHeader({ selectedId, isDesktop, onClose, onNew, q, setQ, searchRef, mode, setMode, activeCount, openDialog }) {
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+
+/** How many sessions wait for the owner, and the way to the next one. Nothing when none does. */
+export function NextWaiting({ count, onNext }) {
+  const t = useT();
+  if (!count) return null;
+  return (
+    <button type="button" data-rail-next onClick={onNext} className="mx-1.5 mb-0.5 flex min-h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-start text-sm outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring coarse:min-h-11">
+      <span className="min-w-0 flex-1 truncate font-medium text-[var(--hb-warn)]">{waitingText(count, t)}</span>
+      <span className="text-xs text-muted-foreground">{t('rail.next')}</span>
+      <Kbd className="coarse:hidden">{isMac ? '⌘J' : 'Ctrl+J'}</Kbd>
+    </button>
+  );
+}
+
+export default function RailHeader({ selectedId, isDesktop, onClose, onNew, onNewAgent, onOpenTriggers, q, setQ, searchRef, grouped, activeCount, openDialog }) {
   const t = useT();
   return (
     <>
@@ -61,43 +80,29 @@ export default function RailHeader({ selectedId, isDesktop, onClose, onNew, q, s
       </div>
       <SearchRow q={q} setQ={setQ} onNew={onNew} searchRef={searchRef} />
 
-      {/* header row + new folder + flat/grouped toggle */}
-      <div className="flex items-center gap-1.5 ps-4 pe-3 pt-2 pb-1">
+      <div className="flex items-center gap-0.5 ps-4 pe-3 pt-1 pb-1">
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
-          {mode === 'grouped' ? t('rail.groupedByStatus') : t('rail.activeCount', { n: activeCount })}
+          {grouped ? t('rail.groupedByStatus') : t('rail.activeCount', { n: activeCount })}
         </span>
-        {mode === 'flat' && (
-          <Tip label={t('rail.newFolder')}>
-            <Button variant="ghost" size="icon-sm" aria-label={t('rail.newFolder')} onClick={() => openDialog({ type: 'new' })} className="text-muted-foreground">
-              <FolderPlus />
-            </Button>
+        <DropdownMenu>
+          <Tip label={t('rail.add')}>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" data-rail-add aria-label={t('rail.add')} className="text-muted-foreground"><SquarePlus /></Button>
+            </DropdownMenuTrigger>
           </Tip>
-        )}
-        <Tip label={t('rail.newProject')}>
-          <Button variant="ghost" size="icon-sm" aria-label={t('rail.newProject')} data-rail-new-project onClick={() => openDialog({ type: 'new-project' })} className="text-muted-foreground">
-            <FolderKanban />
-          </Button>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem data-rail-new-folder onSelect={() => openDialog({ type: 'new' })}><FolderPlus /> {t('rail.newFolder')}</DropdownMenuItem>
+            <DropdownMenuItem data-rail-new-project onSelect={() => openDialog({ type: 'new-project' })}><FolderKanban /> {t('rail.newProject')}</DropdownMenuItem>
+            <DropdownMenuItem data-rail-new-section onSelect={() => openDialog({ type: 'new-section' })}><Rows3 /> {t('rail.newSection')}</DropdownMenuItem>
+            {/* Their sections are hidden while they are empty, so this is the way to the first one. */}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem data-rail-new-agent onSelect={onNewAgent}><Bot /> {t('rail.teamNewAgent').replace(/^\+\s*/, '')}</DropdownMenuItem>
+            <DropdownMenuItem data-rail-open-triggers onSelect={onOpenTriggers}><Zap /> {t('rail.queueAndTriggers')}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Tip label={t('row.look')}>
+          <Button variant="ghost" size="icon-sm" data-rail-look aria-label={t('row.look')} onClick={openRowLook} className="text-muted-foreground"><SlidersHorizontal /></Button>
         </Tip>
-        <span role="group" aria-label={t('rail.flatList')} className="flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5">
-          {[
-            ['flat', Rows3, t('rail.flatList')],
-            ['grouped', Layers, t('rail.groupByStatus')],
-          ].map(([key, Glyph, title]) => (
-            <Tip key={key} label={title}>
-              <button
-                type="button"
-                aria-label={title}
-                aria-pressed={mode === key}
-                onClick={() => setMode(key)}
-                className={`flex size-6 cursor-pointer items-center justify-center rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-ring coarse:size-10 ${
-                  mode === key ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Glyph className="size-3.5" />
-              </button>
-            </Tip>
-          ))}
-        </span>
       </div>
     </>
   );
