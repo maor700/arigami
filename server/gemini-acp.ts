@@ -911,6 +911,7 @@ function acpBuildSpawn(s: Session, _opts: { resume: boolean; sessionId: string |
 
 const geminiDriver: EngineDriver = {
   id: 'gemini',
+  conversation: { resume: true, forkAt: null, replay: true }, // agy forks a whole conversation (session/fork), never up to a point
   prepare: acpPrepare,
   buildSpawn: acpBuildSpawn,
   handleEvent: acpHandleEvent,

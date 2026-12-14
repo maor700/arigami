@@ -763,6 +763,7 @@ function appBuildSpawn(s: Session, opts: { resume: boolean; sessionId: string | 
 
 const codexAppDriver: EngineDriver = {
   id: 'codex',
+  conversation: { resume: true, forkAt: 'turn-id', replay: true }, // thread/fork takes lastTurnId
   sandbox: true,
   prepare: codexPrepare,
   buildSpawn: appBuildSpawn,

@@ -3,6 +3,7 @@ import Md from './Md.jsx';
 import { loadOlderChat, loadFullChatEvent, chatHasMore, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import DiffCard from './DiffCard.jsx';
+import { EngineSwitchLine } from './EngineSwitch.jsx';
 import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
 import ScreenView from './ScreenView.jsx';
 import OpenUICard from './OpenUICard.jsx';
@@ -617,6 +618,8 @@ const Event = memo(function Event({ sessionId, event, live, stale, recap, result
     case 'agent-adopt':
       // UX2: "Adopt agent" — this session took on (or gave back) an agent's identity.
       return <HostCard name="AgentAdoptLine" props={{ event, sessionId }} />;
+    case 'engine-switch':
+      return <EngineSwitchLine event={event} />;
     case 'system':
       return <SystemLine event={event} />;
     case 'permission-request': {
@@ -934,7 +937,7 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
             const i = hiddenCount + j;
             if (isCapRow(e) || (!simple && isEditOk(e))) continue;
             if (simple) {
-              if (e.kind === 'user') group = null;
+              if (e.kind === 'user' || e.kind === 'engine-switch') group = null;
               if (hiddenInSimple(e)) {
                 if (!group) {
                   group = { events: [], rows: [] };

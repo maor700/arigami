@@ -58,6 +58,7 @@ import {
   estimateTokens as estimateTextTokens,
 } from './lib/ladder-replay.js';
 import { runClaudeOneShot, runOneShot, sessionEngine } from './lib/oneshot.js';
+import { CLEARED_LINE, heldMessages } from './lib/engine-switch.js';
 import { appendIncident } from './incidents.js';
 import * as extensions from './extensions.js';
 import * as promptBlocks from './prompt-blocks.js';
@@ -627,7 +628,10 @@ export function lastUserMessage(id) {
   const sent = [...(record(id)?.sent || [])].pop();
   if (sent) return sent;
   const evs = getChat(id, 0) || [];
-  for (let i = evs.length - 1; i >= 0; i--) if (evs[i].kind === 'user' && evs[i].text) return String(evs[i].text);
+  for (let i = evs.length - 1; i >= 0; i--) {
+    if (evs[i].kind === 'engine-switch') return null; // an earlier message was for the former engine
+    if (evs[i].kind === 'user' && evs[i].text) return String(evs[i].text);
+  }
   return null;
 }
 
@@ -883,6 +887,7 @@ function spawnProc(s, resume) {
       setClaude(s.id, { sessionId: null });
       try {
         const np = spawnProc(sess, false);
+        if (p.resumeLost) np.preamble = p.resumeLost();
         const retryEngine = pickEngine(sess);
         for (const text of p.sent) retryEngine.writeMessage(np, { text: composeTurnText(np, text) });
         if (p.sent.length) np.sent.push(...p.sent);
@@ -1402,7 +1407,7 @@ function ladderHeadroom() {
   const h = Number(cfg.supervisor?.ladderHeadroom);
   return Number.isFinite(h) && h > 0 && h <= 1 ? h : 0.7;
 }
-function ladderTailTurns() {
+export function ladderTailTurns() {
   const n = Number(cfg.supervisor?.ladderTailTurns);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 6;
 }
@@ -1737,7 +1742,7 @@ export function lastTurnError(id) {
   for (let i = evs.length - 1; i >= 0; i--) {
     const e = evs[i];
     if (e.kind === 'result' && !e.isError) return null;
-    if (e.kind === 'user') return null;
+    if (e.kind === 'user' || e.kind === 'engine-switch') return null;
     if (e.kind === 'error' || (e.kind === 'result' && e.isError)) {
       const t = String(e.text || '');
       if (AUTH_RE.test(t)) return 'auth';
@@ -2496,7 +2501,13 @@ export function budgetRefusalFor(id) {
 }
 
 // `saved`: the attachments are saveAttachments' own answer (a turn that waited in the queue).
-export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false } = {}) {
+// `hidden`: the host's own turn. It is not in the chat and it never waits in the queue: false = it was not sent.
+export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false } = {}) {
+  const held = hidden ? null : heldMessages.get(id);
+  if (held) {
+    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved }));
+    return true;
+  }
   if (!system) {
     const refusal = budgetRefusalFor(id);
     if (refusal) throw refusal;
@@ -2507,13 +2518,14 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
     const gate = limits.admit(id);
     if (!gate.ok) {
       if (!gate.queued) throw gate.error;
+      if (hidden) return false;
       limits.enqueue(id, text, isSaved ? attachments : saveAttachments(id, attachments), { system }, gate.note);
       return true;
     }
   }
   const p = ensureRunning(id); // respawns with --resume after an exit
   const saved = isSaved ? attachments : saveAttachments(id, attachments);
-  appendChat(id, {
+  if (!hidden) appendChat(id, {
     kind: 'user',
     text,
     ...(saved.length
@@ -3152,7 +3164,8 @@ export function clearConversation(id) {
   const s = getSession(id);
   if (!s) throw new Error(`no such session: ${id}`);
   if (s.archived) throw new Error(`session ${id} is archived`);
-  appendChat(id, { kind: 'system', text: '⟳ conversation cleared — starting fresh' });
+  appendChat(id, { kind: 'system', text: CLEARED_LINE });
+  s.engineThreads = {}; // a former engine would come back with what was cleared
   setClaude(id, { sessionId: null }); // drop the --resume pointer
   if (isRunning(id)) {
     const p = record(id);
@@ -3218,6 +3231,7 @@ function interimDigest(id, sinceIso) {
 /** @type {import('./lib/engine-driver.js').EngineDriver} */
 const claudeDriver = {
   id: 'claude',
+  conversation: { resume: true, forkAt: 'message-uuid', replay: true }, // --resume-session-at with --fork-session
   sandbox: true,
   prepare() {},
   buildSpawn: buildClaudeSpawn,

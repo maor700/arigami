@@ -433,5 +433,9 @@ export const strings = {
   'openui.hideSource': 'הסתר מקור',
   'openui.sent': 'נשלח',
   'openui.tableTruncated': 'מוצגות {shown} מתוך {total} שורות',
+  'chat.engineSwitch': 'ממשיכים עם {engine}',
+  'chat.engineSwitch.summary': 'עברו סיכום ו־{n} ההודעות האחרונות',
+  'chat.engineSwitch.all': 'כל השיחה עברה',
+  'chat.engineSwitch.returned': 'נוסף רק מה שהוחמץ',
   'chat.requestStale': 'נסגר — השיחה המשיכה הלאה',
 };

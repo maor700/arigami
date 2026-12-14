@@ -248,10 +248,13 @@ export function renderEvents(events: ChatEventLike[], maxChars: number, opts: { 
 
 // ---- the digest + preamble ----------------------------------------------------
 
-export function digestPrompt(headText: string, opts: { from: string; to: string }): string {
+export function digestPrompt(headText: string, opts: { from: string; to: string; newEngine?: boolean }): string {
+  const why = opts.newEngine
+    ? `on another agent engine (the session moves from ${opts.from} to ${opts.to}, which did not see this conversation). `
+    : `on a smaller model (${opts.from} ran out of quota; the session moves to ${opts.to}, whose context window is smaller). `;
   return (
-    `You are compacting the context of a live Arigami agent session so it can continue on a smaller model ` +
-    `(${opts.from} ran out of quota; the session moves to ${opts.to}, whose context window is smaller). ` +
+    `You are compacting the context of a live Arigami agent session so it can continue ` +
+    why +
     `Below is the OLDER part of the conversation; the most recent turns are kept verbatim elsewhere and are not your job.\n\n` +
     `Write a dense, factual digest (plain text, no markdown headers, at most ~1200 words) that lets the agent keep ` +
     `working without re-reading anything: the task and its constraints, decisions taken and why, files/paths/branches/ids ` +

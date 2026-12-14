@@ -881,6 +881,15 @@ export function setEngineReadiness(fn: ((e: EngineName) => boolean) | null): voi
   engineReady = fn;
 }
 
+/** Is this engine installed and signed in here? Before onboarding.ts registers its probes every engine counts as connected. */
+export function engineConnected(e: EngineName): boolean {
+  try {
+    return engineReady ? engineReady(e) : true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The host default engine; an unknown value reads as claude. A user who
  * connected only ONE engine must not get sessions on another (a Codex-only

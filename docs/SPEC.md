@@ -49,6 +49,9 @@ session = {
   activeTabId,
   claude: { sessionId, state:'idle'|'working'|'awaiting-input'|'dead',
             permissionMode:'default'|'acceptEdits'|'plan'|'bypassPermissions' },
+  engine: 'claude'|'codex'|'gemini',
+  engineThreads?: { [engine]: {conversationId, uptoSeq} },  // engines this session left; each resumes its own conversation
+  switchingEngine?: engine | null,  // a switch is being prepared; never survives a restart
 }
 
 tab =
@@ -96,6 +99,8 @@ POST   /__api/sessions/:id/outbound/batch    {items:[{server, tool, args}], why?
                                               A card raised while another waits never drops it: `session.actionQueue` (lib/action-queue.ts); wire: `actionQueued` count
 POST   /__api/sessions/:id/permission/answer {requestId, behavior:'allow'|'deny', message?}
 POST   /__api/sessions/:id/interrupt                       → SIGINT-equivalent (stream-json interrupt)
+GET    /__api/sessions/:id/engine            → {engines:[{engine, status:'current'|'ready'|'no-quota'|'not-connected'|'refused', code?, reason?, resetAt?, returns, can}], blocked:{code, reason}|null, lastTurns}
+POST   /__api/sessions/:id/engine            {engine, model?} → {ok, session} | 409 {error, code}: the same conversation on another engine; a person only (docs/ENGINES.md)
 GET    /__api/sessions/:id/chat?since=N      → chat events tail (rehydration; live = WS)
 GET    /__api/linear/tickets?filter=assigned → launcher picker (reuse PoC Linear fetch/cache)
 GET    /__api/config                         → {defaultCwd, palette, …}
@@ -164,6 +169,8 @@ Fast resume (wire v2, opt-in per socket — `server/lib/wire-resume.ts`,
   events (init/result/tool_use).
 - Parse stream-json into normalized chat events for the UI:
   {kind:'user'|'assistant-text'|'tool-use'|'tool-result'|'thinking'|'result'|'error', …}.
+- `{kind:'engine-switch', from, to, returns, lastTurns, summary, fromModel, fromEffort, fromTokens}`: another engine
+  took the conversation over here. `returns` = it continues its own earlier conversation.
   Persist to ~/.arigami/chat/<id>.jsonl (append).
 
 ### Engines

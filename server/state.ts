@@ -55,7 +55,7 @@ interface McpServerHealth {
   disabled?: boolean;
 }
 
-interface ClaudeState {
+export interface ClaudeState {
   /** lib/session-mcp.ts: the MCP servers the engine was last spawned with */
   mcpLoaded?: { at: number; servers: Array<{ name: string; via: string; kind: string }> };
   sessionId: string | null;
@@ -322,6 +322,11 @@ export interface StatusSummary {
   atSeq: number; // chat seq the summary already accounts for (the fold cursor)
 }
 
+export interface EngineThread {
+  conversationId: string;
+  uptoSeq: number;
+}
+
 export interface Session {
   id: string;
   title: string;
@@ -344,6 +349,9 @@ export interface Session {
   claude: ClaudeState;
   // Agent-engine CLI driving this session — 'claude' (default), 'codex' or 'gemini'; read by pickEngine() (lib/engine-driver.ts).
   engine?: EngineId;
+  // The conversation each FORMER engine keeps for this session, and the last chat seq it knows (server/engine-switch.ts).
+  engineThreads?: Partial<Record<EngineId, EngineThread>>;
+  switchingEngine?: EngineId | null; // the engine a switch is preparing (transient)
   bg: unknown[];
   pendingPrompts?: PendingPrompt[];
   promptAutoPlay?: boolean;
@@ -449,6 +457,7 @@ function load(): void {
       delete (s as any).changesExplaining;
       delete (s as any).autoReviewing;
       delete (s as any).summarizing; // transient run flag never survives a restart
+      delete s.switchingEngine;
       // Older builds flagged a host page external over a link in its query.
       for (const t of s.tabs || []) if (t.type === 'url' && isHostPath(t.url || '')) delete t.external;
       db.sessions.set(s.id, s);
@@ -921,6 +930,25 @@ export function setClaude(
   touch(s);
   broadcast({ type: 'session-updated', session: toWireSession(s) });
   return s;
+}
+
+export function setSwitchingEngine(id: string, engine: EngineId | null): void {
+  const s = getSession(id);
+  if (!s) return;
+  s.switchingEngine = engine;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+}
+
+/** Moves the session to another engine: the engine, its whole `claude` state and the kept conversations change together. */
+export function setEngine(id: string, next: { engine: EngineId; claude: ClaudeState; engineThreads: Session['engineThreads'] }): void {
+  const s = getSession(id);
+  if (!s) return;
+  s.engine = next.engine;
+  s.claude = next.claude;
+  s.engineThreads = next.engineThreads;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
 }
 
 // ---- pending prompts --------------------------------------------------------
