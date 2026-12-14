@@ -210,3 +210,24 @@ test('after an approval: only the merge is left, or the reviewers are; never for
   if (!r.ok) throw new Error(r.error);
   expect(r.out[0]).toEqual(['merge:merge-pending', 'merge:merge-pending', 'wait:reviewers', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle']);
 });
+
+test('every card and request the host raises for the owner counts, as the record holds it', () => {
+  const r = runInChild(
+    "const st=await import('./server/state.ts');const at=new Date().toISOString();const of=(patch,claude)=>{const s=st.createSession({});Object.assign(st.getSession(s.id),patch);if(claude)st.setClaude(s.id,claude);const x=st.sessionStateOf(st.getSession(s.id));return x.state+':'+x.reason;};" +
+      "const card=(kind)=>of({action:{id:'a',at,prompt:'p',buttons:[],...(kind?{kind}:{})}});" +
+      "const cred=(x)=>({requestId:'r',at,origin:'https://a.example',host:'a.example',fields:['password'],pref:'ask',...x});" +
+      "const item=(x)=>({id:'i',createdAt:at,source:{provider:'github',kind:'review-comment',ref:'1'},body:'b',context:{kind:'none'},signal:true,...x});" +
+      "emit({cards:[null,'call-question','review','outbound','login','login-save','sso','share','pr-link','restricted-shared-desktop','send-email'].map((k)=>card(k))," +
+      "cred:[of({credentialRequest:cred({})}),of({credentialRequest:cred({kind:'form'})}),of({credentialRequest:cred({kind:'field',target:'shared'})})]," +
+      "inbox:[of({inbox:{items:[item({})]}}),of({inbox:{items:[item({signal:false})]}}),of({inbox:{items:[item({settled:{at,decision:'reply'}})]}})]," +
+      "requests:[of({},{state:'awaiting-input',screenRequest:{requestId:'s',at}}),of({},{state:'awaiting-input',setupRequest:{id:'x',capability:'git',at}})]});",
+    { ARIGAMI_DIR: tmpDir('arigami-standing-c-'), ARIGAMI_PORT: '', ARIGAMI_FUNNEL_QUIET: '1' }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual({
+    cards: ['ask:card', 'ask:card', 'approve:review', ...Array(8).fill('approve:card')],
+    cred: ['approve:sign-in', 'approve:vault', 'approve:vault'],
+    inbox: ['approve:inbox', 'quiet:idle', 'quiet:idle'],
+    requests: ['screen:screen-request', 'approve:setup'],
+  });
+});

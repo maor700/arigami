@@ -134,6 +134,8 @@ sessionState {state, reason, since, sourceEvent, stateId?}
    reason       a code the cockpit turns into a sentence (StateReason)
    stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
                 a spent quota: wait/limit until its known reset time, fail/limit after it or when the time is not known
+                waiting for the owner, all counted: a card (no kind = ask, a kind = approve), a sign-in or vault card (credentialRequest),
+                a permission or question of the engine, a screen or setup request, the daily budget, Inbox messages not decided yet
 titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
 outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
 ownerState?     {stateId, at}   set by hand; a new turn clears it
@@ -160,8 +162,12 @@ An empty `name` on a system state means the cockpit's own word. `icon` and `colo
 One call to a small model returns the name and the summary together. It gets the current name, the previous summary and the prose
 that was added, 16,000 characters at most, and no tools. It runs after the first message, 5 seconds after a turn ends (a new message
 puts it off to the end of the next turn), and every 10 minutes of a long turn: at most once in 2 minutes per session, two at a time
-on the host. The engine is the first connected one with quota (claude haiku, codex luna/mini, gemini at its lowest effort). A
-restricted session uses its own engine, in its sandbox, and the cost counts toward its caps.
+on the host.
+
+The engine is the session's own (after an engine switch: the new one), on its small model: claude haiku, codex luna or mini, gemini at
+its lowest effort. The owner can choose one engine for all sessions. When the engine is not connected or its quota is spent, the last
+values stay. No other engine steps in, because the text would then go to another company. A restricted session always uses its own
+engine, in its sandbox, and the cost counts toward its caps.
 
 The conversation is untrusted: it sits in a fence with a random name, and the answer is checked and capped field by field. The name
 changes only when the model says that the goal did. A failed call changes nothing. A late answer is dropped when a newer one exists.

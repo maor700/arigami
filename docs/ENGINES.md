@@ -290,7 +290,7 @@ nothing.
 
 **A restricted session's one-shots** keep these rights and run in its sandbox ([SANDBOX.md](SANDBOX.md)), in its own folder (the empty cwd is the host's, and a sandbox does not have it), with its profile's policy arguments and hook. Its text jobs (episode, digest) run there too, not on the host: claude without the account's connectors; codex with the tool features off and the policy hook on. An episode uses the session's own engine; the digest is claude's. A sandbox that cannot run them leaves the mechanical digest, and no episode.
 
-Explain and review run on the session's engine; the name and summary job on the first connected engine with quota (a restricted session's: its own); memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()` (a restricted session's episode: above): the default engine (`defaultEngine()`, claude unless set) when it is signed in, else the first engine that is — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
+Explain, review and the name and summary job run on the session's engine (that job: or on the one engine the owner chose, never for a restricted session); memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()` (a restricted session's episode: above): the default engine (`defaultEngine()`, claude unless set) when it is signed in, else the first engine that is — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
 
 ## Accounts are per provider
 

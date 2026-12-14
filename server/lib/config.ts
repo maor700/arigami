@@ -253,7 +253,7 @@ export interface TelephonyConfig {
   outbound?: Record<string, unknown>; // stage 4a: calls/SMS to others — see OUTBOUND_DEFAULTS in server/voice-outbound.ts
 }
 
-/** The background call for session names and summaries (session-brief.ts). No engine = the first connected one, on its small model. */
+/** The background call for session names and summaries (session-brief.ts). No engine = each session's own, on its small model. */
 export interface BriefConfig {
   enabled?: boolean;
   engine?: EngineId | null;

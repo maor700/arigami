@@ -14,7 +14,7 @@ export const needsOwner = (s: StateName): boolean => NEEDS_OWNER.has(s);
 export type StateReason =
   | 'screen-request'
   | 'question' | 'card' | 'needs-answer'
-  | 'permission' | 'review' | 'setup' | 'over-budget'
+  | 'permission' | 'review' | 'setup' | 'over-budget' | 'sign-in' | 'vault' | 'inbox'
   | 'merge-pending'
   | 'turn-failed' | 'limit' | 'auth' | 'process-died' | 'escalated'
   | 'turn' | 'queued' | 'recovering'
@@ -24,7 +24,7 @@ export type StateReason =
   | 'idle' | 'archived';
 
 export type StateEvent =
-  | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'budget'
+  | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'credential-request' | 'inbox' | 'budget'
   | 'review-approved' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
   | 'turn-outcome' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'none';
 
@@ -56,6 +56,10 @@ export interface StateFacts {
   permission?: { tool: string; at: string } | null;
   screenRequest?: { at?: string | null } | null;
   setupRequest?: { at?: string | null } | null;
+  /** A sign-in card, or a vault form or field (lib/credentials.ts): the owner fills it, or types it themselves. */
+  credential?: { kind: 'sign-in' | 'vault'; at?: string | null } | null;
+  /** Messages from people that wait for the owner's decision before anything goes back (the Inbox tab). */
+  inboxAt?: string | null;
   /** The owner approved, and the merge is theirs to press. */
   approvedAt?: string | null;
   /** The approved pull request still needs somebody else. */
@@ -108,6 +112,8 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   // The engine state is checked too: a host that stopped in the middle of a request left it on the record, and nobody waits for it.
   if (f.screenRequest && blocked) add('screen', 'screen-request', f.screenRequest.at, 'screen-request');
   if (f.setupRequest) add('approve', 'setup', f.setupRequest.at, 'setup-request');
+  if (f.credential) add('approve', f.credential.kind, f.credential.at, 'credential-request');
+  if (f.inboxAt) add('approve', 'inbox', f.inboxAt, 'inbox');
   if (f.permission && blocked) {
     if (f.permission.tool === 'AskUserQuestion') add('ask', 'question', f.permission.at, 'permission-request');
     else add('approve', 'permission', f.permission.at, 'permission-request');
