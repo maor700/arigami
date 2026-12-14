@@ -2,7 +2,7 @@
 // The new engine gets the same material a compacted model-ladder replay gets: a summary and the last turns (lib/ladder-replay.ts).
 import { DEFAULT_TAIL_TURNS, TOOL_RESULT_MAX_CHARS, renderEvents, splitTranscript, stripImages, type ChatEventLike } from './ladder-replay.js';
 
-// `claude -p` takes the prompt as one argument and Linux refuses an argument over 128 KB. Hebrew is two bytes a character.
+// agy takes the prompt as one argument and Linux refuses an argument over 128 KB. Hebrew is two bytes a character.
 export const SUMMARY_SOURCE_CHARS = 40_000;
 export const LAST_TURNS_CHARS = 60_000;
 

@@ -663,6 +663,7 @@ const OWN_ROUTES: [RegExp, string | ((m: string, sub: string) => string | null)]
   [/^action$/, 'request_action'],
   [/^pull-request$/, (m) => (m === 'POST' ? '*' : null)], // a card for the owner; nothing counts until they confirm it
   [/^summary\/result$/, 'set_status_summary'],
+  [/^outcome$/, (m) => (m === 'POST' ? 'turn_outcome' : null)],
   [/^changes\/explanation$/, 'set_changes_explanation'],
   // where its auto-review and inbox-draft runs deliver: suggestions a person accepts or sends
   [/^(review\/suggestions|inbox\/enrich)$/, (m) => (m === 'POST' ? 'set_changes_explanation' : null)],
@@ -694,7 +695,7 @@ const CHILD_ROUTES = /^(|restart|merge|merge\/status|orchestration)$/;
 
 /** Host routes outside /__api/sessions/<id> → the tool each serves ('*' = always). */
 function hostRouteTool(method: string, p: string): string | null {
-  if (p === '/__api/listener-types' && method === 'GET') return '*';
+  if ((p === '/__api/listener-types' || p === '/__api/states') && method === 'GET') return '*';
   if (p === '/__mcp/wait' || p === '/__mcp/permission') return '*';
   if (p === '/__api/sessions') return method === 'POST' ? 'create_session' : method === 'GET' ? '*' : null; // the list is filtered to the family
   if (p === '/__api/triggers' || p.startsWith('/__api/triggers/')) return 'cronjob';

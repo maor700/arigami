@@ -23,7 +23,7 @@ async function oneShot(prompt: string, answer: (text: string) => void) {
 }
 
 if (engine === 'claude') {
-  if (!argv.includes('--input-format')) await oneShot(argv[argv.indexOf('-p') + 1], (result) => out({ type: 'result', result }));
+  if (!argv.includes('--input-format')) await oneShot(await Bun.stdin.text(), (result) => out({ type: 'result', result }));
   else {
     const turn = lines('claude-stream/turn-haiku.jsonl');
     const resumed = after('--resume');

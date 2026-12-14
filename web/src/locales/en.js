@@ -127,6 +127,7 @@ export const en = {
   'instructions.warning': 'These texts shape how every agent behaves, in every session. Defaults work; change them only if you know why. What matters most (sending, logins, permissions) is enforced in code either way.',
   'instructions.firstTurn': 'start of a session',
   'instructions.everyTurn': 'every message',
+  'instructions.background': 'in the background',
   'instructions.everyTurnSimple': 'every message (shown with Simple mode on)',
   'instructions.edited': 'edited',
   'instructions.own': 'yours',

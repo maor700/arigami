@@ -41,6 +41,7 @@ import * as claude from './claude.js';
 import { getAgent } from './agents.js';
 import { budgetState } from './agent-ledger.js';
 import { listAccounts } from './accounts.js';
+import { noteSweep } from './session-turn.js';
 
 // MCP verdicts that mean "this server is not answering right now". needs-auth /
 // needs-reconnect are credentials problems a respawn can't fix — they surface as
@@ -490,6 +491,7 @@ export async function sweep({ act = false }: { act?: boolean } = {}): Promise<He
     if (s.switchingEngine) continue; // a recovery step would act on the engine that is being left
     const t = trackOf(s.id);
     const v = viewOf(s, th.now, withLiveChildren.has(s.id));
+    noteSweep(s.id, v);
 
     // SUP1: while this session owns live work (a live child, or a waitingOn
     // pointer it hasn't heard back on), the floor tracks "now" — so the moment

@@ -5,6 +5,10 @@ import { requestOrigin } from './lib/proxy-headers.js';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { isWin, which, shellArgs, toPosixPath, HOME } from './lib/platform.js';
 import * as state from './state.js';
+import { noteFacts } from './session-facts.js';
+import * as ownStates from './own-states.js';
+import { KIND_OF_GROUP } from './session-state.js';
+import * as brief from './session-brief.js';
 import * as orchestration from './orchestration.js';
 import * as claude from './claude.js';
 import { broadcast, emitLocal } from './bus.js';
@@ -685,6 +689,7 @@ export function openPermission(
       });
     }, ms);
     pendingPermissions.set(requestId, { resolve, timer, sessionId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
+    noteFacts(sessionId, { permission: { tool: toolName, at: new Date().toISOString() } });
     state.setClaude(sessionId, { state: 'awaiting-input' });
     claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
     broadcast({ type: `permission-request:${sessionId}`, requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
@@ -957,7 +962,7 @@ async function openScreenRequest(
     pendingScreenRequests.set(requestId, { resolve, timer, sessionId });
     state.setClaude(sessionId, {
       state: 'awaiting-input',
-      screenRequest: { requestId, ...(reason ? { reason } : {}), ...(shared ? { shared: true } : {}) },
+      screenRequest: { requestId, at: new Date().toISOString(), ...(reason ? { reason } : {}), ...(shared ? { shared: true } : {}) },
     });
     claude.appendChat(sessionId, {
       kind: 'screen-request',
@@ -2171,7 +2176,7 @@ async function handleSetupRequest(res: ServerResponse, body: Record<string, unkn
     const r: SetupResult = { state: 'auto', id: entry.id, capability, detail: entry.detail, mode: 'auto', playbook: cap.playbook };
     return json(res, r);
   }
-  state.setClaude(sessionId!, { state: 'awaiting-input', setupRequest: { id: entry.id, capability } } as any);
+  state.setClaude(sessionId!, { state: 'awaiting-input', setupRequest: { id: entry.id, capability, at: new Date().toISOString() } });
   // CHAT1: long-poll legs — a 15-minute card outlives any single request.
   await respondBlocking(res, body, sessionId!, new Promise<SetupResult>((resolve) => entry.waiters.push(resolve)));
 }
@@ -3139,6 +3144,7 @@ export function startTicketSession(opts: {
     prompt += `\n\n## Additional instructions\n${opts.injectPrompt.trim()}`;
   const s = state.createSession({
     title: opts.title && opts.title !== id ? opts.title : id,
+    titleSource: 'agent',
     cwd: opts.cwd || (cfg as any).reposDir || cfg.defaultCwd,
     // Autonomous runs must never hit a permission prompt (nobody to answer it).
     permissionMode: opts.autonomous ? 'bypassPermissions' : opts.permissionMode || 'bypassPermissions',
@@ -3967,7 +3973,10 @@ export async function approvalContext(s: any, o: { fresh?: boolean } = {}) {
   const mode = approval.approvalMode(md, facts);
   const sha = mode === 'pr-review' ? facts?.headSha || null : reviewedCommit(s)?.sha || null;
   const actionAt = reviewCardAt(s);
-  return { ref, facts, mode, sha, current: approval.approvalCurrent(md, { sha, mode, actionAt }) };
+  const current = approval.approvalCurrent(md, { sha, mode, actionAt });
+  // an unreachable GitHub says nothing: the last known facts stay
+  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current, open: !facts || facts.state === 'OPEN', reviewers: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(String(facts?.decision)) } })) state.rebroadcast(s.id);
+  return { ref, facts, mode, sha, current };
 }
 
 const reviewCard = (s: any): any => state.pendingCards(s).find((c) => c.kind === 'review') || null;
@@ -4493,6 +4502,12 @@ async function restrictedDesktopGate(req: IncomingMessage, res: ServerResponse, 
     return json(res, { error: 'restricted session: this host gives it no display of its own, and it never falls back to the shared desktop' }, 409), true;
   return false;
 }
+
+/** The owner (or anybody signed in) asks, and no session or host token speaks. */
+const isPerson = (req: IncomingMessage): boolean => {
+  const me = ((req as any).auth ?? null) as import('./auth.js').Principal | null;
+  return (me?.kind === 'user' || me?.kind === 'off') && !auth.callerSession(req, me);
+};
 
 /** A blocking /__mcp/* call from a restricted session must be about itself. Answers 403 and returns false if not. */
 function bindsCaller(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): boolean {
@@ -5071,11 +5086,41 @@ export async function handle(
       }
       return notFound(res);
     }
+    // How the session states look, and the owner's own ones (own-states.ts).
+    if (p === '/__api/states' || p.startsWith('/__api/states/')) {
+      if (m === 'GET') return json(res, { states: ownStates.listStates(), icons: ownStates.ICONS, colors: ownStates.COLORS });
+      if (!isPerson(req) || !auth.isAdmin((req as any).auth)) return json(res, { error: 'admin only' }, 403);
+      const sid = decodeURIComponent(p.slice('/__api/states/'.length));
+      const body = m === 'DELETE' ? {} : (((await readBody(req).catch(() => null)) || {}) as Record<string, unknown>);
+      try {
+        let changed: unknown = null;
+        if (p === '/__api/states') {
+          if (m === 'POST') changed = ownStates.addState(body);
+          else if (m === 'DELETE') { ownStates.resetLooks(); changed = true; }
+        } else if (m === 'PATCH') changed = ownStates.patchState(sid, body);
+        else if (m === 'DELETE') changed = ownStates.removeState(sid);
+        if (!changed) return notFound(res);
+        broadcast({ type: 'states', states: ownStates.listStates() });
+        // an own state may have moved to another group, or be gone
+        for (const x of state.listSessions()) if (x.outcome?.stateId || x.ownerState) state.rebroadcast(x.id);
+        return json(res, { ok: true, states: ownStates.listStates(), ...(typeof changed === 'object' ? { state: changed } : {}) }, m === 'POST' ? 201 : 200);
+      } catch (e) {
+        if (e instanceof ownStates.StateError) return badRequest(res, e.message);
+        throw e;
+      }
+    }
     if (p === '/__api/prompts' || p.startsWith('/__api/prompts/')) {
       const me = (req as any).auth as import('./auth.js').Principal | null;
       if (!auth.isAdmin(me)) return json(res, { error: 'admin only' }, 403);
       const pb = await import('./prompt-blocks.js');
       if (p === '/__api/prompts' && m === 'GET') return json(res, { blocks: pb.listBlocks() });
+      // The name and summary prompts on a real session, with nothing saved.
+      if (p === '/__api/prompts/try' && m === 'POST') {
+        const body = (await readBody(req).catch(() => ({}))) as any;
+        if (!state.getSession(String(body?.session || ''))) return notFound(res, 'no such session');
+        const rules = Object.fromEntries(['session-title', 'session-brief'].filter((k) => typeof body?.texts?.[k] === 'string').map((k) => [k, String(body.texts[k]).slice(0, 20_000)]));
+        try { return json(res, await brief.tryPrompts(String(body.session), rules)); } catch (e) { return json(res, { error: (e as Error).message }, 502); }
+      }
       if (p === '/__api/prompts/preview' && m === 'GET') {
         const qe = u.searchParams.get('engine');
         const engine = qe === 'codex' || qe === 'gemini' ? qe : 'claude';
@@ -5358,6 +5403,15 @@ export async function handle(
       if (jid && !/^\d+@(s\.whatsapp\.net|lid|g\.us)$/.test(jid)) return badRequest(res, 'whatsappJid must look like <number>@s.whatsapp.net, <number>@lid or <id>@g.us (or be empty)');
       const { updateNotifyConfig } = await import('./lib/config.js');
       return json(res, { notify: updateNotifyConfig({ whatsappJid: jid }) });
+    }
+    if (p === '/__api/config/brief' && (m === 'GET' || m === 'POST')) {
+      if (!auth.isAdmin((req as any).auth)) return json(res, { error: 'admin only' }, 403);
+      if (m === 'GET') return json(res, { brief: brief.briefConfig() });
+      const body = (await readBody(req)) as any;
+      if (body?.engine != null && !['claude', 'codex', 'gemini'].includes(body.engine)) return badRequest(res, 'engine must be claude, codex or gemini');
+      if (body?.model != null && !/^[\w.:[\]-]{1,80}$/.test(String(body.model))) return badRequest(res, 'invalid model');
+      const { updateBriefConfig } = await import('./lib/config.js');
+      return json(res, { brief: updateBriefConfig({ enabled: body?.enabled !== false, engine: body?.engine || null, model: body?.engine && body?.model ? String(body.model) : null }) });
     }
     // ---- Auth (C1) ------------------------------------------------------------
     if (p.startsWith('/__api/auth/')) return await handleAuth(req, res, u, p, m || 'GET');
@@ -7225,7 +7279,7 @@ export async function handle(
         const fam = (full ? state.listSessions({ archived }) : state.listSessionsForWire({ archived })).filter((x: any) => profiles.inFamily(rme as any, x));
         return json(res, fam);
       }
-      if (full) return json(res, state.listSessions({ archived }));
+      if (full) return json(res, state.listSessions({ archived }).map(state.withComputed));
       const list = state.listSessionsForWire({ archived });
       return json(res, Number(u.searchParams.get('wire')) >= WIRE_V2 ? list.map(slimHeavy) : list);
     }
@@ -7382,6 +7436,7 @@ export async function handle(
       if (body.trial === true) body.metadata = { ...(body.metadata || {}), trialUntil: Date.now() + TRIAL_MS };
       const s = state.createSession({
         title: body.title,
+        titleSource: isPerson(req) && !body.metadata?.ticket ? 'owner' : 'agent',
         cwd: body.cwd,
         permissionMode: body.permissionMode,
         metadata: body.metadata,
@@ -7470,8 +7525,8 @@ export async function handle(
       // RESUME: ?fields=changesExplanations,claude.capabilities — just the heavy
       // parts the cockpit fetches on demand for the OPEN session (an old host
       // ignores the param and returns everything, which the client also reads).
-      if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(s, u.searchParams.get('fields')!));
-      if (m === 'GET') return json(res, s);
+      if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(state.withComputed(s), u.searchParams.get('fields')!));
+      if (m === 'GET') return json(res, state.withComputed(s));
       if (m === 'PATCH') {
         let body = (await readBody(req)) as any;
         // Restricted run mode: its own cockpit fields only — never archive/folder/action, never an authority key.
@@ -7517,6 +7572,13 @@ export async function handle(
         // host acts on when the owner presses the button — they are raised by the host's routes only, never PATCHed in.
         if (body.action && typeof body.action === 'object' && [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, 'review', ...HOST_KINDS, ...(restrictedCaller(req) ? [CALL_QUESTION_KIND] : [])].includes(String((body.action as any).kind)))
           return json(res, { error: 'this card is raised by the host only' }, 403);
+        // A name the owner wrote is theirs until they release it. Any other one, an agent may change.
+        delete body.titleSource;
+        if (typeof body.title === 'string') {
+          const person = isPerson(req);
+          if (!person && s.titleSource === 'owner') delete body.title;
+          else body.titleSource = person ? 'owner' : 'agent';
+        }
         const updated = state.patchSession(id, body);
         if (body.archived === true && !wasArchived) {
           const cleanup = await onArchived(s, u.searchParams.get('runCleanup') === 'true');
@@ -9353,6 +9415,37 @@ export async function handle(
       const { status, ...payload } = r;
       return json(res, payload, status || 200);
     }
+    // ---- where the session stands (session-state.ts) ----
+    if (sub === 'outcome' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (auth.callerSession(req, me) !== id && !(auth.isAdmin(me) && !auth.callerSession(req, me))) return json(res, { error: 'a session declares its own outcome only' }, 403);
+      const body = (await readBody(req)) as any;
+      const own = body?.stateId ? ownStates.ownStates().find((x) => x.id === body.stateId) : null;
+      if (body?.stateId && !own) return badRequest(res, `no such state: ${brief.cleanLine(String(body.stateId), 40)}. ${ownStates.describeOwn() || 'The owner has no states of their own.'}`);
+      const kind = own ? KIND_OF_GROUP[own.group] : body?.kind;
+      if (!['needs_answer', 'waiting', 'finished'].includes(kind)) return badRequest(res, 'kind must be needs_answer, waiting or finished');
+      const ask = brief.cleanLine(body.ask, 300);
+      const on = brief.cleanLine(body.on, 200);
+      state.setStanding(id, { outcome: { kind, ...(own ? { stateId: own.id } : {}), ...(ask ? { ask } : {}), ...(on ? { on } : {}), atSeq: claude.chatSeq(id) } });
+      return json(res, { ok: true });
+    }
+    if ((sub === 'seen' || sub === 'title/auto' || sub === 'state') && !isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+    if (sub === 'seen' && m === 'POST') {
+      const at = new Date().toISOString();
+      state.setStanding(id, { seenAt: at });
+      return json(res, { ok: true, seenAt: at });
+    }
+    if (sub === 'title/auto' && m === 'POST') {
+      state.setStanding(id, { titleSource: 'auto' });
+      return json(res, brief.refresh(id, { newName: true, manual: true }));
+    }
+    if (sub === 'state' && m === 'PUT') {
+      const body = (await readBody(req)) as any;
+      const stateId = body?.stateId == null ? null : String(body.stateId);
+      if (stateId && !ownStates.groupOf(stateId)) return badRequest(res, 'no such state');
+      state.setStanding(id, { ownerState: stateId ? { stateId, at: new Date().toISOString() } : null });
+      return json(res, { ok: true, sessionState: state.sessionStateOf(state.getSession(id)!) });
+    }
     // ---- status summary ----
     // Enable + generate (first run reads the whole transcript). body.autoUpdate
     // seeds the checkbox.
@@ -9366,7 +9459,8 @@ export async function handle(
         atSeq: s.statusSummary?.atSeq ?? 0,
       });
       try {
-        return json(res, claude.summarizeSession(id, { full: !s.statusSummary }));
+        state.setBriefOff(id, false);
+        return json(res, brief.refresh(id, { full: !s.brief && !s.statusSummary?.text, manual: true }));
       } catch (e) {
         return badRequest(res, (e as Error).message);
       }
@@ -9374,7 +9468,7 @@ export async function handle(
     // Regenerate now (fold the delta; ?full=true forces a fresh whole-transcript read).
     if (sub === 'summary/update' && m === 'POST') {
       try {
-        return json(res, claude.summarizeSession(id, { full: u.searchParams.get('full') === 'true' }));
+        return json(res, brief.refresh(id, { full: u.searchParams.get('full') === 'true', manual: true }));
       } catch (e) {
         return badRequest(res, (e as Error).message);
       }
@@ -9388,24 +9482,29 @@ export async function handle(
         tldr: typeof body.tldr === 'string' ? body.tldr : undefined,
         atSeq: Number.isFinite(body.atSeq) ? Number(body.atSeq) : s.statusSummary?.atSeq ?? 0,
       });
+      // The list and the side read the brief, so what the agent wrote itself shows there too, until the next call folds it in.
+      const tldr = brief.cleanLine(body.tldr || text, 500);
+      if (s.brief && tldr) state.setStanding(id, { brief: { ...s.brief, tldr, at: new Date().toISOString() } });
       return updated ? json(res, { ok: true }) : notFound(res);
     }
     // Toggle auto-update without regenerating.
     if (sub === 'summary' && m === 'PATCH') {
       const body = (await readBody(req)) as any;
-      let updated: unknown = s.statusSummary ? s : null;
+      let updated: unknown = s.statusSummary || s.brief ? s : null;
       if ('autoUpdate' in body) updated = state.setSummaryAutoUpdate(id, !!body.autoUpdate);
       if (typeof body.lang === 'string') {
-        updated = state.setSummaryLang(id, body.lang === 'en' || body.lang === 'he' ? body.lang : 'auto');
+        updated = state.setSummaryLang(id, body.lang);
         // Regenerate in the new language (full, so a Hebrew brief isn't folded
         // into an English one or vice-versa) so the switch is immediately visible.
-        if (updated) { try { claude.summarizeSession(id, { full: true }); } catch {} }
+        if (updated) { brief.refresh(id, { full: true, manual: true }); }
       }
       return updated ? json(res, { ok: true }) : notFound(res, 'no summary to toggle');
     }
     // Turn the feature off.
     if (sub === 'summary' && m === 'DELETE') {
+      brief.forget(id);
       state.clearStatusSummary(id);
+      state.setBriefOff(id, true);
       return json(res, { ok: true });
     }
     if (sub === 'changes/explain' && m === 'POST') {

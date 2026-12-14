@@ -43,7 +43,7 @@ else console.log(a[0]==='ps'?'':'true');
   const claude = path.join(dir, 'claude.js'), base = `http://127.0.0.1:${port}`;
   fs.writeFileSync(claude, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
   const boot = async () => {
-    const h = spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: 'ignore', env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SANDBOX_EXEC_WARM: '0', ARIGAMI_SANDBOX_RETRY_MS: '1000' } });
+    const h = spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: 'ignore', env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SANDBOX_EXEC_WARM: '0', ARIGAMI_SANDBOX_RETRY_MS: '1000' } });
     for (let i = 0; i < 300 && !(await fetch(base + '/__health', { keepalive: false, headers: { connection: 'close' } }).catch(() => null))?.ok; i++) await Bun.sleep(100);
     return h;
   };

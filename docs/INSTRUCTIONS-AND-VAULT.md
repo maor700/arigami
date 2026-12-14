@@ -34,9 +34,9 @@ of it sits behind one tool, `sign_in` — see `docs/LOGIN.md`.
 
 ```ts
 interface PromptBlock {
-  id: string;              // 'links' | 'login' | 'identity' | 'host-rules' | 'container' | 'simple-mode' | custom ids
+  id: string;              // 'links' | 'login' | 'identity' | 'host-rules' | 'container' | 'simple-mode' | 'turn-outcome' | 'session-title' | 'session-brief' | custom ids
   title: string;           // shown in Settings
-  when: 'first-turn' | 'every-turn';
+  when: 'first-turn' | 'every-turn' | 'background'; // background: read by the host's own small call, never sent to the agent
   engines?: ('claude' | 'codex')[];      // default: all
   editable: boolean;       // persona and memory are data, edited where they live — not here
   render(ctx): string;     // default text; may use {{sharedDisplay}}, {{capabilities}}, {{extensions}}

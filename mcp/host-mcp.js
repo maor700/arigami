@@ -366,7 +366,7 @@ export async function createArigamiServer(env = process.env) {
         const all = await api('GET', '/__api/sessions?archived=true&full=1');
         return all.map((s) => ({
           id: s.id, title: s.title, status: s.status, color: s.color, cwd: s.cwd, engine: s.engine || 'claude',
-          archived: s.archived, claude_state: s.claude?.state, metadata: s.metadata,
+          archived: s.archived, claude_state: s.claude?.state, state: s.sessionState?.state, metadata: s.metadata,
         }));
       },
     },
@@ -444,7 +444,10 @@ export async function createArigamiServer(env = process.env) {
       name: 'set_title',
       description: 'Set the session title shown in the host rail.',
       inputSchema: obj({ title: { type: 'string' }, ...SID_PROP }, ['title']),
-      run: (a) => patchSession(a, { title: a.title }),
+      run: async (a) => {
+        const s = await api('PATCH', `/__api/sessions/${sid(a)}`, { title: a.title });
+        return s?.titleSource === 'owner' ? { ok: true, title: s.title, note: 'the owner wrote this name, so it stays' } : { ok: true };
+      },
     },
     {
       name: 'set_color',
@@ -674,6 +677,25 @@ export async function createArigamiServer(env = process.env) {
       run: (a) => api('POST', `/__api/sessions/${sid(a)}/summary/result`, {
         text: a.text, tldr: a.tldr, atSeq: a.at_seq,
       }),
+    },
+    {
+      name: 'turn_outcome',
+      // claude hides MCP tools behind a search when there are many: this one is needed in every turn
+      _meta: { 'anthropic/alwaysLoad': true },
+      description:
+        'Say how this turn ended. Call it once, as the last thing in the turn, together with your final message. ' +
+        'needs_answer: you cannot go on without the owner (put the question in ask). waiting: something else must happen first (name it in on). ' +
+        'finished: the request is done. Not for "anything else?". When unsure, say finished. Your text in the chat is still the answer: this only tells the list where the session stands.',
+      inputSchema: obj({
+        outcome: { type: 'string', enum: ['needs_answer', 'waiting', 'finished'] },
+        ask: { type: 'string', description: 'needs_answer: the question, one short sentence' },
+        on: { type: 'string', description: 'waiting: the session, pull request or time you wait for' },
+        state_id: { type: 'string', description: "One of the owner's own states, when one fits better" },
+      }, ['outcome']),
+      run: async (a) => {
+        await api('POST', `/__api/sessions/${sid({})}/outcome`, { kind: a.outcome, ask: a.ask, on: a.on, stateId: a.state_id });
+        return { ok: true, note: 'End the turn now. Do not write another message.' };
+      },
     },
     {
       name: 'request_action',
@@ -1552,7 +1574,7 @@ export async function createArigamiServer(env = process.env) {
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     await refreshHidden();
     return {
-      tools: TOOLS.filter((t) => !isHidden(t.name) && (!t.restrictedOnly || env.ARIGAMI_PROFILE)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      tools: TOOLS.filter((t) => !isHidden(t.name) && (!t.restrictedOnly || env.ARIGAMI_PROFILE)).map(({ name, description, inputSchema, _meta }) => ({ name, description, inputSchema, ...(_meta ? { _meta } : {}) })),
     };
   });
 
@@ -1576,7 +1598,20 @@ export async function createArigamiServer(env = process.env) {
     }
   });
 
-  await refreshListenerTypes();
+  // The owner's own states, as they are when the session starts.
+  async function refreshStates() {
+    try {
+      const r = await api('GET', '/__api/states');
+      const own = (r?.states || []).filter((s) => String(s.id).startsWith('own_'));
+      const prop = TOOLS.find((t) => t.name === 'turn_outcome').inputSchema.properties;
+      if (!own.length) delete prop.state_id;
+      else prop.state_id.description += `: ${own.map((s) => `${s.id} = "${s.name}"${s.when ? ` (${s.when})` : ''}`).join('; ')}`;
+    } catch {
+      /* host not ready: the tool works without them */
+    }
+  }
+
+  await Promise.all([refreshListenerTypes(), refreshStates()]);
   return server;
 }
 

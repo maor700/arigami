@@ -20,6 +20,7 @@ export const GEMINI_DIRECT_ARIGAMI_TOOLS = new Set<string>([
   'set_status',
   'set_metadata',
   'set_progress',
+  'turn_outcome',
   'allocate_port',
   'open_tab',
   'update_tab',

@@ -13,8 +13,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ARIGAMI_DIR } from './lib/instance.js';
 import { docsDir } from './lib/resource-root.js';
+import { describeOwn } from './own-states.js';
 
-export type When = 'first-turn' | 'every-turn';
+/** 'background': never sent to the session's agent. The host's own small call reads it (session-brief.ts). */
+export type When = 'first-turn' | 'every-turn' | 'background';
 export type Engine = 'claude' | 'codex' | 'gemini';
 const isEngine = (e: unknown): e is Engine => e === 'claude' || e === 'codex' || e === 'gemini';
 
@@ -135,6 +137,45 @@ export const BUILTIN: BuiltinBlock[] = [
       'of what you did. Bad news is said first and plainly. This is a per-session rule and overrides longer-form formatting ' +
       'guidance from anywhere else. It limits only what you write to the human — not your tool use or the work itself.',
   },
+  {
+    id: 'turn-outcome',
+    title: 'How a turn ended',
+    description: 'When the agent says "question", "waiting" or "finished". Approvals, screens, merges and failures come from events: no text here can hide them. The states you added are told to the agent after this text.',
+    when: 'first-turn',
+    text:
+      'At the end of a turn, call turn_outcome once.\n' +
+      '- needs_answer: you cannot go on without the owner. Put the question in "ask".\n' +
+      '- waiting: something else must happen first. Name it: a session, a pull request or a time.\n' +
+      '- finished: the request is done.\n' +
+      'Do not say needs_answer for "anything else?". When unsure, say finished.',
+  },
+  {
+    id: 'session-title',
+    title: 'Session name',
+    description: 'How the name in the list is chosen. A name you wrote yourself is locked and does not change.',
+    when: 'background',
+    text:
+      'Name this session so its owner recognises it in a list weeks later.\n' +
+      '- 3 to 8 words, in the language of the conversation.\n' +
+      '- Say what is being done and to what. Not how, and not the current step.\n' +
+      '- No ticket ids, dates, quotes or emoji. Never "Session", "Task" or "Help with".\n' +
+      '- Keep the current name unless the goal itself changed.',
+  },
+  {
+    id: 'session-brief',
+    title: 'Session summary',
+    description: 'The "now" line in the list, the short summary and the full one. The host adds the previous summary and what was added since.',
+    when: 'background',
+    text:
+      'Keep a short brief of this session, for an owner who has not looked for days.\n' +
+      'now: one line, up to 70 characters. What is happening, or what is asked of the owner.\n' +
+      'tldr: two or three short sentences. What was found or done, and what is open.\n' +
+      'goal: one sentence. What the owner wants in the end.\n' +
+      'done: up to five short items. Results only, no process.\n' +
+      'decided, open: short items, only when there are any.\n' +
+      'next: the single next step, and who takes it.\n' +
+      'Write in the language of the conversation. Never invent progress.',
+  },
 ];
 
 // ---- files ----------------------------------------------------------------------------------------------------------
@@ -248,7 +289,7 @@ export function render(when: When, ctx: RenderCtx, blocks: BlockView[] = listBlo
   const ordered = when === 'first-turn'
     ? [...builtins.filter((b) => b.id !== 'identity'), ...custom, ...builtins.filter((b) => b.id === 'identity')]
     : [...builtins, ...custom];
-  return ordered.map((b) => wrap(fill(b.text, ctx))).join('');
+  return ordered.map((b) => wrap([fill(b.text, ctx), b.id === 'turn-outcome' ? describeOwn() : ''].filter(Boolean).join('\n'))).join('');
 }
 
 /** One block, rendered alone (claude.js keeps identityReminder / SIMPLE_MODE_REMINDER as thin wrappers). */

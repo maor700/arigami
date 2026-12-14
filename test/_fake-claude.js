@@ -31,5 +31,6 @@ const payload = {
   token: process.env.CLAUDE_CODE_OAUTH_TOKEN || null,
   apiKey: process.env.ANTHROPIC_API_KEY || null,
   argv: process.argv.slice(2),
+  prompt: require('node:fs').readFileSync(0, 'utf8'),
 };
 process.stdout.write(JSON.stringify({ result: JSON.stringify(payload) }));

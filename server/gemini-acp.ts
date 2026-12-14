@@ -367,10 +367,18 @@ interface AcpClient {
   onUpdate(fn: (update: any) => void): void;
 }
 
-/** Run `fn` against a throwaway `agy acp` (permissions auto-approved), initialized; the process is killed afterwards. */
-export async function acpOnce<T>(opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; tag?: string }, fn: (c: AcpClient) => Promise<T>): Promise<T> {
+/** A folder for `--add-dir` whose hook refuses every tool call, reads included. */
+function noToolsDir(): string {
+  const dir = path.join(cfg.configDir!, 'gemini-no-tools');
+  fs.mkdirSync(path.join(dir, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.agents', 'hooks.json'), hooksJson(bunExecShell('policy', ['--agy', '--no-tools'])));
+  return dir;
+}
+
+/** Run `fn` against a throwaway `agy acp` (permissions auto-approved, unless `denyTools`), initialized; the process is killed afterwards. */
+export async function acpOnce<T>(opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; tag?: string; denyTools?: boolean }, fn: (c: AcpClient) => Promise<T>): Promise<T> {
   const bin = requireAgy();
-  const child = spawn(bin, agyAcpArgs(process.env, ['--dangerously-skip-permissions']), { cwd: opts.cwd, env: opts.env || geminiEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(bin, agyAcpArgs(process.env, opts.denyTools ? ['--add-dir', noToolsDir()] : ['--dangerously-skip-permissions']), { cwd: opts.cwd, env: opts.env || geminiEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
   supervise(child, opts.tag || 'gemini-acp');
   const pending = new Map<number, (r: any) => void>();
   const listeners: Array<(u: any) => void> = [];
@@ -392,7 +400,7 @@ export async function acpOnce<T>(opts: { cwd: string; env?: NodeJS.ProcessEnv; t
         pending.get(Number(j.id))?.(j.error ? { error: j.error } : { result: j.result });
         pending.delete(Number(j.id));
       } else if (j.id != null && j.method === 'session/request_permission') {
-        const allow = (j.params?.options || []).find((o: any) => o.kind === 'allow_once') || j.params?.options?.[0];
+        const allow = opts.denyTools ? null : (j.params?.options || []).find((o: any) => o.kind === 'allow_once') || j.params?.options?.[0];
         send({ jsonrpc: '2.0', id: j.id, result: { outcome: allow ? { outcome: 'selected', optionId: allow.optionId } : { outcome: 'cancelled' } } });
       } else if (j.id != null && j.method) {
         send({ jsonrpc: '2.0', id: j.id, error: { code: -32601, message: `arigami does not handle ${j.method}` } });

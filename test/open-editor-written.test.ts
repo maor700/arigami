@@ -23,7 +23,7 @@ test.skipIf(process.platform !== 'linux')('409 and the reason, then opened by a 
   `, { ARIGAMI_DIR: dir, HOME: home });
   if (!r.ok) throw new Error(r.error);
   const o = r.out[0];
-  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_CLAUDE_BIN: path.join(bin, 'claude-stub.js'), ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') } }));
+  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_CLAUDE_BIN: path.join(bin, 'claude-stub.js'), ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') } }));
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 300 && !(await fetch(base + '/__health').catch(() => null))?.ok; i++) await Bun.sleep(100);

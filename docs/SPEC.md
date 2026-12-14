@@ -117,6 +117,59 @@ POST   /__api/share/revoke-all               → {revoked}                      
 GET    /__artifacts/:aid/[v<N>/]<file>        static snapshot (not JSON; CSP sandbox; `?t=<share-token>` or `/~t/<token>/` opens it cookie-less — K2)
 ```
 
+### Where a session stands (`server/session-state.ts`)
+
+Every session on the wire (list, WS, `GET /sessions/:id`) carries these. `sessionState` is computed on each send and never
+stored. All the others are optional on the record, so an older host starts on the same data.
+
+```
+sessionState {state, reason, since, sourceEvent, stateId?}
+   state        screen | ask | approve | merge | fail | work | wait | done | quiet, by priority. The first five wait for the owner
+   reason       a code the cockpit turns into a sentence (StateReason)
+   stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
+                a spent quota: wait/limit until its known reset time, fail/limit after it or when the time is not known
+titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
+outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
+ownerState?     {stateId, at}   set by hand; a new turn clears it
+finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
+brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
+                a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
+```
+
+```
+POST   /__api/sessions/:id/seen              the owner opened it → clears `done`                       (a person)
+POST   /__api/sessions/:id/outcome           {kind, stateId?, ask?, on?}                               (the session itself: turn_outcome)
+PUT    /__api/sessions/:id/state             {stateId|null} one of the owner's own states, until the next turn   (a person)
+POST   /__api/sessions/:id/title/auto        release the owner's name and write a new one              (a person)
+GET    /__api/states                         → {states:[State], icons, colors}   State {id, name, icon, color, hidden?, group:'need'|'progress'|'done', when?}
+POST   /__api/states                         {name, group?, when?, icon?, color?} a state of the owner's own (admin, up to 20)
+PATCH  /__api/states/:id                     a system state: name, icon, color, hidden (one that waits for the owner cannot be hidden)
+DELETE /__api/states/:id                     an own state is deleted, a system state gets its first look back; with no id: every system state
+WS     {type:'states', states}
+```
+An empty `name` on a system state means the cockpit's own word. `icon` and `color` are tokens from the closed lists. Saved in `states.json`.
+
+### Name and summary (`server/session-brief.ts`)
+
+One call to a small model returns the name and the summary together. It gets the current name, the previous summary and the prose
+that was added, 16,000 characters at most, and no tools. It runs after the first message, 5 seconds after a turn ends (a new message
+puts it off to the end of the next turn), and every 10 minutes of a long turn: at most once in 2 minutes per session, two at a time
+on the host. The engine is the first connected one with quota (claude haiku, codex luna/mini, gemini at its lowest effort). A
+restricted session uses its own engine, in its sandbox, and the cost counts toward its caps.
+
+The conversation is untrusted: it sits in a fence with a random name, and the answer is checked and capped field by field. The name
+changes only when the model says that the goal did. A failed call changes nothing. A late answer is dropped when a newer one exists.
+
+```
+POST|PATCH|DELETE /__api/sessions/:id/summary    {lang?:'auto'|'en'|'he', autoUpdate?}   DELETE clears it and stops the calls; POST starts them again
+POST   /__api/sessions/:id/summary/update        a call now (?full=true: from the whole conversation)
+GET|POST /__api/config/brief                     {enabled, engine|null, model|null}      (admin); env ARIGAMI_BRIEF=0|1 wins over `enabled`
+POST   /__api/prompts/try                        {session, texts:{'session-title'?, 'session-brief'?}} → {title, brief, engine, model, ms, usage}   nothing is saved (admin)
+```
+The three texts are the blocks `session-title`, `session-brief` and `turn-outcome` (docs/INSTRUCTIONS-AND-VAULT.md).
+
+A client that merges sessions gets the short `brief` in every update, so it keeps the long one apart and loads it again when `brief.at` changes.
+
 Archive = PATCH {archived:true}: kill claude proc + leave record; rail shows under
 "Archived" group; un-archive respawns claude with `--resume <claude.sessionId>`.
 
@@ -229,6 +282,7 @@ list_sessions() → summaries
 set_title({title, session_id?})       set_color({color, session_id?})
 set_status({status, session_id?})     set_metadata({patch, session_id?})  // merge
 set_progress({steps, session_id?})    // null/[] clears
+turn_outcome({outcome:'needs_answer'|'waiting'|'finished', ask?, on?, state_id?})   // once, at the end of a turn; always the caller's own session
 open_tab({type:'url'|'content'|'ext', title, url?, format?, body?, badge?, ext?, tab?, params?, session_id?}) → {tab_id}
 // legacy `compare_url`/`compare` fields are gone
 update_tab({tab_id, …same fields…})   close_tab({tab_id})   activate_tab({tab_id})
