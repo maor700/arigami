@@ -8,7 +8,6 @@ export const strings = {
   'rail.deletePermanently': 'מחיקה לצמיתות',
 
   // ---- Rail.jsx: session row ----
-  'rail.summary': 'הקישו לתקציר',
   'rail.screen': 'המכונה המשותפת',
   'rail.screenConnecting': 'מתחבר…',
   'rail.screenIdle': 'המסך ריק',
