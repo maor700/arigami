@@ -15,15 +15,15 @@ export interface Rewind {
 /** Inclusive. */
 export type Range = [from: number, to: number];
 
-export interface Path {
+export interface Path<R = Rewind> {
   ranges: Range[];
   /** The rewinds the path goes through, oldest first. */
-  rewinds: Rewind[];
+  rewinds: R[];
 }
 
-/** The path from the start of the log to the event `seq`. `rewinds` in log order. */
-export function pathTo(rewinds: Rewind[], seq: number): Path {
-  const path: Path = { ranges: [], rewinds: [] };
+/** The path from the start of the log to the event `seq` (Infinity = the newest one). `rewinds` in log order. */
+export function pathTo<R extends Pick<Rewind, 'seq' | 'toSeq'>>(rewinds: R[], seq: number): Path<R> {
+  const path: Path<R> = { ranges: [], rewinds: [] };
   let at = seq;
   for (let i = rewinds.length - 1; at > 0; i--) {
     while (i >= 0 && rewinds[i].seq > at) i--;
@@ -37,7 +37,7 @@ export function pathTo(rewinds: Rewind[], seq: number): Path {
   return path;
 }
 
-export const inPath = (path: Path, seq: number): boolean => path.ranges.some(([from, to]) => seq >= from && seq <= to);
+export const inPath = (path: Path<unknown>, seq: number): boolean => path.ranges.some(([from, to]) => seq >= from && seq <= to);
 
 /** Is everything that was live when `seq` was the newest event still live? A summary or a kept conversation that covers it is then still true. */
 export function stillLive(rewinds: Rewind[], live: Path, seq: number): boolean {

@@ -7,7 +7,7 @@ import { engineCan, pickEngine, type ConversationPoint, type EngineId } from './
 import { before, inPath, leftAt, ownWords, pathTo, versionOf } from './lib/chat-versions.js';
 import type { ChatEventLike } from './lib/ladder-replay.js';
 import * as sandbox from './lib/sandbox.js';
-import { createSession, getSession, listSessions, patchSession, setEngine, type ClaudeState, type Session } from './state.js';
+import { createSession, getSession, listSessions, patchSession, setEngine, setStanding, titleSourceOf, type ClaudeState, type Session } from './state.js';
 
 const engineOf = (s: Session): EngineId => s.engine || 'claude';
 
@@ -21,9 +21,12 @@ interface Left {
   startsFrom: ClaudeState['startsFrom'];
   threads: Session['engineThreads'];
   ladder: ClaudeState['ladderReplay'];
-  /** The approval and the progress belong to what was said. */
+  /** The approval, the progress, what the agent declared and the summary belong to what was said. */
   review: unknown;
   progress: unknown;
+  outcome: Session['outcome'];
+  brief: Session['brief'];
+  statusSummary: Session['statusSummary'];
 }
 
 const refuse = (code: RefusalCode, message: string): never => { throw new SwitchRefused(code, message); };
@@ -78,6 +81,9 @@ const leaving = (s: Session): Left => ({
   ladder: s.claude.ladderReplay,
   review: (s.metadata as { review?: unknown }).review ?? null,
   progress: s.progress ?? null,
+  outcome: s.outcome ?? null,
+  brief: s.brief ?? null,
+  statusSummary: s.statusSummary ?? null,
 });
 
 const eventAt = (id: string, iso: unknown): number => {
@@ -110,6 +116,18 @@ function sessionAt(s: Session, toSeq: number, to: { startsFrom: NonNullable<Clau
   };
 }
 
+/** The summary of the version that is shown now. Where none is left, the next call writes one from the start (session-brief.ts). */
+function standingAt(s: Session, left?: Left): Parameters<typeof setStanding>[1] {
+  const old = left?.statusSummary ?? s.statusSummary;
+  const summary = old && s.statusSummary ? { ...old, autoUpdate: s.statusSummary.autoUpdate, lang: s.statusSummary.lang } : old; // the switch and the language are the session's
+  const said = (x: { atSeq: number } | null | undefined): boolean => !!x && claude.stillSaid(s.id, x.atSeq);
+  return {
+    outcome: left?.outcome ?? null,
+    brief: left ? left.brief : said(s.brief) ? s.brief : null,
+    statusSummary: summary && !said(summary) ? { ...summary, text: '', tldr: '', atSeq: 0 } : summary,
+  };
+}
+
 /** Moves the live chat to `toSeq`, with the engine to match. Undone when the engine cannot start. */
 function moveTo(s: Session, toSeq: number, mark: { of: number; version: number }, to: Parameters<typeof sessionAt>[2], start: boolean): void {
   const { id } = s;
@@ -128,6 +146,7 @@ function moveTo(s: Session, toSeq: number, mark: { of: number; version: number }
   }
   claude.appendChat(id, { kind: 'rewind', toSeq, ...mark, left });
   patchSession(id, { progress, metadata: { review } });
+  setStanding(id, standingAt(s, to.left));
 }
 
 /** The session goes on from the message, with the new text. What came after it stays as a version. */
@@ -195,7 +214,7 @@ export async function forkSession(id: string, req: { seq: unknown }): Promise<Se
   if (refused) refuse('restricted', refused);
   const md = s.metadata as Record<string, unknown>;
   const n = createSession({
-    title: nextTitle(s.title),
+    ...(titleSourceOf(s) === 'placeholder' ? {} : { title: nextTitle(s.title), titleSource: s.titleSource === 'owner' ? ('owner' as const) : ('auto' as const) }),
     cwd: s.cwd,
     permissionMode: s.claude.permissionMode,
     // A restricted session's branch and worktree are in a repo of its own. The new one gets a repo made from it, as a child would.

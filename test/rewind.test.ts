@@ -132,13 +132,12 @@ test('a message gets the point before it only when the log knows every turn up t
   expect(run(body(1))).toBeNull();
 });
 
-test('a summary that covers cut-off messages is written again from the start', () => {
+test('what covered the cut-off messages is known to be out of date, and the last message is the live one', () => {
   const out = run(
     "const s=st.createSession({engine:'claude',cwd:process.cwd()});const a=say(s.id,'user',{text:'one'});say(s.id,'assistant-text',{text:'1'});const b=say(s.id,'user',{text:'two'});const c=say(s.id,'assistant-text',{text:'2'});" +
-      "st.setStatusSummary(s.id,{text:'old',atSeq:c.seq});await rw.editMessage(s.id,{seq:b.seq,text:'other'});" +
-      "emit([cl.stillSaid(s.id,c.seq),cl.stillSaid(s.id,a.seq),cl.summarizeSession(s.id).sinceSeq,cl.lastUserMessage(s.id)])"
+      "await rw.editMessage(s.id,{seq:b.seq,text:'other'});emit([cl.stillSaid(s.id,c.seq),cl.stillSaid(s.id,a.seq),cl.lastUserMessage(s.id)])"
   );
-  expect(out).toEqual([false, true, 0, 'other']);
+  expect(out).toEqual([false, true, 'other']);
 });
 
 test('an engine that does not start leaves the conversation as it was', () => {

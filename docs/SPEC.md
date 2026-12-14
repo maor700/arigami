@@ -166,6 +166,9 @@ restricted session uses its own engine, in its sandbox, and the cost counts towa
 The conversation is untrusted: it sits in a fence with a random name, and the answer is checked and capped field by field. The name
 changes only when the model says that the goal did. A failed call changes nothing. A late answer is dropped when a newer one exists.
 
+An edit of a message takes out the summary that covers what was cut off, and the next call writes it from the start. Each version of
+the message keeps its own summary and its own declared outcome, and a flip brings them back. An answer that read a cut-off part is dropped.
+
 ```
 POST|PATCH|DELETE /__api/sessions/:id/summary    {lang?:'auto'|'en'|'he', autoUpdate?}   DELETE clears it and stops the calls; POST starts them again
 POST   /__api/sessions/:id/summary/update        a call now (?full=true: from the whole conversation)
@@ -492,8 +495,8 @@ into a scheduled session — memory.ts doesn't know about cron at all.
   broken or of another `VERSION` is deleted and built again. After three failures chat search is off until the host restarts.
 - **It never holds a turn.** `appendChat` only marks the chat. The work runs later, in short slices with pauses.
 - **Deleting a session** takes it out of the results at once, and its words out of the file soon after.
-- **Rewind.** `{ kind: 'rewind', toSeq, version }` leaves out what has a `seq` after `toSeq` and before the marker: `toSeq` is the last
-  message that stays. The rows stay in the index, in `cuts`, so another version can be shown again.
+- **Edited messages.** Only the live version of a conversation is found (docs/ENGINES.md "Editing a message"). The rows of the other
+  versions stay in the index, and its `rewinds` say which rows are live, so a flip back finds them again.
 - **In the cockpit** a click on a hit opens the chat at that message (`jumpToMessage`). An older message is loaded first, and the chat then
   shows the rows around it, with "show later" and "jump to latest" as the way back.
 

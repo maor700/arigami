@@ -23,6 +23,8 @@ export const TIMES = { settle: 5_000, gap: 2 * 60_000, longTurn: 10 * 60_000 };
 export interface BriefDeps {
   /** The chat events after a seq. */
   chat(id: string, since: number): { seq?: number; kind: string; text?: string }[];
+  /** Does the chat still hold everything it held at that seq? An edited message takes what came after it out. */
+  stillSaid(id: string, seq: number): boolean;
   /** How a one-shot about this session has to run (claude.js restrictedText): {} for a Full session. */
   runOptions(id: string): Partial<OneShotOptions>;
   /** The prompt blocks as this session has them, after its agent's layer and its own. */
@@ -174,7 +176,7 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 const previousSummary = (s: Session, full: boolean): { text: string; atSeq: number } => {
-  if (full) return { text: '', atSeq: 0 };
+  if (full || !deps!.stillSaid(s.id, (s.brief || s.statusSummary)?.atSeq ?? 0)) return { text: '', atSeq: 0 };
   if (s.brief) { const { atSeq, at: _at, ...rest } = s.brief; return { text: JSON.stringify(rest), atSeq }; }
   return s.statusSummary ? { text: s.statusSummary.text.slice(0, 4_000), atSeq: s.statusSummary.atSeq } : { text: '', atSeq: 0 };
 };
@@ -266,6 +268,7 @@ async function run(id: string, t: Track, o: RunOptions): Promise<void> {
     // a newer run or a newer summary is there, or the owner cleared it meanwhile
     if (!cur || mine !== t.run) return;
     if ('skipped' in r) return;
+    if (!deps!.stillSaid(id, r.atSeq)) return void (t.again = true); // an edit took out what it read
     if (cur.title !== named) r.answer.title = null; // somebody named it meanwhile
     apply(cur, r, o);
     console.error(`[brief] ${id} ${r.meta.engine}${r.meta.model ? `/${r.meta.model}` : ''} ${r.meta.ms}ms${r.meta.usage ? ` in ${r.meta.usage.input} out ${r.meta.usage.output}${r.meta.usage.costUsd ? ` $${r.meta.usage.costUsd.toFixed(5)}` : ''}` : ''}`);
@@ -311,7 +314,7 @@ export function turnStarted(id: string): void {
   clearTimeout(t.turn);
   // Not started over by a new turn: back-to-back turns would push it away forever.
   if (!t.long) armLong(id, t);
-  if (!s.brief && !s.statusSummary) due(id, 0);
+  if (!s.brief && !s.statusSummary?.text) due(id, 0);
 }
 
 function armLong(id: string, t: Track): void {

@@ -520,11 +520,12 @@ export function appendChat(id, ev) {
   return ev;
 }
 
-/** Writes the chat of a new session from events of another one. */
+/** Writes the chat of a new session from events of another one. Nothing was said in it yet: only the index hears of it. */
 export function importChat(id, events) {
   fs.mkdirSync(CHAT_DIR, { recursive: true });
   fs.writeFileSync(chatFile(id), events.map((e, i) => JSON.stringify({ ...e, seq: i + 1 }) + '\n').join('')); // host-only: the chat log
   tails.delete(id);
+  chatChanged(id, 'user');
 }
 
 // ---- where the engine's own conversation stands ---------------------------------
@@ -3031,6 +3032,7 @@ export function reviewChanges(id, mode) {
 // Session names and summaries (session-brief.ts): what that call needs from here.
 brief.wire({
   chat: getChat,
+  stillSaid,
   runOptions: (id) => restrictedText(id),
   blocks: (s) => layeredBlocks(s.metadata?.agent, s.metadata),
 });

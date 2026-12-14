@@ -263,6 +263,40 @@ test('an approval that was given after the message does not offer a merge any mo
   expect((await H.get(id)).metadata.review.state).toBe('approved');
 }, 30_000);
 
+test('the search finds what the live version says, and a fork as soon as it is there', async () => {
+  const id = await H.start('claude');
+  for (const t of ['quokka start.', 'quokka first.']) await H.say(id, t);
+  const find = async (what: string, want: Record<string, string[]>) => {
+    let got: Record<string, string[]> = {};
+    await until(what, async () => {
+      const r = await H.api('GET', '/search?q=quokka&chats=1');
+      expect(r.status).toBe(200);
+      got = Object.fromEntries(r.json.chats.groups.map((g: any) => [g.sessionId, g.hits.map((h: any) => `${h.before}${h.match}${h.after}`)]));
+      return JSON.stringify(Object.entries(got).sort()) === JSON.stringify(Object.entries(want).sort());
+    }).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify(got)}`); });
+  };
+  await find('both messages', { [id]: ['quokka first.', 'quokka start.'] });
+  await edit(id, 'quokka first.', 'quokka second.');
+  await find('the edited one', { [id]: ['quokka second.', 'quokka start.'] });
+  await flip(id, 'quokka second.', 1);
+  await find('the first version again', { [id]: ['quokka first.', 'quokka start.'] });
+  const fork = (await H.api('POST', `/sessions/${id}/fork`, { seq: await seqOf(id, 'quokka start.') })).json.id;
+  await find('the fork', { [id]: ['quokka first.', 'quokka start.'], [fork]: ['quokka start.'] });
+}, 30_000);
+
+test('what the agent declared, and a failure, belong to their version', async () => {
+  const id = await spoken('claude');
+  const { outcome: _none, ...before } = await H.get(id);
+  expect(before.finishedAt).toBeTruthy();
+  const r = await H.api('POST', `/sessions/${id}/outcome`, { kind: 'needs_answer', ask: 'Which rounding?' });
+  expect(r.status).toBe(200);
+  const was = (await H.get(id)).outcome;
+  await edit(id, 'bravo two.', 'delta instead.');
+  expect((await H.get(id)).outcome ?? null).toBeNull();
+  await flip(id, 'delta instead.', 1);
+  expect((await H.get(id)).outcome).toEqual(was);
+}, 30_000);
+
 test('a client that was away learns that its rows are old; one with nothing to miss gets the new ones', async () => {
   const id = await spoken('claude');
   const last = (await H.chat(id)).at(-1).seq;
