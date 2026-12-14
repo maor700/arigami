@@ -26,7 +26,7 @@ export type StateReason =
 export type StateEvent =
   | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'credential-request' | 'inbox' | 'budget'
   | 'review-approved' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
-  | 'turn-outcome' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'none';
+  | 'turn-outcome' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'subagent' | 'none';
 
 export interface SessionState {
   state: StateName;
@@ -36,6 +36,8 @@ export interface SessionState {
   sourceEvent: StateEvent;
   /** One of the owner's own states: it gives the name, the icon and the colour. `state` still gives the order and the alerts. */
   stateId?: string;
+  /** The helper of this session that asks (lib/subagents.ts). The owner answers it from this session. */
+  subagent?: { id: string; title: string };
 }
 
 export type OutcomeKind = 'needs_answer' | 'waiting' | 'finished';
@@ -52,8 +54,10 @@ export interface StateFacts {
   view: SessionView;
   /** Every pending card, the shown one and the ones behind it. */
   cards?: { kind?: string | null; at?: string | null }[];
-  /** The open permission request or question of the engine. */
-  permission?: { tool: string; at: string } | null;
+  /** The open permission request or question of the engine. `subagent`: one of the engine's own helpers asks it. */
+  permission?: { tool: string; at: string; subagent?: { id: string; title: string } } | null;
+  /** Host-run helpers of this session that wait for the owner: what each of them asks. */
+  helpers?: { state: 'screen' | 'ask' | 'approve'; reason: StateReason; since: string; subagent: { id: string; title: string } }[];
   screenRequest?: { at?: string | null } | null;
   setupRequest?: { at?: string | null } | null;
   /** A sign-in card, or a vault form or field (lib/credentials.ts): the owner fills it, or types it themselves. */
@@ -105,8 +109,8 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   if (v.archived) return { state: 'quiet', reason: 'archived', since: f.updatedAt, sourceEvent: 'none' };
 
   const found: SessionState[] = [];
-  const add = (state: StateName, reason: StateReason, since: string | null | undefined, sourceEvent: StateEvent, stateId?: string) =>
-    void found.push({ state, reason, since: since || ended, sourceEvent, ...(stateId ? { stateId } : {}) });
+  const add = (state: StateName, reason: StateReason, since: string | null | undefined, sourceEvent: StateEvent, stateId?: string, subagent?: SessionState['subagent']) =>
+    void found.push({ state, reason, since: since || ended, sourceEvent, ...(stateId ? { stateId } : {}), ...(subagent ? { subagent } : {}) });
 
   const blocked = v.claudeState === 'awaiting-input';
   // The engine state is checked too: a host that stopped in the middle of a request left it on the record, and nobody waits for it.
@@ -115,9 +119,11 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   if (f.credential) add('approve', f.credential.kind, f.credential.at, 'credential-request');
   if (f.inboxAt) add('approve', 'inbox', f.inboxAt, 'inbox');
   if (f.permission && blocked) {
-    if (f.permission.tool === 'AskUserQuestion') add('ask', 'question', f.permission.at, 'permission-request');
-    else add('approve', 'permission', f.permission.at, 'permission-request');
+    const sub = f.permission.subagent;
+    if (f.permission.tool === 'AskUserQuestion') add('ask', 'question', f.permission.at, 'permission-request', undefined, sub);
+    else add('approve', 'permission', f.permission.at, 'permission-request', undefined, sub);
   }
+  for (const h of f.helpers || []) add(h.state, h.reason, h.since, 'subagent', undefined, h.subagent);
   for (const c of f.cards || []) {
     if (cardAsks(c.kind)) add('ask', 'card', c.at, 'action-card');
     else add('approve', c.kind === 'review' ? 'review' : 'card', c.at, 'action-card');

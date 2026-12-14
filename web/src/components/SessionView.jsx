@@ -4,6 +4,7 @@ import { placeOf } from '../lib/side.js';
 import TabBar from './TabBar.jsx';
 import { ChatModeItems } from './ChatReadingMenu.jsx';
 import { managesProject, resolveTabs, CHANGES_TAB_ID, ORCH_TAB_ID } from './session/tabs.js';
+import { helpersOf } from '../lib/subagents.js';
 import { useActiveTab } from './session/useActiveTab.js';
 import { useKeepAlive } from './session/useKeepAlive.js';
 import TabBody from './session/TabBody.jsx';
@@ -35,9 +36,11 @@ const PLACE = { main: 'col-start-1 row-start-3', side: 'col-start-2 row-start-2 
 export default function SessionView({ session, events, chatLoading, addTabOpen, setAddTabOpen, homeAgent = null, onOpenSession, onEdit, onArchive, onRestore, visible = true }) {
   const tt = useT();
   const project = managesProject(session, useStore());
+  // A session whose workers became helpers is not a project (decision 22), but the plan of its dispatch stays one tab away.
+  const plan = project || helpersOf(session).some((x) => !x.native);
   const tabs = homeAgent
-    ? resolveTabs(session, project).map((tb) => (tb.type === 'session' ? { ...tb, title: tt('agent.surface.homeTitle') } : tb))
-    : resolveTabs(session, project);
+    ? resolveTabs(session, plan).map((tb) => (tb.type === 'session' ? { ...tb, title: tt('agent.surface.homeTitle') } : tb))
+    : resolveTabs(session, plan);
   const { activeTabId, onActivate } = useActiveTab({ session, tabs, visible });
   const side = useSide({ session, tabs, activeTabId, onActivate, project, enabled: !homeAgent });
   const onChat = tabs.find((tb) => tb.id === activeTabId)?.type === 'session';

@@ -9,6 +9,8 @@ import type { ConversationPoint, EngineDriver } from './lib/engine-driver.js';
 import type { Session } from './state.js';
 import { getActiveId, getAccount } from './accounts.js';
 import { openPermission, dismissPermission } from './api.js';
+import { HELPER_ITEMS, onHelperThread, onMainItem } from './codex-subagents.js';
+import { noteHelperTool } from './subagents.js';
 import type { PermissionResult } from './api.js';
 import {
   codexDriver as execDriver,
@@ -560,6 +562,8 @@ function onServerRequest(id: string, st: AppState, j: any): void {
     return;
   }
   const proc = st.proc;
+  // A helper's thread asks: the card says which helper (subagents.ts), and the owner answers it in the session.
+  if (j.params?.threadId && j.params.threadId !== st.threadId) noteHelperTool(id, card.toolUseId, String(j.params.threadId));
   st.requests.set(j.id, card.toolUseId);
   if (card.toolName === 'AskUserQuestion') appendChat(id, { kind: 'tool-use', toolUseId: card.toolUseId, name: 'AskUserQuestion', input: card.input });
   openPermission(id, { ...card, timeoutMs: APPROVAL_TIMEOUT_MS }).then((ans) => {
@@ -588,6 +592,10 @@ function onItemCompleted(id: string, st: AppState, item: any): void {
     }
     case 'contextCompaction':
       appendChat(id, { kind: 'system', text: '⤷ context compacted' });
+      return;
+    case 'subAgentActivity':
+    case 'collabAgentToolCall':
+      onMainItem(id, item, appendChat);
       return;
     default: {
       const meta = st.items.get(String(item.id)) || emitToolUse(id, st, item);
@@ -664,7 +672,7 @@ function appHandleEvent(id: string, raw: unknown): void {
   }
   if (j?.id != null && j.method) return onServerRequest(id, st, j);
   const p = j?.params || {};
-  if (p.threadId && st.threadId && p.threadId !== st.threadId) return; // a sub-agent thread
+  if (p.threadId && st.threadId && p.threadId !== st.threadId) return void onHelperThread(id, j); // a helper's thread (codex-subagents.ts)
   switch (j?.method) {
     case 'thread/started':
       if (p.thread?.id && !st.threadId) setClaude(id, { sessionId: p.thread.id });
@@ -682,6 +690,10 @@ function appHandleEvent(id: string, raw: unknown): void {
         appendChat(id, { kind: 'system', text: '⤷ codex is compacting the context…' });
       }
       if (QUIET_ITEMS.has(item.type)) break;
+      if (HELPER_ITEMS.has(item.type)) {
+        onMainItem(id, item, appendChat);
+        break;
+      }
       emitToolUse(id, st, item);
       break;
     }

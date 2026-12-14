@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { auth } from './auth.js';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { broadcast, emitLocal, subscribe } from './bus.js';
+import { broadcast as busBroadcast, emitLocal, subscribe } from './bus.js';
 import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — no cycle
 import { sessionState, type SessionState, type TurnOutcome } from './session-state.js';
 import { factsOf, forgetFacts } from './session-facts.js';
@@ -21,6 +21,16 @@ import * as funnel from './funnel.js';
 import { forgetChatIndex } from './chat-index.js';
 import { raiseCard, dropCard } from './lib/action-queue.js';
 import type { Card, Cards } from './lib/action-queue.js';
+import { fromHostRun, HELPER_KINDS, masterOf, sortHelpers, stopAll, withAsking, type Subagent } from './lib/subagents.js';
+
+/** A helper's change shows on its session too (lib/subagents.ts): the session's list of helpers, and what it waits for. */
+function broadcast(msg: { type: string; [k: string]: unknown }): void {
+  busBroadcast(msg);
+  if (msg.type !== 'session-updated') return;
+  const master = (msg.session as Session | undefined)?.subagentOf;
+  const p = typeof master === 'string' ? db.sessions.get(master) : null;
+  if (p) busBroadcast({ type: 'session-updated', session: toWireSession(p) });
+}
 
 export { cfg, ensureConfigFile };
 
@@ -275,7 +285,16 @@ interface TabContent {
   badge?: string;
 }
 
-type Tab = TabSession | TabUrl | TabContent;
+/** One helper's conversation (lib/subagents.ts), as a tab of its session. */
+interface TabSubagent {
+  id: string;
+  type: 'subagent';
+  title: string;
+  sub: string;
+  badge?: string;
+}
+
+type Tab = TabSession | TabUrl | TabContent | TabSubagent;
 
 // A published static artifact (A1, server/artifacts.ts). `path` is the
 // host-relative URL of the CURRENT version (`/__artifacts/<id>/`); older
@@ -367,6 +386,11 @@ export interface Session {
   panelCards?: PanelCard[]; // the agent's own cards beside the chat (panel-cards.ts); the wire carries them without `ui`
   panelDismissed?: PanelCards['panelDismissed'];
   sessionState?: SessionState; // wire-only (session-state.ts): computed on every send, never stored
+  // Its helpers (lib/subagents.ts). `engineHelpers` is stored: the engine's own ones. `subagents` is wire-only: those and the
+  // host-run ones, sorted. Two keys, so that a raw record on the socket (a tab broadcast) never replaces the full list.
+  engineHelpers?: Subagent[];
+  subagents?: Subagent[];
+  subagentOf?: string | null; // wire-only: this session is a host-run helper of that one, so the list leaves it out
   color: string;
   status: string;
   cwd: string;
@@ -497,6 +521,7 @@ function load(): void {
       delete (s as any).autoReviewing;
       delete (s as any).summarizing; // transient run flag never survives a restart
       delete s.switchingEngine;
+      if (s.engineHelpers) s.engineHelpers = stopAll(s.engineHelpers, new Date().toISOString()); // the engine that ran them is gone
       // Older builds flagged a host page external over a link in its query.
       for (const t of s.tabs || []) if (t.type === 'url' && isHostPath(t.url || '')) delete t.external;
       db.sessions.set(s.id, s);
@@ -665,7 +690,32 @@ function quotaOf(s: Session, errorAt: string): { quotaBackAt: string | null; swi
   };
 }
 
-export function sessionStateOf(s: Session): SessionState {
+const exists = (id: string): boolean => db.sessions.has(id);
+/** The host-run helpers of a session (lib/subagents.ts), archived ones too. */
+export const hostHelpersOf = (id: string): Session[] => [...db.sessions.values()].filter((c) => masterOf(c, exists) === id);
+const NEEDS_OWNER_STATES = new Set(['screen', 'ask', 'approve']);
+
+/** What the helpers of a session that wait for the owner ask, so that the session shows it (decision 23). */
+function helperAsks(s: Session, depth: number): NonNullable<Parameters<typeof sessionState>[0]['helpers']> {
+  if (depth > 2) return [];
+  return hostHelpersOf(s.id).filter((c) => !c.archived).flatMap((c) => {
+    const st = sessionStateOf(c, depth + 1);
+    return NEEDS_OWNER_STATES.has(st.state)
+      ? [{ state: st.state as 'screen' | 'ask' | 'approve', reason: st.reason, since: st.since, subagent: { id: c.id, title: c.title || c.id } }]
+      : [];
+  });
+}
+
+/** Every helper of a session, on the wire. */
+export function subagentsOf(s: Session): Subagent[] {
+  const host = hostHelpersOf(s.id);
+  const native = s.engineHelpers || [];
+  if (!host.length && !native.length) return [];
+  const asking = factsOf(s.id).permission?.subagent?.id;
+  return sortHelpers([...withAsking(native, s.claude?.state === 'awaiting-input' ? asking || null : null), ...host.map((c) => fromHostRun(c, sessionStateOf(c)))]);
+}
+
+export function sessionStateOf(s: Session, depth = 0): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
   const waitingOn = md.waitingOn || null;
@@ -687,6 +737,7 @@ export function sessionStateOf(s: Session): SessionState {
     },
     cards: pendingCards(s).map((c) => ({ kind: c.kind, at: c.at as string | undefined })),
     permission: live.permission,
+    helpers: helperAsks(s, depth),
     screenRequest: s.claude?.screenRequest,
     setupRequest: s.claude?.setupRequest,
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
@@ -720,7 +771,12 @@ function briefOf(s: Session): Brief | null {
 }
 
 /** One session with nothing left out: the record, and what is computed from it. */
-export const withComputed = (s: Session): Session => ({ ...s, sessionState: sessionStateOf(s), titleSource: titleSourceOf(s), brief: briefOf(s) });
+// Both are sent even when empty: the client merges sessions, so a missing key would keep what it had.
+export function withComputed(s: Session): Session {
+  const helper = HELPER_KINDS.has(String(s.metadata?.kind)) ? { subagentOf: masterOf(s, exists) } : {};
+  const { engineHelpers: _stored, ...rest } = s;
+  return { ...rest, sessionState: sessionStateOf(s), titleSource: titleSourceOf(s), brief: briefOf(s), subagents: subagentsOf(s), ...helper } as Session;
+}
 
 export function toWireSession(s: Session): Session {
   const { brief, panelCards, panelDismissed: _closed, ...computed } = withComputed(s);
@@ -1540,7 +1596,23 @@ export function deleteSession(id: string): boolean {
   persist();
   forgetChatIndex(id);
   broadcast({ type: 'session-deleted', id });
+  // A deleted helper leaves its session's list. The helpers of a deleted session come back to the list, so none is lost.
+  const master = masterOf(s, exists);
+  const p = master ? db.sessions.get(master) : null;
+  if (p) busBroadcast({ type: 'session-updated', session: toWireSession(p) });
+  for (const c of db.sessions.values()) if (c.metadata?.master === id && HELPER_KINDS.has(String(c.metadata?.kind))) busBroadcast({ type: 'session-updated', session: toWireSession(c) });
   return true;
+}
+
+/** The engine's own helpers of a session (lib/subagents.ts), written by the engine drivers only: no PATCH reaches them. */
+export function setSubagents(id: string, fn: (list: Subagent[]) => Subagent[]): void {
+  const s = getSession(id);
+  if (!s) return;
+  const next = fn(s.engineHelpers || []);
+  if (next === s.engineHelpers) return;
+  s.engineHelpers = next;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
 }
 
 // ---- Folders ----------------------------------------------------------------
@@ -1934,6 +2006,7 @@ export function addTab(
     ext,
     tab: extTabId,
     params,
+    sub,
   }: {
     type?: string;
     title?: string;
@@ -1948,10 +2021,13 @@ export function addTab(
     tab?: string;
     /** type 'ext': query params handed to the page */
     params?: Record<string, unknown>;
+    /** type 'subagent': the helper's id */
+    sub?: string;
   } = {}
 ): Tab | null {
   const s = getSession(id);
   if (!s) return null;
+  if (type === 'subagent') return addSubagentTab(s, String(sub || ''), title);
   // EXT: `type:'ext'` is sugar — it is normalised to a url tab pointing at the
   // /__ext mount, so nothing downstream (persistence, WS, the cockpit's url
   // renderer) needs to know a new tab kind exists.
@@ -1999,6 +2075,21 @@ export function addTab(
   s.activeTabId = tab.id;
   touch(s);
   broadcast({ type: 'tab-created', sessionId: id, tab, session: s });
+  return tab;
+}
+
+/** A helper's tab is opened once: asking again shows the one that is there. */
+function addSubagentTab(s: Session, sub: string, title?: string): Tab {
+  const helper = subagentsOf(s).find((x) => x.id === sub);
+  if (!helper) throw new Error(`no such sub-agent: ${sub || '(none)'}`);
+  let tab = s.tabs.find((t): t is TabSubagent => t.type === 'subagent' && t.sub === sub);
+  if (!tab) {
+    tab = { id: 'tab_' + nano(), type: 'subagent', title: String(title || helper.title).slice(0, 120), sub };
+    s.tabs.push(tab);
+    touch(s);
+    // The cockpit decides where it shows: beside the chat or as the open tab. So the active tab stays as it is.
+    broadcast({ type: 'tab-created', sessionId: s.id, tab, session: { ...s, activeTabId: s.activeTabId } });
+  }
   return tab;
 }
 

@@ -7,7 +7,7 @@ export interface LiveFacts {
   /** The error that ended the last turn. */
   error?: { cls: ErrorClass; at: string } | null;
   /** The request the engine waits on. Read only while claude.state is 'awaiting-input', so nobody has to clear it. */
-  permission?: { tool: string; at: string } | null;
+  permission?: { tool: string; at: string; subagent?: { id: string; title: string } } | null;
   accountsExhausted?: boolean;
   budgetExceeded?: boolean;
   /** The state at the last sweep: time alone can change it. */

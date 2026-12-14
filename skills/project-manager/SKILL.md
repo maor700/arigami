@@ -59,9 +59,15 @@ Spawn children with `create_session({ kind: "full", skill, prompt, metadata, tit
   report_to_master."*
 - `{deferred:true, reason:"at-capacity"}` → the fleet cap is full. Do NOT retry
   in a loop; keep the node ready and launch on your next wake.
-- Thin dispatch workers (`kind: "mutating" | "readonly"`) are still available
-  for cheap scans/analysis that don't deserve a full session — see the dispatch
-  skill. Prefer `full` for anything the human will want to review.
+- Only `full` children join the project. Thin dispatch workers
+  (`kind: "mutating" | "readonly"`) are **sub-agents** of the session that
+  starts them: they are not in the project folder or the session list, they show
+  in the "Sub-agents" card of that session's side, they cannot start anything,
+  and they never get more rights than that session. Use them for cheap
+  scans/analysis that don't deserve a full session — see the dispatch skill.
+  Prefer `full` for anything the human will want to review.
+- A `full` child is an ordinary session, so it may start sub-agents of its own.
+  Their results come back through that child, not to you.
 
 ## Communication paths (rigid)
 

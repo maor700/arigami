@@ -1,6 +1,7 @@
 // What really happened since a message, and stays when the owner edits it: an edit moves the conversation, not the world.
 import { getChat } from './claude.js';
 import { listSessions, untildify, type Session } from './state.js';
+import { helperStepsSince } from './subagents.js';
 import { HOST_MARK, list as markedProcesses, ofSession } from './lib/session-procs.js';
 import { isWritten, plainGit } from './lib/written-tree.js';
 import type { ChatEventLike } from './lib/ladder-replay.js';
@@ -48,6 +49,12 @@ export function fromChat(events: ChatEventLike[]): Pick<Aftermath, 'files' | 'co
       const one = /^\[host\] SENT on (.+?), exactly as/.exec(text);
       if (one) sent.push(oneLine(one[1]));
       else if (/^\[host\] The owner approved \d+ of/.test(text)) for (const l of text.split('\n')) if (/ — SENT$/.test(l)) sent.push(oneLine(l.replace(/ — SENT$/, '')));
+      continue;
+    }
+    // The engine's own helpers (subagents.ts): the chat names them in one line, and what they did is in their log.
+    if (e.kind === 'agents') {
+      const titles = Array.isArray(e.titles) ? e.titles : [];
+      for (const t of titles) helpers.push(oneLine(t));
       continue;
     }
     if (e.kind !== 'tool-use') continue;
@@ -117,7 +124,8 @@ async function detached(s: Session, since: number): Promise<string[]> {
 
 export async function aftermath(s: Session, message: { seq?: number; ts?: unknown }): Promise<Aftermath> {
   const since = Number(message.ts) || 0;
-  const said = fromChat((getChat(s.id, message.seq) as ChatEventLike[]) || []);
+  // What the engine's own helpers did is not in the chat (decision 21), but it happened too.
+  const said = fromChat([...((getChat(s.id, message.seq) as ChatEventLike[]) || []), ...(helperStepsSince(s.id, since) as unknown as ChatEventLike[])]);
   const cwd = untildify((s.metadata?.worktree as string) || s.cwd) || '';
   const git = await fromGit(cwd, since);
   const relative = said.files.map((f) => (f.startsWith(`${cwd}/`) ? f.slice(cwd.length + 1) : f));

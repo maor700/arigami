@@ -129,10 +129,12 @@ Every session on the wire (list, WS, `GET /sessions/:id`) carries these. `sessio
 stored. All the others are optional on the record, so an older host starts on the same data.
 
 ```
-sessionState {state, reason, since, sourceEvent, stateId?}
+sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
    state        screen | ask | approve | merge | fail | work | wait | done | quiet, by priority. The first five wait for the owner
    reason       a code the cockpit turns into a sentence (StateReason)
    stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
+   subagent     {id, title}: the helper of the session that waits for the owner (sourceEvent 'subagent' for a helper the host
+                runs, 'permission-request' for one of the engine's). The owner answers it from the session (see "Sub-agents")
                 a spent quota: wait/limit until its known reset time, fail/limit after it or when the time is not known
                 waiting for the owner, all counted: a card (no kind = ask, a kind = approve), a sign-in or vault card (credentialRequest),
                 a permission or question of the engine, a screen or setup request, the daily budget, Inbox messages not decided yet
@@ -193,6 +195,50 @@ GET    /__api/sessions/:id/overview            → {cards:[{id, title, ui, at}]}
 PUT    /__api/sessions/:id/panel-cards/:card   {title, ui}   adds or replaces. 409: a fourth card, or one the owner closed   (the session itself, or a person)
 DELETE /__api/sessions/:id/panel-cards/:card   by the session: takes its card down · by a person: closes it for good
 GET    /__api/sessions/:id/orchestration       → {plan, planError?, children:[{…, outputs:[{id, title, path, at}]}], outputs}     the project view
+```
+
+### Sub-agents (`server/lib/subagents.ts`, `server/subagents.ts`)
+
+A sub-agent (a helper) works for one session, one level below it. It is never a row of the list, it never joins a project, and what
+it needs or finds comes back through its session. There are two sources:
+
+- **The engine's own helpers** (`native: true`), read only. What each engine gives:
+  - Claude: the `Agent` (or `Task`) tool. Its `system` events `task_started`, `task_progress`, `task_updated` and `task_notification`,
+    and the messages with `parent_tool_use_id`, belong to the helper. The helper's id is the id of the Agent call. A helper in the
+    background goes on after the turn. One helper cannot be stopped alone: the engine stops it with the session.
+  - Codex: the main thread's `subAgentActivity` items (started, completed, interrupted) and the notifications of the helper's own thread.
+    The helper's id is its thread id. The title is the agent's name (the last part of `agentPath`): Codex does not send the task.
+  - Gemini (agy): `invoke_subagent` and `browser_subagent`. agy sends only the call and the helper's tool calls, in the same session,
+    with ids `<agent id>:<call id>`. It sends no text of the helper and no end, so a helper ends with the turn that started it, and with
+    helpers in parallel a tool call can be shown under the wrong one.
+- **Helpers the host runs**: `create_session` with `kind: 'mutating' | 'readonly'` and `master`. Each one is a session record with its
+  own worktree, caps, watchdog and `report_to_master`. It is in no folder and does not make its session a project; only `full` children
+  join a project. Older sessions of these kinds show as helpers too. A helper whose session is gone is a list session again.
+
+Rules (both sources):
+- One level. A helper cannot start a session or a helper, and nobody can start one under a helper (403).
+- A helper never gets more rights than its session: its permission mode is the lower of the two, and a restricted session's helper
+  inherits its profile.
+- When a helper asks for a permission or the owner, its session shows `approve` (or `ask`, `screen`) with `sessionState.subagent`.
+  A permission request of an engine's helper carries `subagent` in the chat event, and the owner answers it in the session's chat.
+  A helper the host runs asks in its own conversation, which the cockpit opens from the session.
+- Stopping the session (interrupt) stops its helpers. Archiving or deleting it archives the helpers the host runs (their records and
+  worktrees stay), and marks the engine's helpers `stopped`.
+- The session's chat gets one line, `{kind:'agents', ids, titles}`, when helpers start. What a helper says and does is not in the
+  chat: it is in `CHAT_DIR/<session>.agents.jsonl` (removed with the session).
+
+```
+subagents        [{id, title, state, engine, model, native, now, startedAt, endedAt}]   on every session on the wire; [] when none
+                 state: approve | work | fail | done | stopped, sorted in that order, the newest first in each
+subagentOf?      on a helper the host runs: the id of its session; null when that session is gone (then it is a list session)
+tab              {id, type:'subagent', title, sub}   POST /sessions/:id/tabs {type:'subagent', sub}: reuses an open one, does not select it
+GET    /__api/sessions/:id/subagents             → {subagents}
+GET    /__api/sessions/:id/subagents/:sub        → {subagent, events:[{sub, seq, ts, kind, text?, name?, input?, toolUseId?, content?, isError?}]}
+                                                   for the engine's helper (kind: task | assistant-text | thinking | tool-use | tool-result | report)
+                                                 → {subagent, session} for a helper the host runs (read its chat as a session's)
+POST   /__api/sessions/:id/subagents/:sub/stop   a helper the host runs: interrupts it · the engine's helper: 409 {reason:'native'}
+POST   /__api/sessions/:id/task                  the session may task its own helper, as a project controller tasks its children
+WS     {type:'subagent:<session>', sub, event}   a new step of one of the engine's helpers
 ```
 
 ### Name and summary (`server/session-brief.ts`)
@@ -540,6 +586,9 @@ into a scheduled session — memory.ts doesn't know about cron at all.
   broken or of another `VERSION` is deleted and built again. After three failures chat search is off until the host restarts.
 - **It never holds a turn.** `appendChat` only marks the chat. The work runs later, in short slices with pauses.
 - **Deleting a session** takes it out of the results at once, and its words out of the file soon after.
+- **Sub-agents are not found.** The steps of the engine's helpers are in a file that is not indexed. A helper the host runs is not a
+  list session, so neither its details nor its chat are in the results. What a helper found comes back in its session's replies, and
+  those are found as before. A helper whose session is gone is a list session again, and the search finds it.
 - **Edited messages.** Only the live version of a conversation is found (docs/ENGINES.md "Editing a message"). The rows of the other
   versions stay in the index, and its `rewinds` say which rows are live, so a flip back finds them again.
 - **In the cockpit** a click on a hit opens the chat at that message (`jumpToMessage`). An older message is loaded first, and the chat then

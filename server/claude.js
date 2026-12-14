@@ -65,6 +65,8 @@ import { runClaudeOneShot, runOneShot, sessionEngine } from './lib/oneshot.js';
 import { CLEARED_LINE, heldMessages, sinceCleared } from './lib/engine-switch.js';
 import { inPath, ownWords, pathTo, stillLive, versionOf } from './lib/chat-versions.js';
 import { historyText } from './lib/chat-history.js';
+import { HELPER_TOOLS, onAgentCall, onAgentResult, onHelperMessage, onTaskEvent, onTurnEnd } from './claude-subagents.js';
+import { stopHelpers } from './subagents.js';
 import { appendIncident } from './incidents.js';
 import * as extensions from './extensions.js';
 import * as promptBlocks from './prompt-blocks.js';
@@ -2053,6 +2055,7 @@ const LOST_RE = /No (?:message|conversation) found/i;
 function handleEvent(id, j) {
   switch (j.type) {
     case 'system':
+      if (onTaskEvent(id, j)) break; // the engine's own helpers (claude-subagents.ts)
       // The init event reports mcp_servers / tools / skills — but only fires on
       // the first turn. We merge it with the eager `initialize` handshake
       // (control_response below), which provides commands/agents/models/account
@@ -2098,6 +2101,18 @@ function handleEvent(id, j) {
     }
     case 'assistant':
       if (j.uuid && !j.parent_tool_use_id) notePoint(id, j.session_id, j.uuid);
+      // A helper's message: its tokens count for the turn, but its context is not the session's.
+      if (j.parent_tool_use_id) {
+        noteTurnUsage(id, j.message?.usage, j.message?.id);
+        for (const block of j.message?.content || []) {
+          if (block.type !== 'tool_use' || typeof block.name !== 'string' || !block.name.startsWith('mcp__')) continue;
+          const server = mcpServerForTool(id, block.name);
+          if (server) record(id)?.mcpToolCalls.set(block.id, server);
+          if (block.name.startsWith('mcp__arigami__')) record(id)?.hostToolIds.add(block.id);
+        }
+        onHelperMessage(id, j);
+        break;
+      }
       updateUsage(id, j.message?.usage);
       noteTurnUsage(id, j.message?.usage, j.message?.id);
       for (const block of j.message?.content || []) {
@@ -2123,6 +2138,8 @@ function handleEvent(id, j) {
             record(id)?.hostToolIds.add(block.id);
             continue;
           }
+          // A helper the engine starts: the chat gets one line, and the helper its own view.
+          if (HELPER_TOOLS.has(block.name) && onAgentCall(id, block, getSession(id)?.claude?.model || null, appendChat)) continue;
           appendChat(id, { kind: 'tool-use', toolUseId: block.id, name: block.name, input: block.input });
           if (block.name === 'Bash' && block.input?.run_in_background === true) {
             record(id)?.pendingBg.set(block.id, {
@@ -2154,6 +2171,8 @@ function handleEvent(id, j) {
             hostIds.delete(block.tool_use_id);
             continue;
           }
+          if (j.parent_tool_use_id) continue; // the helper's own step: onHelperMessage below
+          if (onAgentResult(id, block)) continue; // a helper's hand-back
           appendChat(id, {
             kind: 'tool-result',
             toolUseId: block.tool_use_id,
@@ -2174,11 +2193,13 @@ function handleEvent(id, j) {
           }
         }
       }
+      if (j.parent_tool_use_id) onHelperMessage(id, j);
       break;
     case 'stream_event': {
       // live typing: broadcast text deltas but never persist them (the full
       // assistant-text event lands when the message completes)
       const ev = j.event;
+      if (j.parent_tool_use_id) break; // a helper typing: it is not the session's text
       if (ev?.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
         broadcast({ type: `chat:${id}`, event: { kind: 'assistant-text', partial: true, text: ev.delta.text } });
       }
@@ -2188,6 +2209,7 @@ function handleEvent(id, j) {
       if (j.is_error && record(id)?.fork && LOST_RE.test((j.errors || []).join(' '))) break; // it exits now, and the close handler starts over
       if (j.session_id) setClaude(id, { sessionId: j.session_id, state: 'idle' });
       else setClaude(id, { state: 'idle' });
+      onTurnEnd(id, !!j.is_error, getSession(id)?.engineHelpers || []);
       // The turn finished — deliver any listener wakes that were queued while the
       // session was busy. Dynamic import breaks the claude ⇄ listeners cycle.
       import('./listeners.js').then((m) => m.onSessionIdle(id)).catch(() => {});
@@ -3117,6 +3139,7 @@ export function interrupt(id) {
   // stdin is already at EOF while the turn runs, so a write there is a silent
   // no-op, not a fallback). See EngineDriver.interrupt.
   try { pickEngine(getSession(id)).interrupt?.(p); } catch {}
+  stopHelpers(id); // a stopped turn stops the helpers it started (decision 23)
   // Reflect the stop immediately — the user asked to stop, so drop the 'working'
   // badge now instead of relying on a trailing `result` that may not arrive on
   // an interrupt. A `result` that does land just re-sets idle (no-op).
@@ -3131,6 +3154,7 @@ export function interrupt(id) {
 // short-circuits and this cleanup would otherwise never run (leaving stale
 // Allow/Deny cards live for 10 minutes and bg shells shown as running).
 function reapSessionOnExit(id, reason) {
+  stopHelpers(id); // the engine's own helpers die with its process
   expirePendingPermissions(id, reason);
   expirePendingScreenRequests(id, reason);
   detachPendingSetupRequests(id, reason); // F6: cards stay open across a restart

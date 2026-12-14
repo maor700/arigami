@@ -11,6 +11,8 @@ import * as sections from './sections.js';
 import { KIND_OF_GROUP } from './session-state.js';
 import * as brief from './session-brief.js';
 import * as orchestration from './orchestration.js';
+import * as subagents from './subagents.js';
+import { capPermission, HELPER_KINDS, masterOf } from './lib/subagents.js';
 import * as claude from './claude.js';
 import { broadcast, emitLocal } from './bus.js';
 import { cfg, nano, untildify } from './state.js';
@@ -697,9 +699,12 @@ export function openPermission(
       });
     }, ms);
     pendingPermissions.set(requestId, { resolve, timer, sessionId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
-    noteFacts(sessionId, { permission: { tool: toolName, at: new Date().toISOString() } });
+    // One of the engine's own helpers asks: the session shows which one, and the owner answers it here (decision 23).
+    const helper = subagents.helperOfTool(sessionId, toolUseId);
+    const sub = helper ? { subagent: { id: helper.id, title: helper.title } } : {};
+    noteFacts(sessionId, { permission: { tool: toolName, at: new Date().toISOString(), ...sub } });
     state.setClaude(sessionId, { state: 'awaiting-input' });
-    claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
+    claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}), ...sub });
     broadcast({ type: `permission-request:${sessionId}`, requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
   });
 }
@@ -3409,9 +3414,19 @@ async function onArchived(s: any, worktree: boolean): Promise<reap.ReapReport | 
   import('./lib/desktop-control.js').then((m) => m.desktopRelease(id)).catch(() => {});
   sharedDesktop.get().forget(id);
   triggerMemoryEpisode(id, 'archive');
+  await stopHostHelpers(id);
   // The session's processes stop with it — including dev servers the agent detached, which killing the agent alone
   // never reached. Files stay unless the operator asked for the worktree to go.
   return reap.reapSession(s, { processes: true, worktree });
+}
+
+/** Archiving or deleting a session stops the helpers the host runs for it (decision 23). Their records and worktrees stay. */
+async function stopHostHelpers(id: string): Promise<void> {
+  for (const c of state.hostHelpersOf(id)) {
+    if (c.archived) continue;
+    state.patchSession(c.id, { archived: true });
+    await onArchived(c, false).catch((e) => console.error(`[subagents] stopping ${c.id} failed:`, (e as Error).message));
+  }
 }
 
 // A trial run (Settings › Permissions) ends by itself, whatever became of the page that started it — and of this host.
@@ -3429,6 +3444,7 @@ setInterval(() => {
 export async function destroySession(id: string): Promise<reap.ReapReport | null> {
   const s = state.getSession(id);
   if (!s) return null;
+  await stopHostHelpers(id); // they come back to the list, archived: nothing they did is lost
   claude.kill(id);
   expirePendingSetupRequests(id, 'session deleted');
   profiles.revokeShared(id);
@@ -7346,7 +7362,9 @@ export async function handle(
     }
     if (p === '/__api/search' && m === 'GET') {
       if (!maySearch((req as any).auth ?? null) || restrictedCaller(req)) return json(res, { error: 'search is not open to this caller' }, 403);
-      return json(res, search(u.searchParams.get('q') || '', u.searchParams.get('chats') === '1', state.listSessions({ archived: true })));
+      // A helper is not a session of the list, so the search does not find it (docs/SPEC.md "Sub-agents").
+      const exists = (x: string) => !!state.getSession(x);
+      return json(res, search(u.searchParams.get('q') || '', u.searchParams.get('chats') === '1', state.listSessions({ archived: true }).filter((x) => !masterOf(x, exists))));
     }
     // The ticket launcher's plan panel: the worktree, branch and (reserved) port a
     // `provision` launch will get. Re-post with the returned `reservation` to keep
@@ -7393,6 +7411,14 @@ export async function handle(
         if (typeof body.profile === 'object' && 'connections' in body.profile) return json(res, { error: 'connections are set in a named profile, by an admin' }, 403);
       }
       const callerSid = (req as any).auth?.kind === 'session' ? String((req as any).auth.sessionId) : null;
+      // One level (decision 20): a helper starts no session of its own, and nobody starts a child under a helper.
+      {
+        const exists = (x: string) => !!state.getSession(x);
+        const caller = callerSid ? state.getSession(callerSid) : null;
+        const under = body.master ? state.getSession(String(body.master)) : null;
+        if ((caller && masterOf(caller, exists)) || (under && body.kind && masterOf(under, exists)))
+          return json(res, { error: 'a sub-agent cannot start another session or sub-agent: report to the session that started you (report_to_master)' }, 403);
+      }
       // Permissions adjusted for this one session: a policy, so an admin person's alone; only on top of a profile.
       if (body.adjust !== undefined) {
         const bad = adjustRefusal(req, body.adjust, body.profile);
@@ -7447,6 +7473,7 @@ export async function handle(
         body.kind === 'mutating' || body.kind === 'readonly' || body.kind === 'full'
           ? body.kind
           : null;
+      const helperKind = !!body.master && !!kind && HELPER_KINDS.has(kind);
       if (body.master && kind) {
         const wired =
           kind === 'full'
@@ -7454,7 +7481,8 @@ export async function handle(
             : await wireWorker(String(body.master), kind, body);
         if ('deferred' in wired) return json(res, wired); // at-capacity → no session
         body.cwd = wired.cwd;
-        body.permissionMode = wired.permissionMode;
+        // A helper never gets more rights than the session it works for (decision 23).
+        body.permissionMode = kind === 'full' ? wired.permissionMode : capPermission(wired.permissionMode, state.getSession(String(body.master))?.claude?.permissionMode);
         body.metadata = { ...(body.metadata || {}), ...wired.metadata };
         if ((wired.metadata as any)?.forkPending) hostMd.forkPending = (wired.metadata as any).forkPending;
       }
@@ -7515,7 +7543,8 @@ export async function handle(
         // isolated runs, ticket sessions). The dispatch path below still wins
         // when both are given — spawning a master/kind child always lands it
         // in that master's project folder.
-        folderId: body.folderId,
+        // A helper (kind mutating | readonly) is in no folder: it shows in its session, not in the list (decision 22).
+        folderId: helperKind ? undefined : body.folderId,
         folderName: body.master && kind ? undefined : body.folderName,
         // Restricted run mode: only passed when the caller asked for (or is under) one — undefined keeps Full as is.
         ...(body.profile !== undefined && body.profile !== null ? { profile: body.profile } : {}),
@@ -7550,10 +7579,12 @@ export async function handle(
         } catch {}
       }
       if (body.master && kind) {
-        // Spawning children makes the master a project-folder controller; the
-        // new child lands inside its folder (tree mode's replacement).
-        const pf = ensureProjectFolder(String(body.master));
-        if (pf) state.patchSession(s.id, { folderId: pf.id });
+        // A full child makes the master a project-folder controller and lands inside its folder. A helper does neither:
+        // starting a helper must not turn a session into a project (decision 22).
+        if (!helperKind) {
+          const pf = ensureProjectFolder(String(body.master));
+          if (pf) state.patchSession(s.id, { folderId: pf.id });
+        }
         // Auto-arm the worker watchdog (crash/stall backstop) targeting the master.
         try {
           const listeners = await import('./listeners.js');
@@ -7853,7 +7884,8 @@ export async function handle(
       const rmeT = restrictedCaller(req);
       if (rmeT && (from !== rmeT.id || !profiles.mayMessage(rmeT as any, s as any))) return json(res, { error: 'restricted session: it may only task its own children, as itself' }, 403);
       const folder = s.folderId ? state.getFolder(s.folderId as string) : null;
-      if (!folder || folder.controllerSessionId !== from)
+      const ownHelper = masterOf(s, (x) => !!state.getSession(x)) === from; // a session tasks its own helpers
+      if (!ownHelper && (!folder || folder.controllerSessionId !== from))
         return json(
           res,
           { error: `not authorized: session ${id} is not in your project folder` },
@@ -9171,6 +9203,8 @@ export async function handle(
       return json(res, { ok: true, path: real, warning: 'this session now runs that folder\'s git config, hooks, package scripts and binaries with your rights; host-side git there stays sandboxed' });
     }
     if (sub === 'interrupt' && m === 'POST') {
+      // Stopping a session stops the helpers that work for it (decision 23). The engine's own stop with its turn.
+      for (const c of state.hostHelpersOf(id)) if (!c.archived && c.claude?.state !== 'idle') claude.interrupt(c.id);
       return json(res, { ok: claude.interrupt(id) });
     }
     // Kill + respawn the claude proc in place (--resume) — worktree, metadata
@@ -9411,6 +9445,21 @@ export async function handle(
         return json(res, { ok: true, master, warning: `wake failed: ${error.message}` });
       }
       return json(res, { ok: true, master, delivered: 'queued' });
+    }
+    // The helpers of a session (docs/SPEC.md "Sub-agents"): the list, one helper with what it said, and a stop.
+    if (sub === 'subagents' && m === 'GET') return json(res, { subagents: state.subagentsOf(s) });
+    const subm = /^subagents\/([^/]+)(\/stop)?$/.exec(sub);
+    if (subm) {
+      const helper = state.subagentsOf(s).find((x) => x.id === subm[1]);
+      if (!helper) return notFound(res, `no such sub-agent: ${subm[1]}`);
+      if (!subm[2] && m === 'GET')
+        return json(res, { subagent: helper, ...(helper.native ? { events: subagents.helperLog(id, helper.id) } : { session: helper.id }) });
+      if (subm[2] && m === 'POST') {
+        // The engine runs its own helpers inside the session's turn: only stopping the session stops them.
+        if (helper.native) return json(res, { error: 'the engine runs this helper: stop the session to stop it', reason: 'native' }, 409);
+        return json(res, { ok: claude.interrupt(helper.id) });
+      }
+      return notFound(res);
     }
     // Dispatcher: bounded read for the Orchestration tab — the plan + per-child
     // summaries. NEVER reads a worker's chat (the one hard rule).

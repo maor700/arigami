@@ -13,11 +13,15 @@ decision recorded in **§ Decisions**.
 worker *automatically becomes* that worker's master — the host stamps the parent
 on the child at spawn time. "Master" is just "the session that spawned you."
 
-This is **recursive**: a worker that farms out part of *its* subtask becomes a
-master of its own children. The result is a **tree of arbitrary depth**, not one
-master over a flat pool. One skill (`dispatch`) is loaded by whoever orchestrates;
-a session acts master-side toward its children and worker-side toward its parent,
-and can be both at once.
+A worker (`kind: 'readonly' | 'mutating'`) is a **sub-agent** of its master
+(docs/SPEC.md "Sub-agents"): it is not a row of the session list, it is in no
+project folder, and it shows in its master's side, with the engine's own helpers.
+The tree has **one level** of workers: a worker cannot start a session or a
+worker (the host refuses with 403). It reports, and its master splits the work
+again. Only a `full` child joins a project (skills/project-manager), and a `full`
+child is an ordinary session, so it can have workers of its own. One skill
+(`dispatch`) is loaded by whoever orchestrates; a session acts master-side toward
+its workers and worker-side toward its parent.
 
 The master is a **pure orchestrator**: it decomposes, spawns, reads *thin*
 results, decides, and escalates. **It never writes code or resolves conflicts** —
@@ -30,7 +34,7 @@ root session (master)
 ├── worker A  (read-only:  "find all call sites of X")
 ├── worker B  (mutating:   own worktree+branch)        ┐
 ├── worker C  (mutating:   own worktree+branch)        � run in parallel
-│   └── worker C1 (mutating)  ← C dispatched, so C is now a master too
+│   ✗ worker C1             ← refused: a worker reports, the master splits again
 └── integration worker (merges B, C branches; runs gate)  ← spawned when ready
 ```
 
@@ -169,7 +173,17 @@ The host detects the caller via `ARIGAMI_SESSION_ID` and does **all** of:
    + child env; add release to `cleanup`;
 6. spawn with `permission_mode = bypassPermissions` (readonly) or `acceptEdits`
    (mutating) — decision 7;
-7. **auto-arm the worker-watchdog** listener (4.3) targeting the caller.
+7. **auto-arm the worker-watchdog** listener (4.3) targeting the caller;
+8. keep the worker out of the list: no folder, and the master does **not** become
+   a project-folder controller (only a `full` child does that). The wire marks
+   the worker with `subagentOf: <master>`, and the master's `subagents` lists it;
+9. cap its rights: its permission mode is never more than its master's, and a
+   restricted master's worker inherits the master's profile;
+10. refuse a worker as the caller or as `master` (403, one level).
+
+Archiving or deleting the master archives its workers (records and worktrees
+stay); stopping the master stops them. A worker whose master is gone is a list
+session again, so nothing it did is lost.
 
 > Needs a real `git worktree add/remove` helper in `server/git.ts` (none today —
 > only read helpers exist). Caps are **global**, counted across all sessions by
@@ -240,14 +254,19 @@ project view (6.2) renders from this; it **never** reads worker chat.
 - **Worker protocol:** read my `subtask` node → do it (in my worktree if mutating)
   → write artifacts → `report_to_master` with a capped result → **on error or
   block, still report** (never hang on a permission prompt; escalate up instead).
-  If I farm out part of my work, I become a master and aggregate my children into
-  **one** result before reporting up (result bubbling, decision 14).
+  I cannot farm out part of my work (one level, Session UX decision 20): when the
+  subtask is too big, I report `blocked` with a proposed split, and my master
+  spawns the parts.
 
 ---
 
 ## 6. UI
 
 ### 6.1 Rail "Tree" mode (decision 17 = A)
+
+> Since Session UX (decisions 20–23), workers are not rows of the list. They show
+> in the "Sub-agents" card of their master's side, and the chat of the master has
+> one line when they start. The rest of this section is the history.
 
 A third Rail mode beside Active / Grouped-by-status: workers render **indented,
 collapsible, recursively** under their master (walk `metadata.master`), each row
@@ -317,9 +336,10 @@ shows through the existing listener indicators.
 | 12 | Report tool | **Unified, atomic** persist-then-wake |
 | 13 | Packaging | **One skill, role-branched** (single source of contract) |
 | —  | Master model | **Emergent & recursive** — dispatching auto-makes you a master (user correction) |
-| 14 | Recursion | **Nesting allowed, global server caps**, results bubble, at-capacity → deferred |
+| 14 | Recursion | ~~Nesting allowed~~ **One level** since Session UX 20; global server caps, at-capacity → deferred |
 | 15 | Auto-wiring | **Fully automatic host-side** (parent, role, watchdog, port, caps, worktree) |
 | 16 | Build scope | **MVP-then-harden** |
 | 17 | Rail tree | **Third "Tree" mode**, recursive/collapsible |
 | 18 | Orchestration view | **Built-in Orchestration tab**, list-first |
 | 19 | UI phasing | **Full UI in Phase 1** (accept schema-churn rework) |
+| UX 20–23 | Workers as sub-agents | **Not list sessions**: no folder, one level, rights capped by the master, stopped with it, shown in its side |

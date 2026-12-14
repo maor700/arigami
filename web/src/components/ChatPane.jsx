@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Md from './Md.jsx';
 import { loadOlderChat, loadFullChatEvent, chatHasMore, endChatJump, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
@@ -9,6 +9,7 @@ import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
 import ScreenView from './ScreenView.jsx';
 import OpenUICard from './OpenUICard.jsx';
 import { HostCard } from '../openui/host.jsx';
+import { joinAgentLines } from '../lib/subagents.js';
 import { usePrefs, termViewFrom } from '../lib/prefs.js';
 import { hiddenInSimple, isAction, groupHasSubstance } from '../lib/chatMode.js';
 import { agoTime } from '../lib/time.js';
@@ -631,6 +632,9 @@ const Event = memo(function Event({ sessionId, event, live, stale, recap, result
     case 'agent-adopt':
       // UX2: "Adopt agent" — this session took on (or gave back) an agent's identity.
       return <HostCard name="AgentAdoptLine" props={{ event, sessionId }} />;
+    case 'agents':
+      // The session started helpers: one line, and the helpers themselves beside the chat (side/AgentsLine.jsx).
+      return <HostCard name="AgentsLine" props={{ event, sessionId }} />;
     case 'engine-switch':
       return <EngineSwitchLine event={event} />;
     case 'forked':
@@ -695,8 +699,9 @@ function BehindScenesSlot({ sessionId, group, events, results }) {
   return <BehindScenes sessionId={sessionId} group={group} streaming={streaming} results={results} />;
 }
 
-export default function ChatPane({ sessionId, events, working, action, loading, awaiting, mode = 'full' }) {
+export default function ChatPane({ sessionId, events: rows, working, action, loading, awaiting, mode = 'full' }) {
   const t = useT();
+  const events = useMemo(() => joinAgentLines(rows), [rows]);
   // SIMPLE1: 'simple' folds tool activity per turn (see lib/chatMode.js).
   const simple = mode === 'simple';
   // F7: the merge panel keys off metadata.review/merged (wire form is enough).

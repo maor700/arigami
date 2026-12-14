@@ -1,7 +1,7 @@
 // What sits beside the chat. It draws the frame, the list of views and the overview. A tab shown here stays the same element
 // in the same place of the document (SessionView.jsx puts it in this column), so its page never loads again.
 import { useEffect, useRef, useState } from 'react';
-import { Diff, FileText, FolderTree, Globe, Maximize2, NotepadText, PanelRightClose, PanelRightOpen, Plus, X } from 'lucide-react';
+import { Bot, Diff, FileText, FolderTree, Globe, Maximize2, NotepadText, PanelRightClose, PanelRightOpen, Plus, X } from 'lucide-react';
 import { setSide, WIDTH_LIMITS } from '../../lib/side.js';
 import { useT } from '../../lib/i18n.js';
 import { useStore } from '../../lib/store.js';
@@ -12,7 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Tip } from '../ui/tooltip.jsx';
 import Overview from './Overview.jsx';
 
-const ICON = { changes: Diff, orchestration: FolderTree, url: Globe, content: FileText };
+const ICON = { changes: Diff, orchestration: FolderTree, url: Globe, content: FileText, subagent: Bot };
 const BOX = 'col-start-2 row-start-1 row-end-4';
 
 function AddTab({ rest, pin }) {

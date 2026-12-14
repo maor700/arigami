@@ -6,7 +6,7 @@ import { api } from '../../lib/api.js';
 import { confirmDialog } from '../../lib/confirm.js';
 import { engineLabel } from '../../lib/engines.js';
 import { isActive } from '../../lib/ext.js';
-import { goToRequest, openOutput } from '../../lib/go.js';
+import { goToRequest, openHelper, openOutput } from '../../lib/go.js';
 import { t as tNow, useT } from '../../lib/i18n.js';
 import { statusLabel } from '../../lib/status.js';
 import { hasOpenScreenRequest, listenersForSession, useStore } from '../../lib/store.js';
@@ -25,6 +25,7 @@ import { Button } from '../ui/button.jsx';
 import { Tip } from '../ui/tooltip.jsx';
 import { Brief, BriefTools } from './Brief.jsx';
 import MachineCard, { MachineTools } from './MachineCard.jsx';
+import { SubAgentsCard } from './SubAgents.jsx';
 
 /** What the session asks of the owner, with the one thing to do about it. */
 export function NextStep({ session }) {
@@ -32,12 +33,14 @@ export function NextStep({ session }) {
   if (!needsOwner(session)) return null;
   const state = stateOf(session);
   if (state === 'merge') return <div className="mt-2" data-next-step="merge"><MergePanel session={session} dense /></div>;
-  const asked = session.outcome?.ask || session.action?.prompt || reasonText(session.sessionState);
+  // A helper that asks shows its own question, and the button opens the helper when the host runs it.
+  const helper = session.sessionState.subagent && (session.subagents || []).find((x) => x.id === session.sessionState.subagent.id && !x.native);
+  const asked = (!session.sessionState.subagent && (session.outcome?.ask || session.action?.prompt)) || reasonText(session.sessionState);
   const label = state === 'screen' ? 'screen.takeControl' : session.sessionState.reason === 'review' ? 'side.next.review' : 'side.next.show';
   return (
     <div className="mt-2" data-next-step={state}>
       <BidiText as="p" text={asked} className="line-clamp-3 text-sm font-medium text-foreground" />
-      <Button variant={state === 'screen' ? 'primary' : 'outline'} size="sm" className="mt-1.5" onClick={() => goToRequest(session)}>{t(label)}</Button>
+      <Button variant={state === 'screen' ? 'primary' : 'outline'} size="sm" className="mt-1.5" data-next-helper={helper?.id} onClick={() => (helper ? openHelper(session, helper.id) : goToRequest(session))}>{helper ? t('sub.open', { title: helper.title }) : t(label)}</Button>
     </div>
   );
 }
@@ -107,10 +110,11 @@ function Details({ session }) {
 const CORE = {
   brief: { title: 'side.card.brief', Body: BriefCard, Tools: BriefTools },
   machine: { title: 'screen.panelTitle', Body: MachineCard, Tools: MachineTools, when: ({ session, asked }) => !!session.metadata?.screen?.vncPort || hasOpenScreenRequest(session) || asked === 'machine' },
+  agents: { title: 'side.card.subagents', Body: SubAgentsCard, when: ({ session, asked }) => !!session.subagents?.length || asked === 'agents' },
   outputs: { title: 'side.card.outputs', Body: ({ session }) => <OutputList session={session} outputs={publishedBy(session)} />, when: ({ session }) => !!session.artifacts?.length },
   details: { title: 'side.card.details', Body: Details, closed: true },
 };
-const ORDER = ['brief', 'machine', 'own', 'outputs', 'details'];
+const ORDER = ['brief', 'machine', 'agents', 'own', 'outputs', 'details'];
 
 function AgentCardBody({ session, card }) {
   const loaded = useLoaded(`/sessions/${session.id}/overview`, JSON.stringify(session.panelCards));

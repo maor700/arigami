@@ -41,7 +41,8 @@ async function oneShot(prompt: string, answer: (text: string) => void) {
 if (engine === 'claude') {
   if (!argv.includes('--input-format')) await oneShot(await Bun.stdin.text(), (result) => out({ type: 'result', result }));
   else {
-    const turn = lines('claude-stream/turn-haiku.jsonl');
+    // With `<log>.helpers` the turn starts two of Claude's own helpers (Agent tool) in parallel.
+    const turnOf = () => lines(fs.existsSync(`${process.env.REPLAY_LOG}.helpers`) ? 'claude-stream/helpers-haiku.jsonl' : 'claude-stream/turn-haiku.jsonl');
     const point = after('--resume-session-at');
     if (point && fs.existsSync(`${process.env.REPLAY_LOG}.no-flag`)) {
       console.error("error: unknown option '--resume-session-at'");
@@ -62,6 +63,7 @@ if (engine === 'claude') {
     onLine((j) => {
       if (j.type === 'control_request') return out({ type: 'control_response', response: { subtype: 'success', request_id: j.request_id, response: {} } });
       if (j.type !== 'user') return;
+      const turn = turnOf();
       const events = turn.map((e) => ({ ...rename(e, turn[0].session_id, id), ...(e.uuid ? { uuid: crypto.randomUUID() } : {}) }));
       const content: any[] = j.message.content;
       hear(id, content.map((c) => c.text || '').join(''), events.map((e) => e.uuid), { images: content.filter((c) => c.type === 'image').length });

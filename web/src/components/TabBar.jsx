@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, FolderTree, MessageSquare, PanelRight, Plus, Diff, X } from 'lucide-react';
+import { ArrowUpRight, Bot, ChevronDown, FolderTree, MessageSquare, PanelRight, Plus, Diff, X } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { tabSrc } from '../lib/hostUrl.js';
 import { useStore } from '../lib/store.js';
@@ -270,6 +270,7 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
               className={`${tabCls(active)} ${isSession ? 'sticky start-0 z-[1] bg-background md:relative md:z-auto md:bg-transparent md:min-w-0 md:flex-[0_1_auto]' : ''}`}
             >
               {tab.type === 'changes' && <Diff className="size-3.5 shrink-0 text-muted-foreground" />}
+              {tab.type === 'subagent' && <Bot className="size-3.5 shrink-0 text-muted-foreground" />}
               {tab.color && <span className="size-3 shrink-0 rounded-[3px]" style={{ background: tab.color }} />}
               <Truncate text={tabLabel(tab)} className={isSession ? 'min-w-0' : 'max-w-[8.75rem]'} />
               <Badge badge={tab.badge} />
@@ -333,6 +334,8 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
                   <Diff />
                 ) : tab.type === 'orchestration' ? (
                   <FolderTree />
+                ) : tab.type === 'subagent' ? (
+                  <Bot />
                 ) : (
                   <span className="size-3 shrink-0 rounded-[3px]" style={{ background: tab.color || 'var(--hb-faint)' }} />
                 )}
