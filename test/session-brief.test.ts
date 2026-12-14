@@ -122,6 +122,15 @@ describe('when it runs, and what it may change', () => {
     expect(o).toEqual({ afterFail: true, state: 'done', late: 'freshA name', cleared: null, spinning: false });
   });
 
+  test('a name that somebody wrote during the call stays, and the markdown form loads nothing', () => {
+    const o = child(
+      "b.TIMES.settle=5;reply=async()=>{await Bun.sleep(60);return {goalChanged:true,title:'LATE',now:'n',tldr:'t'};};const s=st.createSession({});turn(s.id,'q');await Bun.sleep(20);st.patchSession(s.id,{title:'By the agent',titleSource:'agent'});await until(()=>get(s.id).brief);" +
+        "emit({title:get(s.id).title,md:b.asMarkdown({now:'',tldr:'![x](http://a.example/p.png) <img src=x>',goal:'',done:['[a](http://a.example)'],decided:[],open:[],next:'#482'})})"
+    );
+    expect(o.title).toBe('By the agent');
+    expect(o.md).toBe('!\\[x\\](http://a.example/p.png) \\<img src=x\\>\n\n**Done**\n- \\[a\\](http://a.example)\n\n**What now?** #482');
+  });
+
   test('off per session, off by the two prompts, off for the host: no call; only the name prompt off: the summary still comes', () => {
     const o = child(
       "const {cfg}=await import('./server/lib/config.ts');b.TIMES.settle=5;b.TIMES.gap=0;const go=async()=>{const s=st.createSession({});turn(s.id,'q','a');await Bun.sleep(60);return s.id;};" +

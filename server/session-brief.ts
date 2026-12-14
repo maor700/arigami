@@ -260,11 +260,13 @@ async function run(id: string, t: Track, o: RunOptions): Promise<void> {
   if (shown()) setSummarizing(id, true);
   try {
     const s = getSession(id)!;
+    const named = s.title;
     const r = await call(s, { full: !!o.full, newName: !!o.newName });
     const cur = getSession(id);
     // a newer run or a newer summary is there, or the owner cleared it meanwhile
     if (!cur || mine !== t.run) return;
     if ('skipped' in r) return;
+    if (cur.title !== named) r.answer.title = null; // somebody named it meanwhile
     apply(cur, r, o);
     console.error(`[brief] ${id} ${r.meta.engine}${r.meta.model ? `/${r.meta.model}` : ''} ${r.meta.ms}ms${r.meta.usage ? ` in ${r.meta.usage.input} out ${r.meta.usage.output}${r.meta.usage.costUsd ? ` $${r.meta.usage.costUsd.toFixed(5)}` : ''}` : ''}`);
   } catch (e) {
@@ -294,8 +296,10 @@ function apply(s: Session, r: { answer: Answer; atSeq: number }, o: RunOptions):
 /** The long summary as the markdown that readers of `statusSummary` show. */
 export function asMarkdown(b: Omit<Brief, 'atSeq' | 'at'>): string {
   const he = /[֐-׿]/.test(b.tldr);
-  const part = (label: string, v: string | string[]) => (v.length ? `**${label}**${Array.isArray(v) ? `\n${v.map((x) => `- ${x}`).join('\n')}` : ` ${v}`}` : '');
-  return [b.tldr, part(he ? 'מטרה:' : 'Goal:', b.goal), part(he ? 'נעשה' : 'Done', b.done), part(he ? 'הוחלט' : 'Decided', b.decided), part(he ? 'פתוח' : 'Open', b.open), part(he ? 'מה עכשיו?' : 'What now?', b.next)]
+  // the words may come from a web page: no image to load, no link behind a label
+  const plain = (v: string) => v.replace(/[\\`*_[\]<>]/g, '\\$&');
+  const part = (label: string, v: string | string[]) => (v.length ? `**${label}**${Array.isArray(v) ? `\n${v.map((x) => `- ${plain(x)}`).join('\n')}` : ` ${plain(v)}`}` : '');
+  return [plain(b.tldr), part(he ? 'מטרה:' : 'Goal:', b.goal), part(he ? 'נעשה' : 'Done', b.done), part(he ? 'הוחלט' : 'Decided', b.decided), part(he ? 'פתוח' : 'Open', b.open), part(he ? 'מה עכשיו?' : 'What now?', b.next)]
     .filter(Boolean).join('\n\n');
 }
 
