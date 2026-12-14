@@ -98,7 +98,7 @@ test('a plain machine view opens in Watch with an owner badge and an explicit Ta
   expect(modal).toContain('disabled={!interactive}');
   expect(modal).toContain('(!typed && !enter) || !interactive');
   // "My browser" is opened in order to drive it — it opens already in control
-  expect(read('components/Rail.jsx')).toContain('setScreenModal({ control: true })');
+  expect(read('components/rail/RailFooter.jsx')).toContain('setScreenModal({ control: true })');
   expect(store.setScreenModal).toBeTypeOf('function');
 });
 

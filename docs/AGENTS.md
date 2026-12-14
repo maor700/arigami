@@ -115,7 +115,7 @@ virtual path `agents/<slug>/…`).
 
 ## Web
 
-- **Rail → Team** (`TeamSection` in `Rail.jsx`): collapsible, rendered below folders/free
+- **Rail → Team** (`TeamSection` in `rail/TeamSection.jsx`): collapsible, rendered below folders/free
   sessions and above archived (hidden while searching). Row = emoji avatar in the agent color,
   name, status (`working` when any live session of the agent is mid-turn, else its **work**-session
   count / `idle`), skills line, ⋯ → home / runs / persona. Click → the **agent surface**

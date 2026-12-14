@@ -287,7 +287,7 @@ test('the terminal gear carries the reading group: chat view, text size, directi
 });
 
 test('Triggers and New agent show a visible label; Open in VS Code is a visible Changes button', () => {
-  const rail = read('components/Rail.jsx');
+  const rail = read('components/rail/PendingSection.jsx') + read('components/rail/TeamSection.jsx');
   expect(rail).toContain("<Zap /> <span className=\"capitalize\">{t('rail.triggers')}</span>");
   expect(rail).toMatch(/<Plus \/> <span className="truncate">\{t\('rail\.teamNewAgent'\)/);
   expect(read('components/ChangesTab.jsx')).toContain('data-action="open-editor"');
