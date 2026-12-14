@@ -63,6 +63,8 @@ export function useRailDrag({ layout, enabled, onGroup, onMove }) {
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move'; // show the move cursor, not "no-drop"
   };
+  // An archived session is not in the list: it moves only with its section of the host.
+  const movable = (d) => !!d && d.type !== 'section' && (d.type === 'folder' || layout.sessionById.has(d.id));
   const take = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -74,12 +76,12 @@ export function useRailDrag({ layout, enabled, onGroup, onMove }) {
   // Where a drop on this row would go. Null: it is not a target for what is dragged.
   const zoneOnSession = (e, d, s) => {
     const inFolder = s.folderId && layout.folderById.has(s.folderId);
-    if (!d || d.type === 'section' || d.id === s.id || (d.type === 'folder' && inFolder)) return null;
+    if (!movable(d) || d.id === s.id || (d.type === 'folder' && inFolder)) return null;
     const mine = d.type === 'session' ? layout.sessionById.get(d.id) : null;
     // The middle means "into the folder" or "group with", so it is there only when that would change something.
     return dropZone(e, !!mine && (!inFolder || mine.folderId !== s.folderId));
   };
-  const zoneOnFolder = (e, d, id) => (!d || d.type === 'section' || d.id === id ? null : dropZone(e, d.type === 'session'));
+  const zoneOnFolder = (e, d, id) => (!movable(d) || d.id === id ? null : dropZone(e, d.type === 'session'));
 
   const start = (e, type, id, title) => {
     e.stopPropagation();
@@ -125,12 +127,12 @@ export function useRailDrag({ layout, enabled, onGroup, onMove }) {
     // A heading, and an empty section, take an item: it goes to the start of the section.
     overHead: (e, section) => {
       const d = item.current;
-      if (!enabled || !d || d.type === 'section' || section.system) return;
+      if (!enabled || !movable(d) || section.system) return;
       accept(e);
       mark('section', section.id, 'into');
     },
     dropHead: (e, section) => {
-      if (!item.current || item.current.type === 'section' || section.system) return;
+      if (!movable(item.current) || section.system) return;
       onMove(placeInSection(layout, take(e), section.id, 'start'));
     },
     // The whole section, rows and all, takes another section before or after it.
@@ -147,14 +149,14 @@ export function useRailDrag({ layout, enabled, onGroup, onMove }) {
     },
     listProps: {
       onDragOver: (e) => {
-        if (!enabled || e.target !== e.currentTarget || !item.current || item.current.type === 'section') return;
+        if (!enabled || e.target !== e.currentTarget || !movable(item.current)) return;
         e.preventDefault();
         mark('end', null, 'before');
       },
       onDrop: (e) => {
         if (e.target !== e.currentTarget) return;
         const d = take(e);
-        if (d && d.type !== 'section') onMove(placeInSection(layout, d, layout.ownSections.at(-1).id));
+        if (movable(d)) onMove(placeInSection(layout, d, layout.ownSections.at(-1).id));
       },
     },
   };

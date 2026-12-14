@@ -205,3 +205,10 @@ test('a row shows its pull request; the branch only when the row layout puts it 
     prefs.setPrefs({ rowLayout: null });
   }
 });
+
+test('a Hebrew name in an English list keeps its own direction, so it is cut at its end and not at its start', async () => {
+  const sessions = [{ id: 'h', title: 'תיקון פער של אגורה בין הסל לקבלה בכל הזמנה שיש בה הנחה', metadata: { ticket: 'ACME-214' }, claude: { state: 'idle' } }];
+  const out = await renderRail(sessions);
+  expect(out).toMatch(/dir="rtl" data-row-title=""[^>]*line-clamp-2[^>]*>תיקון פער/);
+});
+
