@@ -18,9 +18,14 @@ export function firstWords(text: string): string {
 const ends = new Map<string, number>(); // session → chat seq of its last finished turn
 
 export function noteChatEvent(id: string, ev: ChatEvent, errorClass: (text: string) => ErrorClass): void {
-  if (ev.kind !== 'user' && ev.kind !== 'result' && ev.kind !== 'error') return;
+  if (!['user', 'result', 'error', 'engine-switch'].includes(ev.kind)) return;
   const s = getSession(id);
   if (!s) return;
+  if (ev.kind === 'engine-switch') {
+    // The failure, or the spent quota, was the former engine's.
+    noteFacts(id, { turnStartedAt: new Date().toISOString(), error: null });
+    return rebroadcast(id);
+  }
   if (ev.kind === 'user') {
     noteFacts(id, { turnStartedAt: new Date().toISOString(), error: null });
     const words = titleSourceOf(s) === 'placeholder' && /^scratch-\d+$/.test(s.title) ? firstWords(String(ev.text || '')) : '';

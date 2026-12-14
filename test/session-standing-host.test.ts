@@ -168,7 +168,7 @@ describe('every engine writes the same events', () => {
           // a turn the engine starts by itself: what the turn before it declared is old
           "ev('assistant-text','more');ev('result','');log();" +
           "ev('user','q2');st.setClaude(id,{state:'working'});st.setClaude(id,{state:'idle'});ev('system','interrupted');log();" +
-          `ev('user','q3');ev('error','${{ claude: 'You have hit your usage limit', codex: 'usage limit reached', gemini: 'RESOURCE_EXHAUSTED: quota exceeded' }[engine]}',{isError:true});log();ev('user','q4');ev('error','x',{isError:true});log();ev('user','q5');log();emit(seen);`,
+          `ev('user','q3');ev('error','${{ claude: 'You have hit your usage limit', codex: 'usage limit reached', gemini: 'RESOURCE_EXHAUSTED: quota exceeded' }[engine]}',{isError:true});log();ev('user','q4');ev('error','x',{isError:true});log();ev('engine-switch');log();emit(seen);`,
         { ARIGAMI_DIR: tmpDir('arigami-standing-e-'), ARIGAMI_PORT: '', ARIGAMI_FUNNEL_QUIET: '1' }
       );
       if (!r.ok) throw new Error(r.error);
