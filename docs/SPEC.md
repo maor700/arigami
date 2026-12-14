@@ -153,7 +153,7 @@ GET    /__api/states                         → {states:[State], icons, colors}
 POST   /__api/states                         {name, group?, when?, icon?, color?} a state of the owner's own (admin, up to 20)
 PATCH  /__api/states/:id                     a system state: name, icon, color, hidden (one that waits for the owner cannot be hidden)
 DELETE /__api/states/:id                     an own state is deleted, a system state gets its first look back; with no id: every system state
-WS     {type:'states', states}
+WS     {type:'states', states} on every change; the `state` message on connect carries `states` too
 ```
 An empty `name` on a system state means the cockpit's own word. `icon` and `color` are tokens from the closed lists. Saved in `states.json`.
 

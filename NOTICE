@@ -25,5 +25,9 @@ This product includes or is derived from the following third-party work:
   separately installed MCP server that Arigami can connect to. It is not
   bundled with this repository. Licensed under the MIT License.
 
+The marks of Claude, Codex and Gemini in the cockpit only say which engine a
+session runs on. They are trademarks of their owners, who do not endorse this
+project.
+
 All other third-party dependencies are pulled from npm at install time and
 retain their own licenses; see each package's LICENSE file under node_modules.
