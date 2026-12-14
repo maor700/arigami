@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
 import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
@@ -428,7 +428,8 @@ function Cockpit() {
   //   to state. Our own pushState/replaceState never fire hashchange, so no loop.
   const firstSync = useRef(true);
   const lastRoute = useRef(routeFromState({ settingsOpen, settingsCat, settingsSection, skillsOpen, brainOpen, agentOpen, agentTab, setupOpen, launcher, previewTicket, selectedId }));
-  useEffect(() => {
+  // A layout effect: the session adds its open tab to this URL in an effect of its own, and a child's effects run first.
+  useLayoutEffect(() => {
     const want = routeFromState({ settingsOpen, settingsCat, settingsSection, skillsOpen, brainOpen, agentOpen, agentTab, setupOpen, launcher, previewTicket, selectedId });
     const cur = '#' + (window.location.hash.replace(/^#/, '') || '/');
     // `#/session/<id>/tab/<tabId>` is SessionView's refinement of our
