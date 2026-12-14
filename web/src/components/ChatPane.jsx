@@ -791,7 +791,7 @@ export default function ChatPane({ sessionId, events, working, action, loading, 
 
   const [target, setTarget] = useState(null);
   useEffect(() => {
-    if (chatJump?.sessionId !== sessionId) return;
+    if (!chatJump || chatJump.sessionId !== sessionId) return;
     const at = events.findIndex((e) => e.seq === chatJump.seq);
     if (at < 0) {
       if (chatJump.ready) endChatJump();
