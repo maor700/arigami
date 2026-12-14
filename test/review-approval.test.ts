@@ -72,13 +72,13 @@ test('fetchPrFacts: reads author, viewer, permission and mergeability through gh
   const run: ra.GhRunner = async (args) => {
     calls.push(args);
     if (fail) return { ok: false, out: 'HTTP 502' };
-    if (args[0] === 'pr') return { ok: true, out: JSON.stringify({ author: { login: 'bob' }, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'develop', headRefOid: 'ff00' }) };
+    if (args[0] === 'pr') return { ok: true, out: JSON.stringify({ author: { login: 'bob' }, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'develop', headRefOid: 'ff00', reviewDecision: 'REVIEW_REQUIRED' }) };
     if (args[0] === 'api') return { ok: true, out: 'alice\n' };
     return { ok: true, out: 'MAINTAIN\n' };
   };
   const ref = ra.prRefOf(PR)!;
   const f = await ra.fetchPrFacts(ref, { run });
-  expect(f).toEqual({ ok: true, author: 'bob', viewer: 'alice', permission: 'MAINTAIN', state: 'OPEN', draft: false, mergeable: 'MERGEABLE', base: 'develop', headSha: 'ff00' });
+  expect(f).toEqual({ ok: true, author: 'bob', viewer: 'alice', permission: 'MAINTAIN', state: 'OPEN', draft: false, mergeable: 'MERGEABLE', base: 'develop', headSha: 'ff00', decision: 'REVIEW_REQUIRED' });
   expect(calls[0]).toEqual(['pr', 'view', '42', '--repo', 'acme/widgets', '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid,reviewDecision']);
   await ra.fetchPrFacts(ref, { run });
   expect(calls.length).toBe(3); // cached

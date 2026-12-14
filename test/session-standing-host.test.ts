@@ -199,3 +199,14 @@ test('a spent quota: waits while its reset is ahead, moves to another account wh
   // the sweep sends the session again once, when time alone changed its state
   expect(r.out[0]).toEqual({ out: ['wait:limit', 'wait:limit', 'fail:limit', 'work:recovering'], sent: ['fail'] });
 });
+
+test('after an approval: only the merge is left, or the reviewers are; never for somebody else’s pull request or an approval that is out of date', () => {
+  const r = runInChild(
+    "const st=await import('./server/state.ts');const f=await import('./server/session-facts.ts');const url='https://github.com/acme/widgets/pull/7';const at='2030-01-01T00:00:00.000Z';" +
+      "const of=(metadata,approval)=>{const s=st.createSession({title:'x',metadata});if(approval)f.noteFacts(s.id,{approval});const x=st.sessionStateOf(s);return x.state+':'+x.reason;};const review={state:'approved',at};const ok={current:true,open:true,reviewers:false};" +
+      "emit([of({branch:'b',review}),of({pr:url,review},ok),of({pr:url,review},{...ok,reviewers:true}),of({pr:url,review},{...ok,current:false}),of({pr:url,review},{...ok,open:false}),of({pr:url,review:{...review,target:'github'}}),of({branch:'b',review,merged:{at}}),of({branch:'b',review:{state:'changes-requested',at}})]);",
+    { ARIGAMI_DIR: tmpDir('arigami-standing-a-'), ARIGAMI_PORT: '', ARIGAMI_FUNNEL_QUIET: '1' }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual(['merge:merge-pending', 'merge:merge-pending', 'wait:reviewers', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle']);
+});
