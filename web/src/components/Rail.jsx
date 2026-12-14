@@ -8,7 +8,8 @@ import { useT } from '../lib/i18n.js';
 import { isSectionOpen, setSectionOpen, useSectionOpen } from '../lib/sectionOpen.js';
 import { openAgent } from './DelegatedLine.jsx';
 import { nextCronFor } from './RoutineList.jsx';
-import { indexWaitingByAgent, inOrder, isListed, matches, nextWaiting, placeOf, railLayout, statusSections, waitsForOwner } from './rail/layout.js';
+import { indexWaitingByAgent, inOrder, isListed, matches, nextWaiting, placeOf, railLayout, statusSections } from './rail/layout.js';
+import { needsOwner } from './session-state/look.js';
 import { step, stepSection } from './rail/moves.js';
 import { dropZone, insertAt, useRailDrag } from './rail/drag.jsx';
 import ResizeHandle from './rail/ResizeHandle.jsx';
@@ -120,7 +121,7 @@ export default function Rail({
   const drag = useRailDrag({ layout, enabled: reordering, onGroup: (target, dragged) => setDialog({ type: 'create', target, dragged }), onMove: move });
   const menu = useRailMenu();
 
-  const waits = inOrder(layout).filter(waitsForOwner).length;
+  const waits = inOrder(layout).filter(needsOwner).length;
   const next = () => {
     const s = nextWaiting({ sessions, folders, sections }, selectedRow);
     if (s) onSelect(s.id);

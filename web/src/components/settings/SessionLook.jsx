@@ -74,6 +74,8 @@ export function BackgroundCall() {
   );
 }
 
+const WHY_NOT = { 'no-quota': 'look.try.noQuota', 'no-delta': 'look.try.nothing' };
+
 // One run of the text as it stands in the editor, on a session of the owner. Nothing is saved.
 function Try({ id, text, session }) {
   const t = useT();
@@ -82,7 +84,7 @@ function Try({ id, text, session }) {
     setOut({ busy: true });
     try {
       const r = await api.post('/prompts/try', { session: session.id, texts: { [id]: text } });
-      setOut(r.skipped ? { error: t(`look.try.${r.skipped === 'no-model' ? 'noEngine' : 'nothing'}`) } : { result: r });
+      setOut(r.skipped ? { error: t(WHY_NOT[r.skipped] || 'look.try.refused') } : { result: r });
     } catch (e) {
       setOut({ error: e?.message || String(e) });
     }

@@ -44,6 +44,8 @@ describe('the layout', () => {
     expect(L.nextWaiting(state, 'k2').id).toBe('c');
     expect(L.nextWaiting(state, 'c').id).toBe('a');
     expect(L.nextWaiting({ ...state, sessions: [sessions[0]] }, 'a')).toBeNull();
+    // the host says what waits, also for an open sign-in card
+    expect(L.nextWaiting({ ...state, sessions: [sessions[0], { id: 'b', claude: { state: 'awaiting-input' } }, { id: 'v', sortOrder: 5, sessionState: { state: 'approve', reason: 'sign-in' } }] }, 'a').id).toBe('v');
   });
   test('the repository: a worktree says its repository, a folder of the host or of the session says nothing', () => {
     const cfg = { defaultCwd: '/work', reposDir: '/work/repos' };

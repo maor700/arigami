@@ -272,6 +272,9 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
       await p.click(p.$('[data-try="session-title"]'));
       expect(p.writes()).toEqual([{ method: 'POST', path: '/prompts/try', body: { session: 'a', texts: { 'session-title': 'Name it well.' } } }]);
       expect(p.$('[data-try-result]').textContent).toContain('Fix the cart');
+      p.host.replies['/prompts/try'] = { skipped: 'no-quota' };
+      await p.click(p.$('[data-try="session-title"]'));
+      expect(p.$('[data-instruction-block="session-title"]').textContent).toContain('The engine has no quota now.');
       // the expert list leaves out what this page edits
       await p.click(p.$('[data-settings-instructions] summary'));
       expect(p.$$('[data-settings-instructions] [data-instruction-block]').map((x) => x.dataset.instructionBlock)).toEqual(['links']);

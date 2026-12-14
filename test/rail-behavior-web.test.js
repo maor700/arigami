@@ -267,7 +267,7 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       session('a', { title: 'Alpha', sortOrder: 0, status: 'In Review' }),
       session('b', { title: 'Beta', sortOrder: 1, status: 'In Progress', folderId: 'f1', metadata: { branch: 'fix/needle' } }),
       session('c', { title: 'Gamma', sortOrder: 2, status: 'zz custom', metadata: { ticket: 'ABC-1' } }),
-      session('d', { title: 'Delta', sortOrder: 3, claude: { state: 'awaiting-input' } }),
+      session('d', { title: 'Delta', sortOrder: 3, claude: { state: 'awaiting-input' }, sessionState: { state: 'ask', reason: 'question' } }),
       session('z', { title: 'Alpha archived', archived: true }),
     ];
     const folders = [folder('f1', { name: 'Needle folder', collapsed: true, sortOrder: 9 })];
@@ -316,7 +316,7 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       expect(rows().filter((x) => x === 'd')).toEqual(['d']);
       await p.click(p.$('[data-rail-next]'));
       expect(location.hash).toBe('#/session/d');
-      await p.pushState({ sessions: sessions().map((x) => ({ ...x, claude: { state: 'idle' } })), folders });
+      await p.pushState({ sessions: sessions().map((x) => ({ ...x, sessionState: { state: 'quiet', reason: 'idle' } })), folders });
       expect(p.$('[data-rail-next]')).toBeNull();
     });
 

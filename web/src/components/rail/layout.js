@@ -1,4 +1,3 @@
-import { needsAttention } from '../../lib/store.js';
 import { needsOwner, sessionTitle } from '../session-state/look.js';
 
 const STATUS_ORDER = ['Booting', 'In Progress', 'In Review', 'Blocked', 'Completed'];
@@ -96,16 +95,13 @@ export function inOrder(layout) {
   }));
 }
 
-/** The host says so in the state. An open sign-in card waits too, until this browser fills it by itself. */
-export const waitsForOwner = (s) => needsOwner(s) || needsAttention(s);
-
 /** The next session that waits for the owner after the open one, from the top again at the end. Null when no other one waits. */
 export function nextWaiting({ sessions, folders, sections }, selectedId) {
   const list = inOrder(railLayout(sessions.filter(isListed), folders, sections));
   const from = list.findIndex((s) => s.id === selectedId);
   for (let i = 1; i <= list.length; i++) {
     const s = list[(from + i + list.length) % list.length];
-    if (s.id !== selectedId && waitsForOwner(s)) return s;
+    if (s.id !== selectedId && needsOwner(s)) return s;
   }
   return null;
 }

@@ -2,9 +2,8 @@ import { memo } from 'react';
 import { ChevronRight, TriangleAlert } from 'lucide-react';
 import { useStoreValue } from '../../lib/store.js';
 import { useT, dirOf } from '../../lib/i18n.js';
-import { ProjectMark, StateWord, nowText, sessionTitle, stateOf, useLook } from '../session-state/index.js';
+import { ProjectMark, StateWord, needsOwner, nowText, sessionTitle, stateOf, useLook } from '../session-state/index.js';
 import { DropLine, GAP } from './drag.jsx';
-import { waitsForOwner } from './layout.js';
 import { Count, MoreButton, ROW_CARD, useHoverTip } from './parts.jsx';
 import { sessionDetails, watchOf } from './SessionRow.jsx';
 
@@ -33,7 +32,7 @@ function FolderRow({ folder, kids, controller, selected, zone, draggable, on }) 
   const agents = useStoreValue((s) => s.agents);
   const listeners = useStoreValue((s) => s.listeners);
   const errored = !open && kids.some((s) => watchOf(listeners, s.id)?.errored);
-  const waiting = open ? 0 : kids.filter(waitsForOwner).length;
+  const waiting = open ? 0 : kids.filter(needsOwner).length;
   // What the fold hides: the names, with the state of the ones that have one.
   const inside = () => (open || !kids.length ? '' : kids.map((s) => `⁨${sessionTitle(s)}⁩${stateOf(s) === 'quiet' ? '' : ` · ${t(`state.${stateOf(s)}`)}`}`).join('\n'));
   const tip = useHoverTip(() => [controller && sessionDetails(controller, { t, agents, watch: watchOf(listeners, controller.id) }), inside()].filter(Boolean).join('\n\n'));

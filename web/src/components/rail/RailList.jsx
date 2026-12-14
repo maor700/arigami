@@ -5,7 +5,8 @@ import FolderRow from './FolderRow.jsx';
 import SessionRow from './SessionRow.jsx';
 import { SectionBox, SectionHeading } from './SectionHeading.jsx';
 import { Count, KIDS_CLS } from './parts.jsx';
-import { parentInfo, repoOf, rowsOf, waitsForOwner } from './layout.js';
+import { needsOwner } from '../session-state/index.js';
+import { parentInfo, repoOf, rowsOf } from './layout.js';
 
 /**
  * One session, with what its place in the list says about it. `row` is the same for every row of one draw:
@@ -77,7 +78,7 @@ export function OwnSection({ section, open, onToggle, plain, row }) {
   return (
     <SectionBox section={section} over={zone} on={on} className={plain ? '' : 'mb-3'}>
       {!plain && (
-        <SectionHeading section={section} open={open} onToggle={onToggle} draggable={draggable} over={zone} on={on} end={!open && <Count waiting={hidden((f) => layout.folderKids.get(f.id) || []).filter(waitsForOwner).length} n={hidden((f) => rowsOf(f, layout)).length} />} />
+        <SectionHeading section={section} open={open} onToggle={onToggle} draggable={draggable} over={zone} on={on} end={!open && <Count waiting={hidden((f) => layout.folderKids.get(f.id) || []).filter(needsOwner).length} n={hidden((f) => rowsOf(f, layout)).length} />} />
       )}
       {open && items.map((x) => (x.type === 'folder' ? <FolderItem key={x.id} folder={x.folder} row={row} /> : <SessionItem key={x.id} session={x.session} row={row} named />))}
       {plain && items.length === 0 && <div className="px-2 py-4 text-center text-xs text-muted-foreground">{t('rail.noActiveSessions')}</div>}
