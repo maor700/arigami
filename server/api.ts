@@ -7,6 +7,7 @@ import { isWin, which, shellArgs, toPosixPath, HOME } from './lib/platform.js';
 import * as state from './state.js';
 import { noteFacts } from './session-facts.js';
 import * as ownStates from './own-states.js';
+import * as sections from './sections.js';
 import { KIND_OF_GROUP } from './session-state.js';
 import * as brief from './session-brief.js';
 import * as orchestration from './orchestration.js';
@@ -4330,6 +4331,7 @@ function ensureProjectFolder(masterId: string) {
   const folder = state.createFolder({
     name: state.uniqueFolderName(master.title || masterId),
     ...(master.sortOrder != null ? { sortOrder: master.sortOrder } : {}),
+    sectionId: master.sectionId,
   });
   state.patchFolder(folder.id, { controllerSessionId: masterId });
   state.patchSession(masterId, { folderId: folder.id });
@@ -4519,6 +4521,44 @@ async function restrictedDesktopGate(req: IncomingMessage, res: ServerResponse, 
   if (!((state.getSession(s.id)?.metadata as any)?.screen as any)?.vncPort)
     return json(res, { error: 'restricted session: this host gives it no display of its own, and it never falls back to the shared desktop' }, 409), true;
   return false;
+}
+
+async function applyRailReorder(body: any): Promise<void> {
+  const moves: any[] = Array.isArray(body?.moves) ? body.moves : [];
+  // Snapshot pre-move membership: dragging a session in/out of a PROJECT
+  // folder changes the controller's authority, so it gets a thin wake.
+  const pre = new Map<string, string | null>(
+    moves.map((mv) => [
+      String(mv.sessionId),
+      state.getSession(String(mv.sessionId))?.folderId || null,
+    ])
+  );
+  state.railReorder(body || {});
+  try {
+    const listeners = await import('./listeners.js');
+    for (const mv of moves) {
+      const sid = String(mv.sessionId);
+      const before = pre.get(sid) || null;
+      const after = state.getSession(sid)?.folderId || null;
+      if (before === after) continue;
+      const sess: any = state.getSession(sid);
+      const label = sess?.metadata?.ticket || sess?.title || sid;
+      const beforeCtl = before ? state.getFolder(before)?.controllerSessionId : null;
+      const afterCtl = after ? state.getFolder(after)?.controllerSessionId : null;
+      if (afterCtl && afterCtl !== sid)
+        listeners.enqueueWake(
+          afterCtl,
+          `adopted: session ${sid} ("${label}") joined your project folder — you can task it now`,
+          `adopt:${sid}`
+        );
+      if (beforeCtl && beforeCtl !== sid && beforeCtl !== afterCtl)
+        listeners.enqueueWake(
+          beforeCtl,
+          `removed: session ${sid} ("${label}") left your project folder — it is no longer yours to task`,
+          `remove:${sid}`
+        );
+    }
+  } catch {}
 }
 
 /** The owner (or anybody signed in) asks, and no session or host token speaks. */
@@ -7142,51 +7182,46 @@ export async function handle(
     if (p === '/__api/folders' && m === 'POST') {
       const body = (await readBody(req)) as any;
       try {
-        return json(res, state.createFolder({ name: body?.name, sortOrder: body?.sortOrder }), 201);
+        return json(res, state.createFolder({ name: body?.name, sortOrder: body?.sortOrder, sectionId: body?.sectionId }), 201);
       } catch (e) {
         if (e instanceof state.FolderNameTakenError) return json(res, { error: e.message, existingId: e.existingId }, 409);
         throw e;
       }
     }
+    // ---- sections of the list (sections.ts) ----
+    if (p === '/__api/sections' || p.startsWith('/__api/sections/')) {
+      if (p === '/__api/sections' && m === 'GET') return json(res, { sections: sections.listSections() });
+      if (!isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+      const sid = decodeURIComponent(p.slice('/__api/sections/'.length));
+      const body = m === 'DELETE' ? {} : (((await readBody(req).catch(() => null)) || {}) as any);
+      const sent = () => broadcast({ type: 'sections-updated', sections: sections.listSections() });
+      try {
+        if (p === '/__api/sections' && m === 'POST') {
+          const section = sections.addSection(body);
+          sent();
+          if (Array.isArray(body.items)) await applyRailReorder({ sections: { [section.id]: body.items }, moves: body.items.filter((x: any) => x?.type === 'session').map((x: any) => ({ sessionId: String(x.id), folderId: null })) });
+          return json(res, { section }, 201);
+        }
+        if (sid && m === 'PATCH') {
+          const section = sections.patchSection(sid, body);
+          if (!section) return notFound(res, 'no such section');
+          sent();
+          return json(res, { section });
+        }
+        if (sid && m === 'DELETE') {
+          const moved = state.deleteSection(sid);
+          return moved ? json(res, { ok: true, moved }) : notFound(res, 'no such section');
+        }
+      } catch (e) {
+        if (e instanceof sections.SectionError) return badRequest(res, e.message);
+        throw e;
+      }
+      return notFound(res);
+    }
     // Atomic drop application (membership + root order + in-folder order) — one
     // broadcast burst, no half-applied drops. Must precede the folder-id matcher.
     if (p === '/__api/rail/reorder' && m === 'POST') {
-      const body = (await readBody(req)) as any;
-      const moves: any[] = Array.isArray(body?.moves) ? body.moves : [];
-      // Snapshot pre-move membership: dragging a session in/out of a PROJECT
-      // folder changes the controller's authority, so it gets a thin wake.
-      const pre = new Map<string, string | null>(
-        moves.map((mv) => [
-          String(mv.sessionId),
-          state.getSession(String(mv.sessionId))?.folderId || null,
-        ])
-      );
-      state.railReorder(body || {});
-      try {
-        const listeners = await import('./listeners.js');
-        for (const mv of moves) {
-          const sid = String(mv.sessionId);
-          const before = pre.get(sid) || null;
-          const after = state.getSession(sid)?.folderId || null;
-          if (before === after) continue;
-          const sess: any = state.getSession(sid);
-          const label = sess?.metadata?.ticket || sess?.title || sid;
-          const beforeCtl = before ? state.getFolder(before)?.controllerSessionId : null;
-          const afterCtl = after ? state.getFolder(after)?.controllerSessionId : null;
-          if (afterCtl && afterCtl !== sid)
-            listeners.enqueueWake(
-              afterCtl,
-              `adopted: session ${sid} ("${label}") joined your project folder — you can task it now`,
-              `adopt:${sid}`
-            );
-          if (beforeCtl && beforeCtl !== sid && beforeCtl !== afterCtl)
-            listeners.enqueueWake(
-              beforeCtl,
-              `removed: session ${sid} ("${label}") left your project folder — it is no longer yours to task`,
-              `remove:${sid}`
-            );
-        }
-      } catch {}
+      await applyRailReorder((await readBody(req)) as any);
       return json(res, { ok: true });
     }
     // Upgrade a folder to a PROJECT folder: spawn a dedicated controller session
