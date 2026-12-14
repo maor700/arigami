@@ -18,7 +18,7 @@ beforeAll(async () => {
   globalThis.location = { origin: 'http://host.test', port: '', pathname: '/', hash: '' };
   globalThis.document = { documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, dir: 'ltr' }, body: {}, querySelector: () => null, addEventListener() {}, removeEventListener() {} };
   globalThis.navigator = { language: 'en-US', userAgent: 'test' };
-  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  globalThis.matchMedia = (q) => ({ matches: !/light/.test(q), addEventListener() {}, removeEventListener() {} }); // a wide screen, not a light theme: prefs.js keeps the theme for the files that run after
   React = (await import(path.join(ROOT, 'web/node_modules/react/index.js'))).default;
   ({ renderToStaticMarkup: render } = await import(path.join(ROOT, 'web/node_modules/react-dom/server.js')));
   prefs = await import(web('lib/prefs.js'));

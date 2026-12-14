@@ -14,7 +14,7 @@ const child = (body: string) => {
       "const pb=await import('./server/prompt-blocks.ts');wire();" +
       'const turn=(id,q,a)=>{c.appendChat(id,{kind:"user",text:q});st.setClaude(id,{state:"working"});if(a===undefined)return;c.appendChat(id,{kind:"assistant-text",text:a});st.setClaude(id,{state:"idle"});c.appendChat(id,{kind:"result",text:""});};' +
       'const get=(id)=>st.getSession(id);' + body,
-    { ARIGAMI_DIR: tmpDir('arigami-brief-'), ARIGAMI_PORT: '', ARIGAMI_BRIEF: '1', ARIGAMI_FUNNEL_QUIET: '1', HOME: tmpDir('arigami-brief-home-') }
+    { ARIGAMI_DIR: tmpDir('arigami-brief-'), ARIGAMI_PORT: '', ARIGAMI_BRIEF: '1', ARIGAMI_FUNNEL_QUIET: '1', ARIGAMI_CLAUDE_BIN: '/bin/cat', ARIGAMI_CODEX_BIN: '/bin/cat', HOME: tmpDir('arigami-brief-home-') }
   );
   if (!r.ok) throw new Error(r.error);
   return r.out[0];
@@ -82,7 +82,7 @@ describe('what goes in and out', () => {
 describe('an edited message', () => {
   // turns one and two, an edit of the second, and a way to run the edit without an engine
   const setup =
-    "process.env.ARIGAMI_CLAUDE_BIN='/bin/cat';const rw=await import('./server/rewind.ts');b.TIMES.settle=5;b.TIMES.gap=0;const s=st.createSession({title:'x',titleSource:'agent',engine:'claude',cwd:process.cwd()});const id=s.id;" +
+    "const rw=await import('./server/rewind.ts');b.TIMES.settle=5;b.TIMES.gap=0;const s=st.createSession({title:'x',titleSource:'agent',engine:'claude',cwd:process.cwd()});const id=s.id;" +
     "const seq=(t)=>c.getChat(id).find((e)=>e.text===t).seq;const done=async()=>{const n=calls.length;c.appendChat(id,{kind:'assistant-text',text:'ok'});st.setClaude(id,{state:'idle'});c.appendChat(id,{kind:'result',text:''});await until(()=>calls.length>n&&!get(id).summarizing);await Bun.sleep(40);};" +
     "reply=(p)=>({goalChanged:false,title:'x',now:'n',tldr:/plum/i.test(p)?'about plums':/pear/i.test(p)?'about pears':'about fruit'});turn(id,'fruit','a');await until(()=>get(id).brief);await Bun.sleep(40);turn(id,'PLUM please','plum it is');await until(()=>get(id).brief.tldr==='about plums');await Bun.sleep(40);";
 

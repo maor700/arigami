@@ -46,7 +46,7 @@ beforeAll(async () => {
     start() {}
     stop() { this.state = 'inactive'; this.onstop?.(); }
   };
-  globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  globalThis.matchMedia = (q) => ({ matches: !/light/.test(q), addEventListener() {}, removeEventListener() {} }); // a wide screen, not a light theme: prefs.js keeps the theme for the files that run after
   globalThis.WebSocket = class { close() {} };
   globalThis.fetch = async (url, init) => {
     const u = String(url);
