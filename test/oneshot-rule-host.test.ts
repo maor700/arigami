@@ -60,7 +60,7 @@ process.stdout.write(JSON.stringify({result:JSON.stringify({episode:'ep',facts:[
   host = spawn('bun', ['--no-env-file', 'server/index.ts'], {
     cwd: ROOT,
     env: {
-      ...process.env, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0',
+      ...process.env, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_BRIEF: '1', ARIGAMI_SCREEN_ENABLED: '0',
       ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_TELEMETRY: '0', ARIGAMI_DEFAULT_CWD: ws, ARIGAMI_SUPERVISOR: '0',
       CLAUDE_CODE_OAUTH_TOKEN: '', COMPOSIO_API_KEY: '', GH_TOKEN: '', GITHUB_TOKEN: '', ARIGAMI_TOKEN: 'inherited', ARIGAMI_SESSION_ID: '',
     },

@@ -44,7 +44,7 @@ out({type:'assistant',message:{role:'assistant',content:[{type:'text',text:'ok'}
   fs.mkdirSync(path.join(dir, 'home'));
   const up = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_BIND: '127.0.0.1', ARIGAMI_AUTH: 'off', ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_FUNNEL_QUIET: '1', ARIGAMI_DEFAULT_CWD: dir, DISPLAY: '' },
+    env: { ...process.env, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_BIND: '127.0.0.1', ARIGAMI_AUTH: 'off', ARIGAMI_BRIEF: '1', ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_FUNNEL_QUIET: '1', ARIGAMI_DEFAULT_CWD: dir, DISPLAY: '' },
   }));
   host = up.host;
   base = `http://127.0.0.1:${up.port}`;
@@ -162,7 +162,7 @@ describe('every engine writes the same events', () => {
   for (const engine of ['claude', 'codex', 'gemini'])
     test(engine, () => {
       const r = runInChild(
-        "const st=await import('./server/state.ts');const c=await import('./server/claude.js');const {cfg}=await import('./server/lib/config.ts');cfg.brief={enabled:false};cfg.supervisor.enabled=false;" +
+        "const st=await import('./server/state.ts');const c=await import('./server/claude.js');const {cfg}=await import('./server/lib/config.ts');cfg.supervisor.enabled=false;" +
           `const s=st.createSession({engine:'${engine}'});const id=s.id;const at=()=>st.toWireSession(st.getSession(id)).sessionState;const ev=(kind,text,x)=>c.appendChat(id,{kind,text,...x});const seen=[];const log=()=>{const a=at();seen.push(a.state+':'+a.reason);};` +
           "ev('user','q');st.setClaude(id,{state:'working'});log();ev('assistant-text','a');st.setStanding(id,{outcome:{kind:'waiting',atSeq:c.chatSeq(id)}});log();st.setClaude(id,{state:'idle'});ev('result','');log();" +
           // a turn the engine starts by itself: what the turn before it declared is old
@@ -188,7 +188,7 @@ test('a manager waits while its sessions are open, and its list entry is sent ag
 
 test('a spent quota: waits while its reset is ahead, moves to another account when there is one, and needs the owner after the reset', () => {
   const r = runInChild(
-    "const st=await import('./server/state.ts');const c=await import('./server/claude.js');const acc=await import('./server/accounts.js');const turns=await import('./server/session-turn.ts');const {cfg}=await import('./server/lib/config.ts');cfg.brief={enabled:false};" +
+    "const st=await import('./server/state.ts');const c=await import('./server/claude.js');const acc=await import('./server/accounts.js');const turns=await import('./server/session-turn.ts');const {cfg}=await import('./server/lib/config.ts');" +
       "const a=acc.addTokenAccount({label:'a',token:'sk-ant-oat01-'+'a'.repeat(40),trusted:true});const s=st.createSession({});const id=s.id;const out=[];const log=()=>{const x=st.sessionStateOf(st.getSession(id));out.push(x.state+':'+x.reason);};" +
       "const inMs=(n)=>new Date(Date.now()+n).toISOString();c.appendChat(id,{kind:'user',text:'q'});acc.quarantine(a.id,inMs(400));c.appendChat(id,{kind:'error',text:'You have hit your usage limit',isError:true});log();" +
       "c.appendChat(id,{kind:'error',text:'All accounts have hit their limit',isError:true});log();turns.noteSweep(id,{});const sent=[];(await import('./server/bus.js')).subscribe(m=>m.type==='session-updated'&&sent.push(m.session.sessionState.state));" +

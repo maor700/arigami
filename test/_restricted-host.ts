@@ -22,7 +22,7 @@ export async function restrictedHost(more: Record<string, string> = {}) {
   const sbx = await sidecar([ws]);
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ sandbox: { engines: { claude: engine, codex: engine } } }));
   const port = await freePort(), base = `http://127.0.0.1:${port}`;
-  const env = { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', LANG: 'C.UTF-8', ...sbx.env, ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: engine, ARIGAMI_SUPERVISOR: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_TELEMETRY: '0', ...more };
+  const env = { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', LANG: 'C.UTF-8', ...sbx.env, ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: engine, ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_TELEMETRY: '0', ...more };
   const host: ChildProcess = spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, env, stdio: 'ignore' });
   const codeFile = path.join(dir, 'run', 'pairing-code');
   await until(async () => fs.existsSync(codeFile) && (await fetch(base + '/__health').catch(() => null))?.ok, 30_000);

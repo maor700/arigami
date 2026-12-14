@@ -48,7 +48,7 @@ async function withHost(env: Record<string, string>, boot: string, body: (h: {
   fs.writeFileSync(path.join(dir, 'mode'), boot);
   const claude = path.join(dir, 'claude.js');
   fs.writeFileSync(claude, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
-  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ...env } }));
+  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ...env } }));
   const base = `http://127.0.0.1:${port}`, ctl = new AbortController();
   const up = async () => (await fetch(base + '/__health', { signal: AbortSignal.timeout(20_000) }).catch(() => null))?.ok;
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);

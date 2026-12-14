@@ -37,7 +37,7 @@ else console.log(a[0]==='ps'?'':'true');
   fs.writeFileSync(path.join(owner, 'f'), 'x'); g('add', '-A'); g('commit', '-qm', 'i'); g('worktree', 'add', '-q', '-b', 'feat', wt);
   const claude = path.join(dir, 'claude.js');
   fs.writeFileSync(claude, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
-  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SANDBOX_EXEC_WARM: '0' } }));
+  const { host, port } = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'pairing', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: claude, ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SANDBOX_EXEC_WARM: '0' } }));
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 300 && !(await fetch(base + '/__health').catch(() => null))?.ok; i++) await Bun.sleep(100);

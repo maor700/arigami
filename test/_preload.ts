@@ -22,6 +22,10 @@ process.env.ARIGAMI_SHIPPED_BUNDLES_DIR = new URL('./fixtures/bundles', import.m
 // signed in to claude / codex must not decide which engine a new session gets (see registerEngineReadiness).
 process.env.ARIGAMI_ENGINE_AUTOPICK = '0';
 
+// A session's first message starts a background call to a small model (server/session-brief.ts). A test must not call the model of
+// whoever runs it, so only the tests about that call turn it on.
+process.env.ARIGAMI_BRIEF = '0';
+
 // A login list must not depend on the everyday Chrome of the machine running the tests (lib/owner-chrome.ts):
 // tests that exercise it point ARIGAMI_OWNER_CHROME at a fixture profile themselves.
 process.env.ARIGAMI_OWNER_CHROME = '0';

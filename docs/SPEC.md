@@ -163,7 +163,7 @@ changes only when the model says that the goal did. A failed call changes nothin
 ```
 POST|PATCH|DELETE /__api/sessions/:id/summary    {lang?:'auto'|'en'|'he', autoUpdate?}   DELETE clears it and stops the calls; POST starts them again
 POST   /__api/sessions/:id/summary/update        a call now (?full=true: from the whole conversation)
-GET|POST /__api/config/brief                     {enabled, engine|null, model|null}      (admin)
+GET|POST /__api/config/brief                     {enabled, engine|null, model|null}      (admin); env ARIGAMI_BRIEF=0|1 wins over `enabled`
 POST   /__api/prompts/try                        {session, texts:{'session-title'?, 'session-brief'?}} → {title, brief, engine, model, ms, usage}   nothing is saved (admin)
 ```
 The three texts are the blocks `session-title`, `session-brief` and `turn-outcome` (docs/INSTRUCTIONS-AND-VAULT.md).

@@ -61,7 +61,7 @@ test('GET /__api/taint?session= describes that folder', async () => {
   const port = await new Promise<number>((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as any).port; s.close(() => res(p)); }); });
   const stub = path.join(dir, 'stub.js'); fs.writeFileSync(stub, `#!${process.execPath}\nsetInterval(()=>{},1e6);\n`, { mode: 0o755 });
   const base = `http://127.0.0.1:${port}`, H = { 'content-type': 'application/json' };
-  const host = spawn('bun', ['server/index.ts'], { cwd: path.resolve(import.meta.dir, '..'), stdio: 'ignore', env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') } });
+  const host = spawn('bun', ['server/index.ts'], { cwd: path.resolve(import.meta.dir, '..'), stdio: 'ignore', env: { PATH: process.env.PATH!, HOME: home, TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') } });
   try {
     for (let i = 0; i < 300 && !(await fetch(base + '/__health').catch(() => null))?.ok; i++) await Bun.sleep(100);
     await fetch(base + '/__api/sessions', { method: 'POST', headers: H, body: JSON.stringify({ title: 'pair', cwd: w, metadata: { worktree: clean } }) });

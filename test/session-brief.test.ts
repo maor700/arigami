@@ -13,7 +13,7 @@ const child = (body: string) => {
       "const pb=await import('./server/prompt-blocks.ts');wire();" +
       'const turn=(id,q,a)=>{c.appendChat(id,{kind:"user",text:q});st.setClaude(id,{state:"working"});if(a===undefined)return;c.appendChat(id,{kind:"assistant-text",text:a});st.setClaude(id,{state:"idle"});c.appendChat(id,{kind:"result",text:""});};' +
       'const get=(id)=>st.getSession(id);' + body,
-    { ARIGAMI_DIR: tmpDir('arigami-brief-'), ARIGAMI_PORT: '', ARIGAMI_FUNNEL_QUIET: '1', HOME: tmpDir('arigami-brief-home-') }
+    { ARIGAMI_DIR: tmpDir('arigami-brief-'), ARIGAMI_PORT: '', ARIGAMI_BRIEF: '1', ARIGAMI_FUNNEL_QUIET: '1', HOME: tmpDir('arigami-brief-home-') }
   );
   if (!r.ok) throw new Error(r.error);
   return r.out[0];
