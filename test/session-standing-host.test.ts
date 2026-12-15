@@ -212,7 +212,7 @@ test('after an approval: only the merge is left, or the reviewers are; never for
   expect(r.out[0]).toEqual(['merge:merge-pending', 'merge:merge-pending', 'wait:reviewers', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle']);
 });
 
-test('every card and request the host raises for the owner counts, as the record holds it', () => {
+test('every card and request the host raises for the owner counts, as the record holds it; the Inbox does not', () => {
   const r = runInChild(
     "const st=await import('./server/state.ts');const at=new Date().toISOString();const of=(patch,claude)=>{const s=st.createSession({});Object.assign(st.getSession(s.id),patch);if(claude)st.setClaude(s.id,claude);const x=st.sessionStateOf(st.getSession(s.id));return x.state+':'+x.reason;};" +
       "const card=(kind)=>of({action:{id:'a',at,prompt:'p',buttons:[],...(kind?{kind}:{})}});" +
@@ -228,7 +228,8 @@ test('every card and request the host raises for the owner counts, as the record
   expect(r.out[0]).toEqual({
     cards: ['ask:card', 'ask:card', 'approve:review', ...Array(8).fill('approve:card')],
     cred: ['approve:sign-in', 'approve:vault', 'approve:vault'],
-    inbox: ['approve:inbox', 'quiet:idle', 'quiet:idle'],
+    // what people wrote often needs no decision, or got one on the service itself: the chat says when the owner is needed
+    inbox: ['quiet:idle', 'quiet:idle', 'quiet:idle'],
     requests: ['screen:screen-request', 'approve:setup'],
   });
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { broadcast as busBroadcast, emitLocal, subscribe } from './bus.js';
 import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — no cycle
-import { sessionState, type SessionState, type TurnOutcome } from './session-state.js';
+import { sessionState, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
 import { factsOf, forgetFacts } from './session-facts.js';
 import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
@@ -380,6 +380,7 @@ export interface Session {
   brief?: Brief | null;
   briefPrefs?: { lang?: 'en' | 'he'; off?: true } | null;
   outcome?: TurnOutcome | null; // how the agent said its last turn ended; a new turn clears it
+  chatOutcome?: ChatOutcome | null; // how the chat says its last turn ended (session-brief.ts); a new turn, or the end of one, clears it
   ownerState?: { stateId: string; at: string } | null; // one of the owner's own states, set by hand until the next turn
   finishedAt?: string | null; // when the last turn ended well
   seenAt?: string | null; // when the owner last opened the session
@@ -741,7 +742,6 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     screenRequest: s.claude?.screenRequest,
     setupRequest: s.claude?.setupRequest,
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
-    inboxAt: (s.inbox?.items || []).filter((i) => i.signal && !i.settled).map((i) => i.createdAt).sort()[0] || null,
     approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
     waitsForReviewers: !!live.approval?.reviewers,
     recovers: cfg.supervisor?.enabled !== false,
@@ -752,6 +752,7 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     finishedAt: s.finishedAt,
     seenAt: s.seenAt,
     outcome: s.outcome,
+    chatOutcome: s.chatOutcome,
     ownerState: s.ownerState,
     heldTurnAt: (s.pendingPrompts || []).find((p) => p.turn)?.createdAt,
     playsNext: !!s.promptAutoPlay && playablePrompts(s).length > 0 && !s.action && s.claude?.state === 'idle',
@@ -1318,7 +1319,7 @@ export function setSummarizing(id: string, on: boolean): Session | null {
  * The host's own write of the fields the state and the list entry are made of. `updatedAt` stays: the supervisor reads it
  * as "the session moved", and opening a session or renaming it is not that.
  */
-export function setStanding(id: string, patch: Partial<Pick<Session, 'title' | 'titleSource' | 'brief' | 'outcome' | 'ownerState' | 'finishedAt' | 'seenAt' | 'statusSummary' | 'panelCards' | 'panelDismissed'>>): Session | null {
+export function setStanding(id: string, patch: Partial<Pick<Session, 'title' | 'titleSource' | 'brief' | 'outcome' | 'chatOutcome' | 'ownerState' | 'finishedAt' | 'seenAt' | 'statusSummary' | 'panelCards' | 'panelDismissed'>>): Session | null {
   const s = getSession(id);
   if (!s) return null;
   Object.assign(s, patch);

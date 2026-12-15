@@ -18,7 +18,6 @@ export const strings = {
   'state.reason.setup': 'חסר חיבור',
   'state.reason.sign-in': 'כניסה לחשבון מחכה לך',
   'state.reason.vault': 'פרט מהכספת מחכה לך',
-  'state.reason.inbox': 'הודעות מחכות להחלטה שלך',
   'state.reason.over-budget': 'התקציב היומי נגמר',
   'state.reason.merge-pending': 'אישרת. נשאר למזג',
   'state.reason.turn-failed': 'הסבב נכשל',
