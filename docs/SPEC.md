@@ -137,9 +137,16 @@ sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
                 runs, 'permission-request' for one of the engine's). The owner answers it from the session (see "Sub-agents")
                 a spent quota: wait/limit until its known reset time, fail/limit after it or when the time is not known
                 waiting for the owner, all counted: a card (no kind = ask, a kind = approve), a sign-in or vault card (credentialRequest),
-                a permission or question of the engine, a screen or setup request, the daily budget, Inbox messages not decided yet
+                a permission or question of the engine, a screen or setup request, the daily budget. The Inbox tab is not a source:
+                its messages often need no decision, or got one on the service itself
+                a turn that ended: what the chat says (chatOutcome, sourceEvent 'chat') decides over what the agent declared;
+                until the chat is read, the declaration (or nothing: 'done' until seen) holds. While a turn runs, neither counts
 titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
 outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
+chatOutcome?    {kind, ask?, on?, atSeq, at}   how the chat says the last turn ended (the background call of the name and the
+                summary reads it). atSeq = the end of that turn. A new turn, or the end of one, clears it. Shown like `outcome`:
+                `ask` or `on` is the line of the row. At the start of the host, sessions that are not archived, stand idle and
+                ended a turn in the last 7 days get the call for it, one after the other (not with ARIGAMI_BRIEF=0)
 ownerState?     {stateId, at}   set by hand; a new turn clears it
 finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
 brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
@@ -256,8 +263,14 @@ engine, in its sandbox, and the cost counts toward its caps.
 The conversation is untrusted: it sits in a fence with a random name, and the answer is checked and capped field by field. The name
 changes only when the model says that the goal did. A failed call changes nothing. A late answer is dropped when a newer one exists.
 
+When a turn ended since the last call, the same call also says where it stands for the owner (`chatOutcome`): `needs_answer` with
+`ask` when the last agent message asks the owner to choose, decide, approve or reply; `waiting` with `on` when it waits for something
+else; or `finished`. These rules are fixed in the code, not a block of the owner, because the state reads them. When nothing new is
+there to name or to summarize, the call asks only this, with the prose of the last turn. The answer counts only while that turn is
+still the last one.
+
 An edit of a message takes out the summary that covers what was cut off, and the next call writes it from the start. Each version of
-the message keeps its own summary and its own declared outcome, and a flip brings them back. An answer that read a cut-off part is dropped.
+the message keeps its own summary, its own declared outcome and what its chat said, and a flip brings them back. An answer that read a cut-off part is dropped.
 
 ```
 POST|PATCH|DELETE /__api/sessions/:id/summary    {lang?:'auto'|'en'|'he', autoUpdate?}   DELETE clears it and stops the calls; POST starts them again

@@ -2,7 +2,7 @@
 import { test, expect, describe } from 'bun:test';
 import { runInChild } from './_child.js';
 import { tmpDir } from './_tmp.js';
-import { buildPrompt } from '../server/session-brief.ts';
+import { buildPrompt, lastTurn, readAnswer } from '../server/session-brief.ts';
 
 const child = (body: string) => {
   const r = runInChild(
@@ -213,4 +213,94 @@ describe('when it runs, and what it may change', () => {
     );
     expect(o).toEqual({ engine: 'codex', sandboxed: 'SANDBOX', cwd: '/own', tokens: true, stopped: true, more: 0 });
   });
+});
+
+describe('where a turn that ended stands, as the chat says it', () => {
+  const ASKS = "{goalChanged:false,title:'x',now:'n',tldr:'t',goal:'',done:[],decided:[],open:[],next:'',standing:'needs_answer',ask:'Upgrade the seat or buy a Pro account?',on:'the CI'}";
+  const asked = (p: string) => p.includes('# Where the last turn stands');
+
+  test('the call reads the turn and decides over the declaration; until it answers, the declaration holds; a new turn clears it', () => {
+    const o = child(
+      "b.TIMES.settle=5;b.TIMES.gap=0;const s=st.createSession({title:'x',titleSource:'agent'});const id=s.id;turn(id,'q','a');await until(()=>get(id).brief);await Bun.sleep(40);" +
+        `let free;const held=new Promise((r)=>{free=r;});reply=async(p)=>{await held;return ${ASKS};};const n=calls.length;` +
+        "c.appendChat(id,{kind:'user',text:'fix the billing'});st.setClaude(id,{state:'working'});c.appendChat(id,{kind:'assistant-text',text:'I wait for your decision: upgrade the seat or a Pro account'});" +
+        "st.setStanding(id,{outcome:{kind:'finished',atSeq:c.chatSeq(id)}});st.setClaude(id,{state:'idle'});const end=c.appendChat(id,{kind:'result',text:''}).seq;" +
+        "await until(()=>calls.length>n);const before=st.sessionStateOf(get(id));free();await until(()=>get(id).chatOutcome);const w=st.toWireSession(get(id));" +
+        "const p=calls[n].prompt;const schema=calls[n].opts.json.properties.standing;" +
+        "turn(id,'go on');const cleared=[get(id).chatOutcome,st.sessionStateOf(get(id)).state];" +
+        "reply=()=>({goalChanged:false,title:'x',now:'n',tldr:'t',standing:'finished',ask:'',on:''});const m=calls.length;c.appendChat(id,{kind:'assistant-text',text:'Done.'});st.setClaude(id,{state:'idle'});c.appendChat(id,{kind:'result',text:''});" +
+        "await until(()=>get(id).chatOutcome);const fin=st.sessionStateOf(get(id));" +
+        "emit({before:[before.state,before.reason,before.sourceEvent],after:[w.sessionState.state,w.sessionState.reason,w.sessionState.sourceEvent],chat:w.chatOutcome,end,rules:/choose, decide, approve/.test(p),turn:p.includes('AGENT: I wait for your decision'),schema,cleared,fin:[fin.state,fin.sourceEvent],brief:get(id).brief.tldr});c.killAll()"
+    );
+    expect(o.before).toEqual(['done', 'finished', 'turn-outcome']);
+    expect(o.after).toEqual(['ask', 'needs-answer', 'chat']);
+    expect(o.chat).toMatchObject({ kind: 'needs_answer', ask: 'Upgrade the seat or buy a Pro account?', atSeq: o.end });
+    expect(o.chat.on).toBeUndefined();
+    expect([o.rules, o.turn]).toEqual([true, true]);
+    expect(o.schema).toEqual({ type: 'string', enum: ['needs_answer', 'waiting', 'finished'] });
+    expect(o.cleared).toEqual([null, 'work']);
+    expect(o.fin).toEqual(['done', 'chat']);
+    expect(o.brief).toBe('t');
+  });
+
+  test('an answer about a turn that is no longer the last one is dropped', () => {
+    const o = child(
+      "b.TIMES.settle=5;b.TIMES.gap=0;const s=st.createSession({title:'x',titleSource:'agent'});const id=s.id;turn(id,'q','a');await until(()=>get(id).brief);await Bun.sleep(40);" +
+        `let free;const held=new Promise((r)=>{free=r;});reply=async(p)=>{await held;return ${ASKS};};const n=calls.length;` +
+        "turn(id,'which plan?','Pick one: A or B?');await until(()=>calls.length>n);turn(id,'A');free();await Bun.sleep(80);emit([get(id).chatOutcome,st.sessionStateOf(get(id)).state]);c.killAll()"
+    );
+    expect(o).toEqual([null, 'work']);
+  });
+
+  test('nothing new to name or to summarize: the call asks only where the turn stands, with the whole turn', () => {
+    const o = child(
+      "b.TIMES.settle=100000;b.TIMES.gap=0;const s=st.createSession({title:'x',titleSource:'agent'});const id=s.id;turn(id,'pick a plan','A or B?');b.forget(id);" +
+        "const brief={now:'n',tldr:'KEPT',goal:'',done:[],decided:[],open:[],next:'',atSeq:c.chatSeq(id),at:''};st.setStanding(id,{brief});" +
+        "reply=()=>({standing:'needs_answer',ask:'A or B?',on:''});b.refresh(id);await until(()=>get(id).chatOutcome);" +
+        "const n=calls.length;b.refresh(id);await Bun.sleep(60);" +
+        "emit({fields:calls[0].opts.json.required,turn:calls[0].prompt.includes('OWNER: pick a plan')&&calls[0].prompt.includes('AGENT: A or B?'),added:calls[0].prompt.includes('Added since'),brief:get(id).brief.tldr,state:st.sessionStateOf(get(id)).state,again:calls.length-n})"
+    );
+    expect(o).toEqual({ fields: ['standing', 'ask', 'on'], turn: true, added: false, brief: 'KEPT', state: 'ask', again: 0 });
+  });
+
+  test('a turn that runs, or one that failed, is not asked about', () => {
+    const o = child(
+      "b.TIMES.settle=5;b.TIMES.gap=0;const s=st.createSession({});const id=s.id;turn(id,'first message');await until(()=>calls.length);const first=calls[0].prompt;" +
+        "const n=calls.length;c.appendChat(id,{kind:'assistant-text',text:'trying'});c.appendChat(id,{kind:'result',text:'boom',isError:true});st.setClaude(id,{state:'idle'});await Bun.sleep(30);b.refresh(id,{manual:true});await until(()=>calls.length>n);" +
+        "emit([first.includes('# Where the last turn stands'),calls[n].prompt.includes('# Where the last turn stands'),get(id).chatOutcome??null]);c.killAll()"
+    );
+    expect(o).toEqual([false, false, null]);
+  });
+
+  test('at the start of the host: sessions that are idle and ended a turn in the last 7 days get the call, one after the other', () => {
+    const o = child(
+      "const {cfg}=await import('./server/lib/config.ts');b.TIMES.settle=100000;b.TIMES.gap=0;let active=0,max=0;" +
+        "reply=async(p)=>{active++;max=Math.max(max,active);await Bun.sleep(20);active--;return {standing:'needs_answer',ask:'A or B?',on:''};};" +
+        "const mk=()=>{const s=st.createSession({title:'x',titleSource:'agent'});turn(s.id,'q','A or B?');b.forget(s.id);return s.id;};" +
+        "const fresh=mk(),fresh2=mk(),archived=mk(),working=mk(),known=mk(),off=mk();" +
+        "get(archived).archived=true;st.setClaude(working,{state:'working'});st.setStanding(known,{chatOutcome:{kind:'finished',atSeq:c.chatSeq(known),at:''}});st.setBriefOff(off,true);" +
+        "const old=st.createSession({title:'x',titleSource:'agent'}).id;const ts=Date.now()-8*86400000;for(const [kind,text] of [['user','q'],['assistant-text','A or B?'],['result','']])c.appendChat(old,{kind,text,ts});b.forget(old);get(old).updatedAt=new Date(ts).toISOString();" +
+        "const none=st.createSession({}).id;" +
+        "const n=await b.catchUp();const got=[fresh,fresh2,archived,working,known,off,old,none].map((id)=>get(id).chatOutcome?.kind??null);" +
+        "const only=calls.every((x)=>x.opts.json.required.join()==='standing,ask,on');" +
+        "st.setStanding(fresh,{chatOutcome:null});b.TIMES.gap=60000;const inGap=await b.catchUp();b.TIMES.gap=0;cfg.brief={enabled:false};const offHost=await b.catchUp();cfg.brief={};const back=await b.catchUp();" +
+        "emit({n,got,max,only,inGap,offHost,back,spinning:!!get(fresh).summarizing})"
+    );
+    expect(o).toEqual({ n: 2, got: ['needs_answer', 'needs_answer', null, null, 'finished', null, null, null], max: 1, only: true, inGap: 0, offHost: 0, back: 1, spinning: false });
+  });
+});
+
+test('the answer about the turn: one of three kinds, its text capped, and only the text of its kind', () => {
+  const ask = { name: null, brief: null, standing: { turn: '' } };
+  const read = (v: unknown, a: any = ask) => { try { return readAnswer(JSON.stringify(v), a).standing; } catch (e) { return (e as Error).message; } };
+  expect(read({ standing: 'needs_answer', ask: `x‮${'y'.repeat(400)}`, on: 'z' })).toEqual({ kind: 'needs_answer', ask: `x ${'y'.repeat(297)}…` });
+  expect(read({ standing: 'waiting', ask: 'q', on: 'the CI' })).toEqual({ kind: 'waiting', on: 'the CI' });
+  expect(read({ standing: 'finished', ask: 'q', on: 'w' })).toEqual({ kind: 'finished' });
+  expect(read({ standing: 'approve' })).toBe('the answer has no standing');
+  // with a summary, a bad standing only leaves the state to the declaration
+  expect(read({ standing: 'merge', now: 'n', tldr: 't' }, { ...ask, brief: { rules: '', previous: '' } })).toBeNull();
+  expect(lastTurn([{ seq: 1, kind: 'user' }, { seq: 2, kind: 'assistant-text' }, { seq: 3, kind: 'result', ts: 9 }, { seq: 4, kind: 'system' }])).toEqual({ from: 1, end: 3, ts: 9 });
+  expect(lastTurn([{ seq: 3, kind: 'result' }, { seq: 4, kind: 'user' }])).toBeNull();
+  expect(lastTurn([{ seq: 3, kind: 'result', isError: true }])).toBeNull();
+  expect(lastTurn([{ seq: 2, kind: 'tool-use' }])).toBeUndefined();
 });

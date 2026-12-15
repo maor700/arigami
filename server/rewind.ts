@@ -25,6 +25,7 @@ interface Left {
   review: unknown;
   progress: unknown;
   outcome: Session['outcome'];
+  chatOutcome?: Session['chatOutcome'];
   brief: Session['brief'];
   statusSummary: Session['statusSummary'];
 }
@@ -82,6 +83,7 @@ const leaving = (s: Session): Left => ({
   review: (s.metadata as { review?: unknown }).review ?? null,
   progress: s.progress ?? null,
   outcome: s.outcome ?? null,
+  chatOutcome: s.chatOutcome ?? null,
   brief: s.brief ?? null,
   statusSummary: s.statusSummary ?? null,
 });
@@ -123,6 +125,7 @@ function standingAt(s: Session, left?: Left): Parameters<typeof setStanding>[1] 
   const said = (x: { atSeq: number } | null | undefined): boolean => !!x && claude.stillSaid(s.id, x.atSeq);
   return {
     outcome: left?.outcome ?? null,
+    chatOutcome: left?.chatOutcome ?? null,
     brief: left ? left.brief : said(s.brief) ? s.brief : null,
     statusSummary: summary && !said(summary) ? { ...summary, text: '', tldr: '', atSeq: 0 } : summary,
   };

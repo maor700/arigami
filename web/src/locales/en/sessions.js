@@ -18,7 +18,6 @@ export const strings = {
   'state.reason.setup': 'A connection is missing',
   'state.reason.sign-in': 'A sign-in waits for you',
   'state.reason.vault': 'A detail from your vault waits for you',
-  'state.reason.inbox': 'Messages wait for your decision',
   'state.reason.over-budget': 'The daily budget is spent',
   'state.reason.merge-pending': 'You approved it. The merge is left',
   'state.reason.turn-failed': 'The turn failed',

@@ -1,5 +1,6 @@
 // The one answer to "where does this session stand", for the list, the side, the search and the alerts.
-// Pure: facts in, SessionState out. The facts are host events. An agent only declares how its turn ended (turn_outcome).
+// Pure: facts in, SessionState out. The facts are host events. Whether a turn that ended waits for the owner is said by the
+// chat: the background call reads it (session-brief.ts), and until it answers, what the agent declared (turn_outcome) holds.
 import { classify, type SessionView, type Thresholds } from './supervisor.js';
 
 /** By priority: when two apply, the first one shows. */
@@ -14,7 +15,7 @@ export const needsOwner = (s: StateName): boolean => NEEDS_OWNER.has(s);
 export type StateReason =
   | 'screen-request'
   | 'question' | 'card' | 'needs-answer'
-  | 'permission' | 'review' | 'setup' | 'over-budget' | 'sign-in' | 'vault' | 'inbox'
+  | 'permission' | 'review' | 'setup' | 'over-budget' | 'sign-in' | 'vault'
   | 'merge-pending'
   | 'turn-failed' | 'limit' | 'auth' | 'process-died' | 'escalated'
   | 'turn' | 'queued' | 'recovering'
@@ -24,9 +25,9 @@ export type StateReason =
   | 'idle' | 'archived';
 
 export type StateEvent =
-  | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'credential-request' | 'inbox' | 'budget'
+  | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'credential-request' | 'budget'
   | 'review-approved' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
-  | 'turn-outcome' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'subagent' | 'none';
+  | 'turn-outcome' | 'chat' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'subagent' | 'none';
 
 export interface SessionState {
   state: StateName;
@@ -48,6 +49,14 @@ export interface TurnOutcome {
   on?: string;
   atSeq: number;
 }
+/** How the chat says the last turn ended, read by the background call. `atSeq`: the end of the turn it read. */
+export interface ChatOutcome {
+  kind: OutcomeKind;
+  ask?: string;
+  on?: string;
+  atSeq: number;
+  at: string;
+}
 
 export interface StateFacts {
   /** What supervisor.classify() reads. The "owed to a human" flags are ignored here: the facts below carry them with their kind. */
@@ -62,8 +71,6 @@ export interface StateFacts {
   setupRequest?: { at?: string | null } | null;
   /** A sign-in card, or a vault form or field (lib/credentials.ts): the owner fills it, or types it themselves. */
   credential?: { kind: 'sign-in' | 'vault'; at?: string | null } | null;
-  /** Messages from people that wait for the owner's decision before anything goes back (the Inbox tab). */
-  inboxAt?: string | null;
   /** The owner approved, and the merge is theirs to press. */
   approvedAt?: string | null;
   /** The approved pull request still needs somebody else. */
@@ -81,6 +88,8 @@ export interface StateFacts {
   finishedAt?: string | null;
   seenAt?: string | null;
   outcome?: TurnOutcome | null;
+  /** Only about the last turn that ended: a new turn, or the end of one, clears it. */
+  chatOutcome?: ChatOutcome | null;
   /** A state the owner set by hand. It holds until the next turn. */
   ownerState?: { stateId: string; at: string } | null;
   /** A turn the host keeps until a slot is free (profile-limits.ts). */
@@ -117,7 +126,6 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   if (f.screenRequest && blocked) add('screen', 'screen-request', f.screenRequest.at, 'screen-request');
   if (f.setupRequest) add('approve', 'setup', f.setupRequest.at, 'setup-request');
   if (f.credential) add('approve', f.credential.kind, f.credential.at, 'credential-request');
-  if (f.inboxAt) add('approve', 'inbox', f.inboxAt, 'inbox');
   if (f.permission && blocked) {
     const sub = f.permission.subagent;
     if (f.permission.tool === 'AskUserQuestion') add('ask', 'question', f.permission.at, 'permission-request', undefined, sub);
@@ -152,12 +160,16 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
 
   const unseen = !!f.finishedAt && !(f.seenAt && f.seenAt >= f.finishedAt);
   // A declaration says how the turn ended, so it counts only once the turn did.
-  const o = running ? null : f.outcome;
-  const group = o?.stateId ? groupOf(o.stateId) : null;
-  if (o) {
-    const state = group ? BY_GROUP[group] : BY_KIND[o.kind];
-    const kind = group ? KIND_OF_GROUP[group] : o.kind;
-    if (state !== 'done' || unseen) add(state, KIND_REASON[kind], f.finishedAt, 'turn-outcome', group ? o.stateId : undefined);
+  const said = running ? null : f.outcome;
+  const heard = running ? null : f.chatOutcome;
+  const group = said?.stateId ? groupOf(said.stateId) : null;
+  const saidKind = said && (group ? KIND_OF_GROUP[group] : said.kind);
+  // The chat decides. The agent's own declaration stays only where it agrees, because it can name one of the owner's states.
+  if (heard && heard.kind !== saidKind) {
+    if (heard.kind !== 'finished' || unseen) add(BY_KIND[heard.kind], KIND_REASON[heard.kind], f.finishedAt, 'chat');
+  } else if (said) {
+    const state = group ? BY_GROUP[group] : BY_KIND[said.kind];
+    if (state !== 'done' || unseen) add(state, KIND_REASON[saidKind!], f.finishedAt, 'turn-outcome', group ? said.stateId : undefined);
   } else if (unseen && !running) add('done', 'turn-ended', f.finishedAt, 'turn-end');
 
   // A manager that answered the owner is "done" until they read it, and goes back to "waits for its sessions" after.
