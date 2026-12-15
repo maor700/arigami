@@ -29,13 +29,13 @@ export function noteChatEvent(id: string, ev: ChatEvent, errorClass: (text: stri
   if (ev.kind === 'rewind') {
     // How the last turn ended was about another version of the conversation. A flip has no message after it, so it is said here.
     noteFacts(id, { turnStartedAt: null, error: null });
-    setStanding(id, { outcome: null, ownerState: null, finishedAt: null });
+    setStanding(id, { outcome: null, chatOutcome: null, ownerState: null, finishedAt: null });
     return;
   }
   if (ev.kind === 'user') {
     noteFacts(id, { turnStartedAt: new Date().toISOString(), error: null });
     const words = titleSourceOf(s) === 'placeholder' && /^scratch-\d+$/.test(s.title) ? firstWords(String(ev.text || '')) : '';
-    if (words || s.outcome || s.ownerState || s.finishedAt) setStanding(id, { outcome: null, ownerState: null, finishedAt: null, ...(words ? { title: words, titleSource: 'placeholder' as const } : {}) });
+    if (words || s.outcome || s.chatOutcome || s.ownerState || s.finishedAt) setStanding(id, { outcome: null, chatOutcome: null, ownerState: null, finishedAt: null, ...(words ? { title: words, titleSource: 'placeholder' as const } : {}) });
     brief.turnStarted(id);
     return;
   }
@@ -50,7 +50,8 @@ export function noteChatEvent(id: string, ev: ChatEvent, errorClass: (text: stri
   // An engine can start a turn by itself, with no message: what was declared before the last turn ended is about an older turn.
   const stale = !!s.outcome && s.outcome.atSeq < (ends.get(id) || 0);
   ends.set(id, ev.seq);
-  setStanding(id, { finishedAt: new Date().toISOString(), ...(stale ? { outcome: null } : {}) });
+  // What the chat said was about the turn before: the background call reads this one.
+  setStanding(id, { finishedAt: new Date().toISOString(), chatOutcome: null, ...(stale ? { outcome: null } : {}) });
   brief.turnEnded(id);
   if (awaitsMerge(s)) void import('./api.js').then((m) => m.approvalContext(getSession(id))).catch(() => {});
 }

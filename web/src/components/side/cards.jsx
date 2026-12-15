@@ -20,7 +20,7 @@ import { RestrictedBadge } from '../permissions/ProfileBits.jsx';
 import { useSessionAccount } from '../session/HeaderMenu.jsx';
 import { ListenersPanel } from '../session/Listeners.jsx';
 import { useExtFrame } from '../session/useExtFrame.js';
-import { Ago, needsOwner, reasonText, stateOf } from '../session-state/index.js';
+import { Ago, needsOwner, reasonText, saidOutcome, stateOf } from '../session-state/index.js';
 import { Button } from '../ui/button.jsx';
 import { Tip } from '../ui/tooltip.jsx';
 import { Brief, BriefTools } from './Brief.jsx';
@@ -35,7 +35,7 @@ export function NextStep({ session }) {
   if (state === 'merge') return <div className="mt-2" data-next-step="merge"><MergePanel session={session} dense /></div>;
   // A helper that asks shows its own question, and the button opens the helper when the host runs it.
   const helper = session.sessionState.subagent && (session.subagents || []).find((x) => x.id === session.sessionState.subagent.id && !x.native);
-  const asked = (!session.sessionState.subagent && (session.outcome?.ask || session.action?.prompt)) || reasonText(session.sessionState);
+  const asked = (!session.sessionState.subagent && (saidOutcome(session)?.ask || session.action?.prompt)) || reasonText(session.sessionState);
   const label = state === 'screen' ? 'screen.takeControl' : session.sessionState.reason === 'review' ? 'side.next.review' : 'side.next.show';
   return (
     <div className="mt-2" data-next-step={state}>

@@ -643,6 +643,14 @@ server.listen(cfg.port, cfg.bind, () => {
   } catch (e) {
     console.error('[host] auto-play boot kick failed:', (e as Error)?.message);
   }
+  // The last turns that ended before a background call read them get their answer (session-brief.ts). It waits until
+  // the start of the host is over, so that these calls do not slow it.
+  setTimeout(() => {
+    import('./session-brief.js')
+      .then((m) => m.catchUp())
+      .then((n) => { if (n) console.log(`[host] ${n} session(s): the chat of the last turn was read`); })
+      .catch((e: any) => console.error('[host] the chats of the last turns were not read:', e?.message));
+  }, 30_000).unref?.();
   import('./api.js')
     .then((m: any) => m.reportInterruptedBatches())
     .catch((e: any) => console.error('[host] interrupted outbound batches:', e?.message));

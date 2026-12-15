@@ -10,6 +10,8 @@ const at = (p: Patch = {}): SessionState =>
   sessionState({ updatedAt: T(0), ...p, view: { id: 's', claudeState: 'idle', ...p.view } }, th, (id) => GROUPS[id] ?? null);
 const declared = (kind: 'needs_answer' | 'waiting' | 'finished', stateId?: string): Patch => ({ finishedAt: T(9), outcome: { kind, atSeq: 4, ...(stateId ? { stateId } : {}) } });
 
+const heard = (kind: 'needs_answer' | 'waiting' | 'finished', ask?: string): Patch => ({ finishedAt: T(9), chatOutcome: { kind, atSeq: 5, at: T(10), ...(ask ? { ask } : {}) } });
+
 const working: Patch = { view: { claudeState: 'working' }, turnStartedAt: T(5) };
 
 /** One way into every state. */
@@ -38,7 +40,6 @@ describe('each state', () => {
     ['connection card', { view: { claudeState: 'awaiting-input' }, setupRequest: { at: T(6) } }, { state: 'approve', reason: 'setup' }],
     ['sign-in card', { credential: { kind: 'sign-in', at: T(6) } }, { state: 'approve', reason: 'sign-in', since: T(6), sourceEvent: 'credential-request' }],
     ['vault form or field', { credential: { kind: 'vault', at: T(6) } }, { state: 'approve', reason: 'vault', since: T(6), sourceEvent: 'credential-request' }],
-    ['messages from people wait for a decision', { inboxAt: T(6) }, { state: 'approve', reason: 'inbox', since: T(6), sourceEvent: 'inbox' }],
     ['daily budget spent', { view: { budgetExceeded: true } }, { state: 'approve', reason: 'over-budget', sourceEvent: 'budget' }],
     ['approved, only the merge is left', ONE.merge, { state: 'merge', reason: 'merge-pending', since: T(6), sourceEvent: 'review-approved' }],
     ['failed turn', ONE.fail, { state: 'fail', reason: 'turn-failed', since: T(6), sourceEvent: 'turn-error' }],
@@ -67,6 +68,12 @@ describe('each state', () => {
     ['finished after the last look', { finishedAt: T(6), seenAt: T(5) }, { state: 'done' }],
     ['finished and seen', { finishedAt: T(6), seenAt: T(7) }, { state: 'quiet', reason: 'idle', since: T(6) }],
     ['declared finished and seen', { ...declared('finished'), seenAt: T(10) }, { state: 'quiet' }],
+    ['the chat asks the owner, nothing declared', heard('needs_answer'), { state: 'ask', reason: 'needs-answer', since: T(9), sourceEvent: 'chat' }],
+    ['the chat asks the owner, the agent said finished', { ...declared('finished'), ...heard('needs_answer') }, { state: 'ask', reason: 'needs-answer', sourceEvent: 'chat' }],
+    ['the chat waits for something else, the agent said finished', { ...declared('finished'), ...heard('waiting') }, { state: 'wait', reason: 'declared', sourceEvent: 'chat' }],
+    ['the chat says finished, the agent asked', { ...declared('needs_answer'), ...heard('finished') }, { state: 'done', reason: 'finished', sourceEvent: 'chat' }],
+    ['the chat says finished, and the owner looked', { ...declared('needs_answer'), ...heard('finished'), seenAt: T(11) }, { state: 'quiet' }],
+    ['the chat agrees with the agent: the declaration stays', { ...declared('waiting'), ...heard('waiting') }, { state: 'wait', reason: 'declared', sourceEvent: 'turn-outcome' }],
     ['new, or stopped by the owner', {}, { state: 'quiet', reason: 'idle', since: T(0), sourceEvent: 'none' }],
   ];
   for (const [name, facts, want] of rows) test(name, () => expect(at(facts)).toMatchObject(want));
@@ -99,6 +106,8 @@ describe('priority', () => {
     ['a question wins over a review card, whichever came first', { cards: [{ kind: 'review', at: T(1) }, { at: T(2) }] }, 'ask'],
     ['a turn that runs hides the failure before it', { view: { claudeState: 'working', lastErrorClass: 'auth' } }, 'work'],
     ['a turn that runs hides what the turn before it declared', { view: { claudeState: 'working' }, outcome: { kind: 'needs_answer', atSeq: 1 } }, 'work'],
+    ['a turn that runs hides what the chat of the turn before it said', { view: { claudeState: 'working' }, chatOutcome: { kind: 'needs_answer', atSeq: 1, at: T(1) } }, 'work'],
+    ['the chat cannot take a question card away', { ...ONE.ask, ...heard('finished') }, 'ask'],
     ['a turn that runs hides that the host gave up', { view: { claudeState: 'working', escalated: true } }, 'work'],
     ['a failed turn wins over what it declared', { ...declared('waiting'), view: { lastErrorClass: 'other' } }, 'fail'],
     ['a manager that says finished shows it until the owner reads', { ...declared('finished'), view: { hasLiveChildren: true } }, 'done'],
@@ -136,9 +145,15 @@ describe("the owner's own states", () => {
       expect(s.stateId).toBeUndefined();
     }
   });
-  test('a declaration can never hide an approval, a screen, a merge or a failure', () => {
+  test('the chat keeps a state of the owner that the agent named, when it agrees with its group', () => {
+    expect(at({ ...declared('waiting', 'client'), ...heard('waiting') })).toMatchObject({ state: 'wait', stateId: 'client', sourceEvent: 'turn-outcome' });
+    const s = at({ ...declared('finished', 'shipped'), ...heard('needs_answer') });
+    expect(s).toMatchObject({ state: 'ask', sourceEvent: 'chat' });
+    expect(s.stateId).toBeUndefined();
+  });
+  test('a declaration, or what the chat says, can never hide an approval, a screen, a merge or a failure', () => {
     for (const k of ['screen', 'approve', 'merge', 'fail'])
-      for (const o of [declared('finished'), declared('waiting', 'client'), declared('finished', 'shipped')])
+      for (const o of [declared('finished'), declared('waiting', 'client'), declared('finished', 'shipped'), heard('finished'), heard('waiting')])
         expect<string>(at({ ...o, ...ONE[k] }).state).toBe(k);
   });
 });

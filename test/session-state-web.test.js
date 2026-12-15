@@ -67,6 +67,14 @@ describe('the line that says what is going on', () => {
     expect(look.nowText(at('wait', { brief, outcome }))).toBe('the review of the client');
     expect(look.nowText(at('work', { brief, outcome }))).toBe('Comparing 40 orders');
   });
+  test('where the chat decided the state, its question or what it waits for shows, not what the agent declared', () => {
+    const chat = (state, chatOutcome) => ({ ...at(state, { brief, outcome: { kind: 'finished' }, chatOutcome }), sessionState: { state, reason: 'idle', sourceEvent: 'chat' } });
+    expect(look.nowText(chat('ask', { kind: 'needs_answer', ask: 'Upgrade the seat or buy a Pro account?' }))).toBe('Upgrade the seat or buy a Pro account?');
+    expect(look.nowText(chat('wait', { kind: 'waiting', on: 'the check of the pull request' }))).toBe('the check of the pull request');
+    // the agent's own words stay where its declaration decided
+    const own = at('ask', { brief, outcome: { kind: 'needs_answer', ask: 'Round at the end?' }, chatOutcome: { kind: 'needs_answer', ask: 'Other words' }, sessionState: { state: 'ask', reason: 'needs-answer', sourceEvent: 'turn-outcome' } });
+    expect(look.nowText(own)).toBe('Round at the end?');
+  });
   test('with no summary yet, only a state that needs explaining gets the reason of the host', () => {
     const s = at('fail');
     s.sessionState.reason = 'limit';

@@ -49,11 +49,15 @@ export function reasonText(sessionState) {
   return subagent?.title && text ? t('sub.asks', { name: subagent.title, what: text }) : text;
 }
 
+/** How the last turn ended: what the chat says, where that decided the state (server/session-state.ts), else what the agent declared. */
+export const saidOutcome = (session) => (session?.sessionState?.sourceEvent === 'chat' ? session.chatOutcome : session?.outcome) || null;
+
 /** The one line that says what is going on: what is asked, what it waits for, or what the summary says happens now. */
 export function nowText(session) {
   const state = stateOf(session);
-  if (state === 'ask' && session.outcome?.ask) return session.outcome.ask;
-  if (state === 'wait' && session.outcome?.on) return session.outcome.on;
+  const said = saidOutcome(session);
+  if (state === 'ask' && said?.ask) return said.ask;
+  if (state === 'wait' && said?.on) return said.on;
   return session.brief?.now || (state !== 'quiet' && state !== 'done' && state !== 'work' ? reasonText(session.sessionState) : '');
 }
 

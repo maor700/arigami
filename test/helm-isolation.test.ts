@@ -19,8 +19,13 @@ const find = (docs: any[], kind: string, pred: (d: any) => boolean = () => true)
 const sts = (docs: any[]) => find(docs, 'StatefulSet')[0];
 const container = (docs: any[], name: string) => sts(docs).spec.template.spec.containers.find((c: any) => c.name === name);
 
+// Every test runs `helm template`. The first run on a CI runner loads helm and the chart from a cold disk, while other test
+// files run too: once it took more than the default 5 seconds. Later runs take less than a second.
+const HELM_MS = 60_000;
+const it = (name: string, fn: () => void) => test(name, fn, HELM_MS);
+
 describe.skipIf(!HELM)('tenant chart: isolation', () => {
-  test('off (the default): no sidecar, no proxy, the usual sudo context and egress', () => {
+  it('off (the default): no sidecar, no proxy, the usual sudo context and egress', () => {
     const d = render();
     const s = sts(d);
     expect(s.spec.template.spec.containers.map((c: any) => c.name)).toEqual(['arigami']);
@@ -33,7 +38,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(JSON.stringify(np.spec.egress)).toContain('0.0.0.0/0');
   });
 
-  test('on: the identities are mounted into the sidecar only, never into the host container or any env', () => {
+  it('on: the identities are mounted into the sidecar only, never into the host container or any env', () => {
     const d = render(ON);
     const s = sts(d);
     expect(s.spec.template.metadata.annotations['kubectl.kubernetes.io/default-container']).toBe('arigami');
@@ -55,13 +60,13 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(JSON.parse(cm.data['config.json'])).toEqual({ github: { repo: 'o/app' } });
   });
 
-  test('on: no sudo in the host container', () => {
+  it('on: no sudo in the host container', () => {
     expect(container(render(ON), 'arigami').securityContext).toEqual({ allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     // noSudo can be left off on purpose, which keeps the chart's usual context
     expect(container(render([...ON, '--set', 'isolation.noSudo=false']), 'arigami').securityContext.allowPrivilegeEscalation).toBe(true);
   });
 
-  test('on: the pod reaches only DNS and its own proxy; the proxy is reachable only from this tenant and reaches only public 443', () => {
+  it('on: the pod reaches only DNS and its own proxy; the proxy is reachable only from this tenant and reaches only public 443', () => {
     const d = render(ON);
     const np = find(d, 'NetworkPolicy', (x) => !x.metadata.namespace)[0];
     const egress = JSON.stringify(np.spec.egress);
@@ -90,7 +95,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(conf.trim().split('\n').filter((l: string) => l.startsWith('http_access')).at(-1)).toBe('http_access deny all');
   });
 
-  test('on: the proxy password exists only in the sidecar env and, hashed, for the proxy', () => {
+  it('on: the proxy password exists only in the sidecar env and, hashed, for the proxy', () => {
     const d = render(ON);
     const pw = atob(find(d, 'Secret', (x) => x.metadata.name === 'arigami-1234-egress-auth')[0].data.password);
     expect(pw).toMatch(/^[A-Za-z0-9]{40}$/);
@@ -102,7 +107,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(gk.env.find((e: any) => e.name === 'HTTPS_PROXY').value).toContain('gatekeeper:$(EGRESS_PROXY_PASSWORD)@');
   });
 
-  test('on without an identities Secret: the render fails instead of starting a gatekeeper with nothing', () => {
+  it('on without an identities Secret: the render fails instead of starting a gatekeeper with nothing', () => {
     expect(() => render(['--set', 'isolation.enabled=true'])).toThrow(/identitiesSecret/);
     // an isolated tenant without the gatekeeper is fine (no sidecar at all)
     const d = render(['--set', 'isolation.enabled=true', '--set', 'isolation.gatekeeper.enabled=false']);
@@ -112,7 +117,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
 
   const SB = ['--set', 'isolation.enabled=true', '--set', 'isolation.noSudo=false', '--set', 'isolation.egressProxy.enabled=false', '--set', 'isolation.sandbox.enabled=true', '--set-string', 'isolation.gatekeeper.identitiesSecret=gk-ids'];
 
-  test('sandbox: the host container keeps today\'s sudo context and egress; restricted sessions go to the sandbox', () => {
+  it('sandbox: the host container keeps today\'s sudo context and egress; restricted sessions go to the sandbox', () => {
     const d = render(SB);
     const host = container(d, 'arigami');
     expect(host.securityContext.allowPrivilegeEscalation).toBe(true); // Full sessions keep sudo
@@ -125,7 +130,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(d.filter((x) => x.metadata?.namespace === 'edge')).toEqual([]);
   });
 
-  test('sandbox: no secrets, no sudo, no state dir — only the work roots, the session homes and read-only code', () => {
+  it('sandbox: no secrets, no sudo, no state dir — only the work roots, the session homes and read-only code', () => {
     const d = render(SB);
     const sb = container(d, 'sandbox');
     expect(sb.securityContext).toMatchObject({ runAsUser: 1000, runAsGroup: 2000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } });
@@ -142,7 +147,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(eg.volumeMounts.filter((m: any) => m.name === 'data').map((m: any) => m.subPath)).toEqual(['.arigami/sandbox/egress']);
   });
 
-  test("sandbox: the packet filter confines the sandbox's group to the host API and the egress proxy on loopback", () => {
+  it("sandbox: the packet filter confines the sandbox's group to the host API and the egress proxy on loopback", () => {
     const d = render(SB);
     const init = sts(d).spec.template.spec.initContainers[0];
     expect(init.securityContext.capabilities.add).toContain('NET_ADMIN');
@@ -158,7 +163,7 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(container(d, 'sandbox').command.slice(0, 3)).toEqual(['tini', '-s', '--']);
   });
 
-  test('sandbox, a user per session: root agent with SETUID/SETGID/KILL only, one port per server uid, the pod in every session group', () => {
+  it('sandbox, a user per session: root agent with SETUID/SETGID/KILL only, one port per server uid, the pod in every session group', () => {
     const U = [...SB, '--set', 'isolation.sandbox.sessionUsers.enabled=true', '--set', 'isolation.sandbox.sessionUsers.count=128'];
     const d = render(U);
     const pod = sts(d).spec.template.spec;
@@ -187,11 +192,11 @@ describe.skipIf(!HELM)('tenant chart: isolation', () => {
     expect(() => render([...SB, '--set', 'isolation.sandbox.sessionUsers.enabled=true', '--set', 'isolation.sandbox.sessionUsers.count=10'])).toThrow(/at least the number/);
   });
 
-  test('sandbox: a work root outside the data disk fails the render', () => {
+  it('sandbox: a work root outside the data disk fails the render', () => {
     expect(() => render([...SB, '--set', 'isolation.sandbox.workRoots={/etc}'])).toThrow(/not under \/data/);
   });
 
-  test('extraEnvFromSecrets: into the host container only — never the gatekeeper, sandbox or egress', () => {
+  it('extraEnvFromSecrets: into the host container only — never the gatekeeper, sandbox or egress', () => {
     const d = render([...SB, '--set', 'extraEnvFromSecrets={full-integrations}']);
     const refs = (c: any) => (c.envFrom || []).map((e: any) => e.secretRef?.name);
     expect(refs(container(d, 'arigami'))).toContain('full-integrations');
