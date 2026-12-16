@@ -249,17 +249,38 @@ export async function validateApiKey(key: string): Promise<'valid' | 'invalid' |
 // `codex login --device-auth` would avoid the paste-back, but ChatGPT
 // workspaces can have device-code auth disabled ("contact your workspace
 // admin") — some workspaces do, so it is not the default path.
+//
+// The port is not always 1455: when 1455 is in use, codex falls back to 1457
+// (codex-rs/login/src/server.rs, bind_server). The authorize URL's
+// redirect_uri names the port codex really listens on, so use that.
 const LOOPBACK = 'http://127.0.0.1:1455/auth/callback';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
 
-/** Pure: the authorize URL (and its `state`) out of `codex login`'s output (pty-coloured or plain). */
-export function parseBrowserLogin(raw: string): { url: string | null; state: string | null } {
+/** The redirect_uri of an authorize URL when it is codex's loopback on this machine; else null. */
+function loopbackOf(redirectUri: string | null): string | null {
+  if (!redirectUri) return null;
+  try {
+    const u = new URL(redirectUri);
+    return u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname) && u.port ? `http://127.0.0.1:${u.port}${u.pathname}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Pure: the authorize URL, its `state` and the loopback callback out of `codex login`'s output (pty-coloured or plain). */
+export function parseBrowserLogin(raw: string): { url: string | null; state: string | null; callback: string | null } {
   const text = stripAnsi(raw).replace(/\r/g, '');
   const url = text.match(/https:\/\/auth\.openai\.com\/oauth\/authorize\?[^\s'"]+/)?.[0] || null;
   let state: string | null = null;
+  let callback: string | null = null;
   if (url) {
-    try { state = new URL(url).searchParams.get('state'); } catch { /* unparsable — no state */ }
+    try {
+      const q = new URL(url).searchParams;
+      state = q.get('state');
+      callback = loopbackOf(q.get('redirect_uri'));
+    } catch { /* unparsable — no state */ }
   }
-  return { url, state };
+  return { url, state, callback };
 }
 
 /**
@@ -288,6 +309,8 @@ interface Flow {
   dir: string;
   url: string | null;
   oauthState: string | null;
+  /** codex's loopback callback, from the authorize URL (see LOOPBACK) */
+  callback: string | null;
   error: string | null;
   account: any;
   child?: ReturnType<typeof spawn>;
@@ -391,12 +414,26 @@ export function startBrowserLogin({ label, accountId }: { label?: string; accoun
     if (other.state === 'starting' || other.state === 'awaiting') cancelLogin(other.id);
   }
   const id = 'cdx_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  const f: Flow = { id, provider: 'codex', state: 'starting', label: (label || '').trim(), accountId: accountId || null, dir: '', url: null, oauthState: null, error: null, account: null, buf: '' };
+  const f: Flow = { id, provider: 'codex', state: 'starting', label: (label || '').trim(), accountId: accountId || null, dir: '', url: null, oauthState: null, callback: null, error: null, account: null, buf: '' };
   flows.set(id, f);
   // First Codex account on a fresh container: the CLI installs into ~/.local first (engine-install.ts); the flow
   // stays 'starting' meanwhile and fails with the install's own error if that goes wrong.
   ensureCodexCli().then(() => spawnBrowserLogin(f), (e) => fail(f, (e as Error).message));
   return publicView(f);
+}
+
+/**
+ * startBrowserLogin, but answer only when codex printed the authorize URL (or
+ * after `waitMs`): the cockpit then opens the sign-in page from the click
+ * itself. A browser blocks a page opened later, from a timer, as a pop-up.
+ */
+export async function startBrowserLoginReady(opts: { label?: string; accountId?: string | null } = {}, waitMs = 15_000) {
+  let st: ReturnType<typeof loginStatus> = startBrowserLogin(opts);
+  for (const end = Date.now() + waitMs; st.state === 'starting' && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 250));
+    st = loginStatus(st.id);
+  }
+  return st;
 }
 
 function spawnBrowserLogin(f: Flow): void {
@@ -413,10 +450,11 @@ function spawnBrowserLogin(f: Flow): void {
     const onText = (chunk: Buffer) => {
       f.buf = (f.buf + chunk.toString()).slice(-8000);
       if (f.state !== 'starting') return;
-      const { url, state } = parseBrowserLogin(f.buf);
+      const { url, state, callback } = parseBrowserLogin(f.buf);
       if (url) {
         f.url = url;
         f.oauthState = state;
+        f.callback = callback;
         f.state = 'awaiting';
         emit(f);
       }
@@ -439,27 +477,57 @@ function spawnBrowserLogin(f: Flow): void {
 
 /**
  * The paste-back half: forward the callback the human's browser could not
- * deliver to codex's loopback. Codex checks the state, exchanges the code,
- * writes auth.json and exits — the close handler adopts the account.
+ * deliver to codex's loopback. Codex checks the state, exchanges the code and
+ * writes auth.json, then redirects the browser to its own /success page — and
+ * exits only when that page is requested. So follow that one redirect as the
+ * browser would; the close handler then adopts the account.
  */
 export async function submitCallback(id: string, input: string): Promise<{ ok: boolean; error?: string }> {
   const f = flows.get(id);
   if (!f) return { ok: false, error: 'unknown login flow' };
-  if (f.state === 'done') return { ok: true };
+  // A second press while codex finishes: the first one was accepted.
+  if (f.state === 'done' || f.state === 'verifying') return { ok: true };
   if (f.state !== 'awaiting') return { ok: false, error: `login is ${f.state}` };
   const { code, state } = parseCallback(input);
   if (!code) return { ok: false, error: 'paste the address your browser landed on after signing in, or the code from it' };
   const st = state || f.oauthState;
   if (!st) return { ok: false, error: 'the callback has no state — paste the whole address, not just the code' };
+  const callback = f.callback || LOOPBACK;
   try {
-    const res = await fetch(`${LOOPBACK}?${new URLSearchParams({ code, state: st })}`, { signal: AbortSignal.timeout(30_000), redirect: 'manual' });
+    const res = await fetch(`${callback}?${new URLSearchParams({ code, state: st })}`, { signal: AbortSignal.timeout(30_000), redirect: 'manual' });
     if (res.status >= 400) {
       const body = (await res.text().catch(() => '')).trim();
       return { ok: false, error: body ? `codex refused the callback: ${body}` : `codex refused the callback (HTTP ${res.status})` };
     }
+    // Codex has the code now. From here the flow belongs to codex: it exits, and close() adopts or fails.
+    // Read the state again: a cancel can land while the fetch runs.
+    if ((f.state as Flow['state']) === 'awaiting') {
+      f.state = 'verifying';
+      emit(f);
+    }
+    const next = res.status >= 300 ? loopbackRedirect(callback, res.headers.get('location')) : null;
+    if (next) await fetch(next, { signal: AbortSignal.timeout(10_000), redirect: 'manual' }).catch(() => {});
     return { ok: true };
   } catch (e) {
     return { ok: false, error: `could not reach codex's login server: ${(e as Error).message}` };
+  }
+}
+
+/**
+ * Where codex's success redirect points, when it is codex's own loopback
+ * (`http://localhost:<port>/success?…`). The host connects to 127.0.0.1:
+ * codex listens only there, and `localhost` can resolve to ::1 first. A
+ * hosted success page (chatgpt.com) is not followed — codex exits by itself then.
+ */
+function loopbackRedirect(callback: string, location: string | null): string | null {
+  if (!location) return null;
+  try {
+    const cb = new URL(callback);
+    const to = new URL(location, cb);
+    if (!LOOPBACK_HOSTS.has(to.hostname) || to.port !== cb.port) return null;
+    return `${cb.origin}${to.pathname}${to.search}`;
+  } catch {
+    return null;
   }
 }
 

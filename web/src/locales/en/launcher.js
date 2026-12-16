@@ -373,8 +373,8 @@ export const strings = {
   'launcher.account.codexStep1': 'Open the sign-in page',
   'launcher.account.codexStep1b': ' and sign in as the ChatGPT account you want to add.',
   'launcher.account.codexStep2':
-    'After signing in, the browser lands on a page that cannot load (its address starts with http://localhost:1455/…). Copy that address and paste it here:',
-  'launcher.account.codexCallbackPlaceholder': 'http://localhost:1455/auth/callback?code=…&state=…',
+    'After signing in, the browser lands on a page that may not load (its address starts with http://127.0.0.1 or http://localhost). Copy the whole address from the address bar and paste it here:',
+  'launcher.account.codexCallbackPlaceholder': 'Paste the page address here',
   'launcher.account.codexCallbackHint':
     'If the browser is on this same machine, the sign-in completes by itself — nothing to paste. The link is valid for about 15 minutes.',
   'launcher.account.codexVerifying': 'Signed in — reading the account…',
