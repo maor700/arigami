@@ -145,8 +145,11 @@ test('codex-account: browser-login output parsing, callback parsing and rate-lim
     'https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid%20profile&code_challenge=SBUB&code_challenge_method=S256&state=FhE7bNTmJMKPRq3YUrceK3xwXMj3FMt7awVEKf1QTeg&originator=codex_cli_rs';
   const pty =
     'Starting local login server on \x1b[94mhttp://localhost:1455\x1b[0m.\r\nIf your browser did not open, navigate to this URL to authenticate:\r\n\r\n\x1b[94m' + url + '\x1b[0m\r\n\r\nOn a remote or headless machine? Use `codex login --device-auth` instead.\r\n';
-  expect(cx.parseBrowserLogin(pty)).toEqual({ url, state: 'FhE7bNTmJMKPRq3YUrceK3xwXMj3FMt7awVEKf1QTeg' });
-  expect(cx.parseBrowserLogin('Starting local login server on http://localhost:1455.')).toEqual({ url: null, state: null });
+  expect(cx.parseBrowserLogin(pty)).toEqual({ url, state: 'FhE7bNTmJMKPRq3YUrceK3xwXMj3FMt7awVEKf1QTeg', callback: 'http://127.0.0.1:1455/auth/callback' });
+  expect(cx.parseBrowserLogin('Starting local login server on http://localhost:1455.')).toEqual({ url: null, state: null, callback: null });
+  // codex falls back to port 1457 when 1455 is in use: the callback follows the redirect_uri, and only a loopback one is used
+  expect(cx.parseBrowserLogin(url.replace('localhost%3A1455', '127.0.0.1%3A1457')).callback).toBe('http://127.0.0.1:1457/auth/callback');
+  expect(cx.parseBrowserLogin(url.replace('localhost%3A1455', 'evil.example%3A1455')).callback).toBe(null);
   // the paste-back: full callback address, bare query, bare code
   expect(cx.parseCallback('http://localhost:1455/auth/callback?code=ac_123.xyz&state=FhE7')).toEqual({ code: 'ac_123.xyz', state: 'FhE7' });
   expect(cx.parseCallback('  code=abc-def&state=s1#frag ')).toEqual({ code: 'abc-def', state: 's1' });

@@ -2877,9 +2877,7 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     const id = String(body?.id || '');
     if (body?.token) out = await cx.addApiKeyAccount({ label: body?.label ? String(body.label) : 'setup', key: String(body.token) });
     else if (action === 'start' || action === 'oauth-start') {
-      let st: any = cx.startBrowserLogin({ label: body?.label || 'setup' });
-      for (let i = 0; i < 60 && st.state === 'starting'; i++) { await new Promise((r) => setTimeout(r, 250)); st = cx.loginStatus(st.id); } // the URL arrives a moment after spawn
-      return { ok: true, ...st };
+      return { ok: true, ...(await cx.startBrowserLoginReady({ label: body?.label || 'setup' })) };
     }
     else if (action === 'poll') { const st = cx.loginStatus(id); return { ok: st.state === 'done', ...st }; }
     else if (action === 'cancel') return { ...cx.cancelLogin(id), ok: true };
@@ -6419,7 +6417,7 @@ export async function handle(
       if (provider === 'gemini') return json(res, (await import('./gemini-login.js')).startGeminiLogin());
       if (provider === 'codex') {
         const cx = await import('./codex-account.js');
-        return json(res, cx.startBrowserLogin({ label: body?.label, accountId }));
+        return json(res, await cx.startBrowserLoginReady({ label: body?.label, accountId }));
       }
       const o = await import('./oauth-login.js');
       return json(res, { provider: 'claude', ...(o as any).startLogin({ label: body?.label, accountId, sessionId: body?.sessionId || (req.headers['x-arigami-session'] as string) || null }) });
