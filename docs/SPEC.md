@@ -394,7 +394,7 @@ list_sessions() → summaries
 set_title({title, session_id?})       set_color({color, session_id?})
 set_status({status, session_id?})     set_metadata({patch, session_id?})  // merge
 set_progress({steps, session_id?})    // null/[] clears
-turn_outcome({outcome:'needs_answer'|'waiting'|'finished', ask?, on?, state_id?})   // once, at the end of a turn; always the caller's own session
+turn_outcome({outcome:'needs_answer'|'waiting'|'finished', ask?, on?, state_id?})   // once, when the work of a turn is done, before the final message; always the caller's own session
 open_tab({type:'url'|'content'|'ext', title, url?, format?, body?, badge?, ext?, tab?, params?, session_id?}) → {tab_id}
 // legacy `compare_url`/`compare` fields are gone
 update_tab({tab_id, …same fields…})   close_tab({tab_id})   activate_tab({tab_id})

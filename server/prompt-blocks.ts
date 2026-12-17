@@ -143,7 +143,8 @@ export const BUILTIN: BuiltinBlock[] = [
     description: 'When the agent says "question", "waiting" or "finished". Approvals, screens, merges and failures come from events: no text here can hide them. The states you added are told to the agent after this text.',
     when: 'first-turn',
     text:
-      'At the end of a turn, call turn_outcome once.\n' +
+      'When the work of a turn is done, call turn_outcome once. Then write your final message, with the full answer, as the last thing in the turn.\n' +
+      'The owner sees only your text in the chat, not your thinking and not "ask".\n' +
       '- needs_answer: you cannot go on without the owner. Put the question in "ask".\n' +
       '- waiting: something else must happen first. Name it: a session, a pull request or a time.\n' +
       '- finished: the request is done.\n' +
