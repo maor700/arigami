@@ -373,8 +373,8 @@ export const strings = {
   'launcher.account.codexStep1': 'פתחו את דף הכניסה',
   'launcher.account.codexStep1b': ' והיכנסו בתור חשבון ה-ChatGPT שאתם רוצים להוסיף.',
   'launcher.account.codexStep2':
-    'אחרי הכניסה הדפדפן ינחת על דף שלא נטען (הכתובת שלו מתחילה ב-http://localhost:1455/…). העתיקו את הכתובת הזו והדביקו כאן:',
-  'launcher.account.codexCallbackPlaceholder': 'http://localhost:1455/auth/callback?code=…&state=…',
+    'אחרי הכניסה הדפדפן ינחת על דף שאולי לא ייטען (הכתובת שלו מתחילה ב-http://127.0.0.1 או ב-http://localhost). העתיקו את כל הכתובת משורת הכתובת והדביקו כאן:',
+  'launcher.account.codexCallbackPlaceholder': 'הדביקו כאן את כתובת הדף',
   'launcher.account.codexCallbackHint':
     'אם הדפדפן על אותה מכונה כמו ה-host, הכניסה מסתיימת לבד — אין מה להדביק. הקישור תקף כ-15 דקות.',
   'launcher.account.codexVerifying': 'מחובר — קורא את פרטי החשבון…',
