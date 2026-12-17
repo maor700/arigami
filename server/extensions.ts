@@ -2045,7 +2045,20 @@ export async function callExtTool(ext: string, tool: string, args: Record<string
 // ---------------------------------------------------------------------------
 // user mcp-catalog.json — extra remote-MCP rows without a PR to the core
 // ---------------------------------------------------------------------------
-export interface UserMcpRow { slug: string; title: string; url: string; auth: 'oauth' | 'bearer'; domains: string[]; docs?: string; note?: string }
+export interface UserMcpRow {
+  slug: string;
+  title: string;
+  url: string;
+  auth: 'oauth' | 'bearer';
+  domains: string[];
+  docs?: string;
+  note?: string;
+  oauthClientMetadata?: boolean;
+  oauthScope?: string;
+}
+
+// RFC 6749 scope-token excludes spaces, double quotes, and backslashes.
+const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: +[\x21\x23-\x5B\x5D-\x7E]+)*$/;
 
 /** Validated rows from $ARIGAMI_DIR/user/mcp-catalog.json (invalid rows are dropped). */
 export function readUserMcpCatalog(): UserMcpRow[] {
@@ -2060,9 +2073,19 @@ export function readUserMcpCatalog(): UserMcpRow[] {
     if (!/^https?:\/\//.test(url)) continue;
     const auth = r?.auth === 'bearer' ? 'bearer' : r?.auth === 'oauth' ? 'oauth' : null;
     if (!auth) continue;
+    const oauthClientMetadata = r?.oauthClientMetadata;
+    if (oauthClientMetadata !== undefined && (auth !== 'oauth' || typeof oauthClientMetadata !== 'boolean')) continue;
+    const oauthScope = r?.oauthScope;
+    if (oauthScope !== undefined && (auth !== 'oauth' || typeof oauthScope !== 'string' || !OAUTH_SCOPE.test(oauthScope))) continue;
     const domains = Array.isArray(r?.domains) ? r.domains.filter((d: unknown) => typeof d === 'string') : [];
     if (!domains.length) { try { domains.push(new URL(url).hostname); } catch {} }
-    out.push({ slug, title: str(r?.title) || slug, url, auth, domains, docs: str(r?.docs) || undefined, note: str(r?.note) || undefined });
+    out.push({
+      slug, title: str(r?.title) || slug, url, auth, domains,
+      docs: str(r?.docs) || undefined,
+      note: str(r?.note) || undefined,
+      ...(oauthClientMetadata !== undefined ? { oauthClientMetadata } : {}),
+      ...(oauthScope !== undefined ? { oauthScope: oauthScope.replace(/ +/g, ' ') } : {}),
+    });
   }
   return out;
 }

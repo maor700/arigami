@@ -29,6 +29,10 @@ export interface McpServerSpec {
   /** A read-only variant of the same server, when the vendor ships one. */
   readonlyUrl?: string;
   auth: McpAuth;
+  /** Use the host's HTTPS OAuth Client ID Metadata Document for this vendor. */
+  oauthClientMetadata?: boolean;
+  /** Limit OAuth authorization and refresh to these permission scopes. */
+  oauthScope?: string;
   /** Hosts the connect-mcp playbook may open (plus `localhost` for the callback). */
   domains: string[];
   docs: string;
@@ -174,7 +178,7 @@ function readUserRows(): McpServerSpec[] {
     userRows = ext
       .readUserMcpCatalog()
       .filter((r) => !core.has(r.slug))
-      .map((r) => ({ slug: r.slug, title: r.title, url: r.url, auth: r.auth, domains: r.domains, docs: r.docs || '', note: r.note }));
+      .map((r) => ({ ...r, docs: r.docs || '' }));
   } catch {
     userRows = [];
   }

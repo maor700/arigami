@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import { isInboundWebhookPath } from './webhooks.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { requestIsSecure } from './lib/proxy-headers.js';
+import { MCP_OAUTH_CALLBACK, MCP_OAUTH_CLIENT_METADATA } from './lib/mcp-oauth-client.js';
 import { cfg as liveCfg, type AuthConfig } from './lib/config.js';
 import { secret } from './lib/secrets.js';
 import * as orgAccess from './org-access.js';
@@ -488,7 +489,7 @@ export function createAuth(opts: AuthOptions) {
     // The vendor's OAuth redirect for a host-held MCP grant: it carries no
     // credential of ours, and is accepted only with the one-time `state` of a
     // sign-in the host itself started (lib/mcp-grants.ts finishLogin).
-    if (pathname === '/__api/mcp-oauth/callback') return true;
+    if (pathname === MCP_OAUTH_CALLBACK || pathname === MCP_OAUTH_CLIENT_METADATA) return true;
     // The control-plane's profile rollout: verifies its own operator token
     // (server/handoff.ts verifyOperator) and refuses everything else.
     if (pathname === '/__api/profiles/rollout') return true;

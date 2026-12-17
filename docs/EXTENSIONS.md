@@ -644,6 +644,13 @@ A user row can **add** a service; it can never shadow a core one, so a
 hand-edited file cannot repoint `linear` somewhere else. Invalid rows are
 dropped, and the merged list refreshes on every extensions reload.
 
+For OAuth servers that require a Client ID Metadata Document (CIMD), set
+`"oauthClientMetadata": true` and connect through the cockpit's public HTTPS
+origin, which serves the metadata. An OAuth row can also set
+`"oauthScope": "acme.read offline_access"` to limit the permissions requested.
+A scoped connection uses the host gateway and asks the user to authorize it
+manually. These two fields apply only to OAuth rows.
+
 ---
 
 ## 12. Writing one

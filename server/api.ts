@@ -2,6 +2,7 @@ import path from 'node:path';
 import { resourceRoot } from './lib/resource-root.js';
 import { publicUrl, sessionPath } from './lib/public-url.js';
 import { requestOrigin } from './lib/proxy-headers.js';
+import { MCP_OAUTH_CALLBACK, MCP_OAUTH_CLIENT_METADATA, mcpOAuthClientMetadata } from './lib/mcp-oauth-client.js';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { isWin, which, shellArgs, toPosixPath, HOME } from './lib/platform.js';
 import * as state from './state.js';
@@ -2538,6 +2539,7 @@ async function applyMcpSetup(slug: string, body: any, owner: caps.Owner, engine:
   // login for every engine and account, same request/response contract.
   const { gatewayEnabled } = await import('./lib/mcp-gateway.js');
   if (gatewayEnabled()) return applyHostMcpSetup(spec, body, owner, name, url, origin || browserOriginFallback());
+  if (spec.oauthClientMetadata || spec.oauthScope) throw new Error(`${spec.title} requires the MCP gateway to limit its OAuth permissions`);
   if (engine === 'codex') return applyCodexMcpSetup(spec, body, owner, name, url);
   // agy holds no MCP grants of its own: a gemini session reaches a vendor only through the host's grant.
   if (engine === 'gemini') throw new Error(`${spec.title} reaches a Gemini session only through the MCP gateway — it is turned off on this host (ARIGAMI_MCP_GATEWAY=0)`);
@@ -2584,7 +2586,7 @@ async function applyMcpSetup(slug: string, body: any, owner: caps.Owner, engine:
 }
 
 const browserOriginFallback = (): string => (cfg.publicUrl ? String(cfg.publicUrl).replace(/\/+$/, '') : `http://localhost:${cfg.port}`);
-export const MCP_OAUTH_CALLBACK = '/__api/mcp-oauth/callback';
+export { MCP_OAUTH_CALLBACK };
 
 /**
  * The /mcp panel's Login for a catalog server (`linear`, `linear--<agent>`):
@@ -2791,7 +2793,10 @@ async function silentReconsent(name: string): Promise<void> {
   const g = grants.getGrant(name);
   const spec = g ? mcpCat.mcpSpec(g.slug) : null;
   if (!g || !spec || !g.redirect || spec.auth !== 'oauth' || !autoConsentAvailable()) return;
-  const st = await grants.startLogin({ name, slug: g.slug, owner: g.owner, url: g.url }, g.redirect).catch(() => null);
+  if (spec.oauthScope) return;
+  const st = await grants.startLogin({ name, slug: g.slug, owner: g.owner, url: g.url }, g.redirect, {
+    clientMetadataUrl: g.clientMetadataUrl,
+  }).catch(() => null);
   if (!st?.url) return;
   await runAutoConsent(spec, g.owner as caps.Owner, name, g.url, st.url, g.redirect);
   if (grants.isLive(name)) return;
@@ -2839,12 +2844,15 @@ async function applyHostMcpSetup(spec: mcpCat.McpServerSpec, body: any, owner: c
     if (!r.ok) throw new Error(r.error || 'could not finish the sign-in');
     return done();
   }
-  const st = await grants.startLogin(g, origin + MCP_OAUTH_CALLBACK);
+  const st = await grants.startLogin(g, origin + MCP_OAUTH_CALLBACK, {
+    scope: spec.oauthScope,
+    clientMetadataUrl: spec.oauthClientMetadata ? origin + MCP_OAUTH_CLIENT_METADATA : undefined,
+  });
   if (st.status === 'done') return done();
   if (st.status === 'error' || !st.url) throw new Error(`${spec.title}: ${st.error || 'the sign-in did not produce an authorize URL'}`);
   // First the host tries on its own, in the browser where the owner is signed
   // in (lib/consent-runner.ts); the person is asked only where it stops.
-  const auto = body?.auto !== false && autoConsentAvailable();
+  const auto = !spec.oauthScope && body?.auto !== false && autoConsentAvailable();
   if (auto) void runAutoConsent(spec, owner, name, url, st.url, origin + MCP_OAUTH_CALLBACK);
   let callbackHost = '';
   try { callbackHost = new URL(origin).hostname; } catch {}
@@ -6568,6 +6576,9 @@ export async function handle(
       const merged = listed.map((sv) => (overlay[sv.name] ? { ...sv, ...overlay[sv.name] } : sv));
       for (const [name, o] of Object.entries(overlay)) if (!merged.some((sv) => sv.name === name)) merged.push({ name, endpoint: grants.getGrant(name)?.url || '', ...o });
       return json(res, merged);
+    }
+    if (p === MCP_OAUTH_CLIENT_METADATA && m === 'GET') {
+      return json(res, mcpOAuthClientMetadata(browserOrigin(req) + MCP_OAUTH_CALLBACK));
     }
     if (p === MCP_OAUTH_CALLBACK && m === 'GET') {
       const grants = await import('./lib/mcp-grants.js');
