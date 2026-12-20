@@ -129,6 +129,10 @@ function rule(st: CallState, name: string, v: unknown, vars: Record<string, stri
     const r = D.checkSlackWrite({ text: v }, b);
     return r.ok ? null : r.reason;
   }
+  if (name === 'slack-image-blocks') {
+    const r = D.checkSlackImageBlocks(v, st.binding());
+    return r.ok ? null : r.reason;
+  }
   if (name === 'incident-thread') {
     const b = st.binding();
     return (b && String(v) === b.thread_ts) || st.allowTs.has(String(v)) ? null : `thread ${String(v)} is not this session's incident thread`;

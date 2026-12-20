@@ -79,6 +79,29 @@ describe('scope checks', () => {
     expect(D.checkSlackWrite({ text: '<!subteam^S1> ping' }, B).ok).toBe(false);
     expect(D.checkSlackWrite({ text: '  ' }, B).ok).toBe(false);
   });
+  test('Slack image blocks: one mrkdwn section, then 1-4 https images, nothing else', () => {
+    const section = (text = 'Before and after') => ({ type: 'section', text: { type: 'mrkdwn', text } });
+    const image = (image_url = 'https://img.test/a.png', alt_text = 'page before') => ({ type: 'image', image_url, alt_text });
+    const verdict = (blocks: unknown) => D.checkSlackImageBlocks(blocks, B);
+    expect(verdict([section(), image()]).ok).toBe(true);
+    expect(verdict([section(), image(), image(), image(), image()]).ok).toBe(true);
+    expect(verdict([section(), image(), image(), image(), image(), image()])).toMatchObject({ ok: false, reason: 'at most 4 images in one message' });
+    expect(verdict([section()]).ok).toBe(false); // no image: a plain text reply needs no blocks
+    expect(verdict('blocks').ok).toBe(false);
+    expect(verdict([image(), section()]).ok).toBe(false); // the section comes first
+    expect(verdict([section('<!here> look'), image()]).ok).toBe(false); // the section obeys the no-broadcast rule
+    expect(verdict([section(), image()].map((x, i) => (i ? x : { ...x, accessory: { type: 'button' } }))).ok).toBe(false);
+    expect(verdict([{ type: 'section', text: { type: 'plain_text', text: 'x' } }, image()]).ok).toBe(false);
+    expect(verdict([section(), { type: 'actions', elements: [] }]).ok).toBe(false);
+    expect(verdict([section(), { type: 'image', slack_file: { id: 'F1' }, alt_text: 'a' }]).ok).toBe(false);
+    expect(verdict([section(), { ...image(), title: { type: 'plain_text', text: 't' } }]).ok).toBe(false);
+    expect(verdict([section(), image('http://img.test/a.png')]).ok).toBe(false);
+    expect(verdict([section(), image('https://user:pw@img.test/a.png')]).ok).toBe(false);
+    expect(verdict([section(), image('javascript:alert(1)')]).ok).toBe(false);
+    expect(verdict([section(), image('not a url')]).ok).toBe(false);
+    expect(verdict([section(), image(undefined, ' ')]).ok).toBe(false);
+    expect(D.checkSlackImageBlocks([section(), image()], null).ok).toBe(false); // no bound thread
+  });
   test('binding: once, in the incident channel, to a thread an allowed opener started; inherited by children', () => {
     const base = { channel: 'CINCIDENT1', thread_ts: THREAD, configuredChannel: 'CINCIDENT1', openers: ['BSENTRY01', OP], existing: null, allowFirstUse: true };
     const root = { ts: THREAD, bot_id: 'BSENTRY01' };
@@ -329,6 +352,29 @@ describe('gatekeeper tools', () => {
     expect(good).toMatchObject({ ok: true, channel: 'CINCIDENT1', thread_ts: THREAD });
     const post = calls.find((c) => c.url.includes('chat.postMessage'))!;
     expect(post.body).toMatchObject({ channel: 'CINCIDENT1', thread_ts: THREAD, reply_broadcast: false });
+    expect(post.body.blocks).toBeUndefined();
+  });
+
+  test('Slack: images go out as a section plus image blocks; a non-https image is refused before any network call', async () => {
+    bound();
+    calls = [];
+    const images = [{ url: 'https://img.test/before.png', alt: 'page before' }, { url: 'https://img.test/after.png', alt: 'page after' }];
+    const good = await run('slack_thread_say', { text: 'Screenshots', images }, caller(['slack.post']));
+    expect(good).toMatchObject({ ok: true, channel: 'CINCIDENT1', thread_ts: THREAD });
+    const post = calls.find((c) => c.url.includes('chat.postMessage'))!;
+    expect(post.body).toMatchObject({ text: 'Screenshots', unfurl_media: false });
+    expect(post.body.blocks).toEqual([
+      { type: 'section', text: { type: 'mrkdwn', text: 'Screenshots' } },
+      { type: 'image', image_url: 'https://img.test/before.png', alt_text: 'page before' },
+      { type: 'image', image_url: 'https://img.test/after.png', alt_text: 'page after' },
+    ]);
+    calls = [];
+    const plain = await run('slack_thread_say', { text: 'Screenshots', images: [{ url: 'http://img.test/before.png', alt: 'before' }] }, caller(['slack.post']));
+    expect(plain).toMatchObject({ ok: false, decision: 'refused' });
+    expect(plain.error).toContain('public https URL');
+    const many = await run('slack_thread_say', { text: 'Screenshots', images: Array(5).fill(images[0]) }, caller(['slack.post']));
+    expect(many.error).toContain('at most 4 images');
+    expect(calls.filter((c) => c.url.includes('chat.postMessage'))).toEqual([]);
   });
 
   test('merge: a stranger\'s "merge" is refused with the reason in the audit; the operator\'s id merges once (S03/S04/U07)', async () => {
