@@ -702,9 +702,9 @@ export async function createArigamiServer(env = process.env) {
       // claude hides MCP tools behind a search when there are many: this one is needed in every turn
       _meta: { 'anthropic/alwaysLoad': true },
       description:
-        'Say how this turn ended. Call it once, as the last thing in the turn, together with your final message. ' +
+        'Say how this turn ends. Call it once, when the work is done and before you write your final message. Then write the final message, with the full answer, as the last thing in the turn. ' +
         'needs_answer: you cannot go on without the owner (put the question in ask). waiting: something else must happen first (name it in on). ' +
-        'finished: the request is done. Not for "anything else?". When unsure, say finished. Your text in the chat is still the answer: this only tells the list where the session stands.',
+        'finished: the request is done. Not for "anything else?". When unsure, say finished. The owner sees only your text in the chat, not your thinking and not ask: this call only tells the list where the session stands.',
       inputSchema: obj({
         outcome: { type: 'string', enum: ['needs_answer', 'waiting', 'finished'] },
         ask: { type: 'string', description: 'needs_answer: the question, one short sentence' },
@@ -713,7 +713,8 @@ export async function createArigamiServer(env = process.env) {
       }, ['outcome']),
       run: async (a) => {
         await api('POST', `/__api/sessions/${sid({})}/outcome`, { kind: a.outcome, ask: a.ask, on: a.on, stateId: a.state_id });
-        return { ok: true, note: 'End the turn now. Do not write another message.' };
+        // A tool call cannot end a turn: the engine always gives the model one more step after this result, and that step is the answer.
+        return { ok: true, note: 'Now write your final message to the owner, with the full answer. The owner sees only your text in the chat, not your thinking and not ask. If you already wrote the full answer in this turn, do not repeat it: write its main point in one sentence.' };
       },
     },
     {

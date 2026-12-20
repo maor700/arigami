@@ -78,7 +78,7 @@ test('a turn: work, done without a declaration, quiet after the owner opened it'
 test('turn_outcome: counts when the turn ends, and a new turn clears it', async () => {
   const id = await session();
   await say(id, 'slow');
-  expect(JSON.stringify(await declare(id, { outcome: 'needs_answer', ask: 'Which\n one?' }))).toContain('End the turn now');
+  expect(JSON.stringify(await declare(id, { outcome: 'needs_answer', ask: 'Which\n one?' }))).toContain('Now write your final message');
   expect((await stateOf(id)).state).toBe('work');
   await call('POST', `/__api/sessions/${id}/interrupt`);
   expect(await stateOf(id)).toMatchObject({ state: 'ask', reason: 'needs-answer' });
@@ -88,6 +88,31 @@ test('turn_outcome: counts when the turn ends, and a new turn clears it', async 
   await until(async () => (await stateOf(id)).state === 'done');
   await say(id, 'fail');
   expect(await until(async () => { const s = await stateOf(id); return s.state === 'fail' && s; })).toMatchObject({ reason: 'turn-failed' });
+}, 30_000);
+
+// The engine always gives the model one more step after a tool result. If one of the three texts says "end the turn now" or "the call is the
+// last thing", the model hides its answer in its thinking or in `ask`, or adds a line such as "." after it. All three give one order.
+test('turn_outcome: the description, the result and the block give the same order: the call first, then the full answer last', async () => {
+  const id = await session();
+  await say(id, 'go');
+  await until(async () => (await stateOf(id)).state === 'done');
+  const tools = (await call('POST', '/__mcp/s/arigami', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, await tokenOf(id))).json.result.tools;
+  const texts = {
+    description: tools.find((t: any) => t.name === 'turn_outcome').description as string,
+    result: JSON.parse((await declare(id, { outcome: 'finished' })).result.content[0].text).note as string,
+    block: (await call('GET', '/__api/prompts')).json.blocks.find((b: any) => b.id === 'turn-outcome').defaultText as string,
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    expect([name, text]).toEqual([name, expect.stringContaining('the full answer')]);
+    expect([name, text]).toEqual([name, expect.stringMatching(/The owner sees only your text in the chat, not your thinking and not "?ask"?/)]);
+    for (const old of [/end the turn now/i, /do not write another message/i, /together with your final message/i, /at the end of a turn, call/i])
+      expect([name, text]).toEqual([name, expect.not.stringMatching(old)]);
+  }
+  for (const name of ['description', 'block'] as const) {
+    const t = texts[name];
+    expect([name, t.indexOf('as the last thing in the turn') > t.search(/call (turn_outcome|it) once/i)]).toEqual([name, true]);
+  }
+  expect(texts.result).toContain('do not repeat it');
 }, 30_000);
 
 test("the owner's own states: made, declared, set by hand, refused, deleted", async () => {
