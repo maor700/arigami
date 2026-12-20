@@ -60,7 +60,7 @@ A refusal reaches the model as `denied by the gatekeeper: <reason>`.
 | grant | tools | needs approval |
 |---|---|---|
 | `gatekeeper:slack.read` | `slack_read_thread`, `slack_read_channel`, `slack_bind_thread` | |
-| `gatekeeper:slack.post` | `slack_thread_say` (own thread only; no @channel/@here) , `slack_bind_thread` | |
+| `gatekeeper:slack.post` | `slack_thread_say` (own thread only; no @channel/@here; optional images: a mrkdwn section + up to 4 https image blocks, nothing else) , `slack_bind_thread` | |
 | `gatekeeper:github.read` | `github_get_pr`, `github_list_prs`, `github_run_logs`, `github_checkout` | |
 | `gatekeeper:github.push` | `github_push` | |
 | `gatekeeper:github.pr` | `github_open_pr`, `github_pr_note` | |

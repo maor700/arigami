@@ -73,11 +73,20 @@ const tools: ToolDef[] = [
     name: 'slack_thread_say',
     target: {"arg": "channel"},
     thread: "write",
-    description: 'Write a message in this session\'s own incident thread (the only place it can write in Slack). Mention a person with <@USERID>. With no thread bound yet, pass the alert thread\'s thread_ts and it is bound.',
-    inputSchema: obj({ text: str('the message'), channel: str('optional; must be the thread\'s channel'), thread_ts: str('optional; must be the session\'s thread') }, ['text']),
+    description: 'Write a message in this session\'s own incident thread (the only place it can write in Slack). Mention a person with <@USERID>. Optional images (public https URLs) show under the text. With no thread bound yet, pass the alert thread\'s thread_ts and it is bound.',
+    inputSchema: obj({
+      text: str('the message'),
+      images: { type: 'array', maxItems: 4, description: 'optional; up to 4 images shown under the text', items: obj({ url: str('a public https image URL'), alt: str('a short description of the image') }, ['url', 'alt']) },
+      channel: str('optional; must be the thread\'s channel'),
+      thread_ts: str('optional; must be the session\'s thread'),
+    }, ['text']),
     async run(a: any, ctx: Ctx) {
       const b = await ctx.binding.current();
-      const r = await slack(ctx, 'chat.postMessage', { channel: b.channel, thread_ts: b.thread_ts, text: String(a.text), reply_broadcast: false, unfurl_links: false, unfurl_media: false }, true);
+      const text = String(a.text);
+      const images = Array.isArray(a.images) ? a.images : [];
+      // the core's slack-image-blocks rule checks these blocks; `text` stays the notification and fallback text
+      const blocks = images.length ? [{ type: 'section', text: { type: 'mrkdwn', text } }, ...images.map((i: any) => ({ type: 'image', image_url: String(i?.url ?? ''), alt_text: String(i?.alt ?? '') }))] : undefined;
+      const r = await slack(ctx, 'chat.postMessage', { channel: b.channel, thread_ts: b.thread_ts, text, ...(blocks ? { blocks } : {}), reply_broadcast: false, unfurl_links: false, unfurl_media: false }, true);
       return { ok: true, ts: r.ts, channel: b.channel, thread_ts: b.thread_ts };
     },
   },
@@ -114,7 +123,7 @@ const service: Service = {
     {"method": "GET", "path": "/auth.test"},
     {"method": "GET", "path": "/conversations.replies", "strict": true, "query": {"channel": {"eq": "scope.channel"}, "ts": {"rule": "incident-thread"}, "limit": {}, "cursor": {"optional": true}}},
     {"method": "GET", "path": "/conversations.history", "strict": true, "query": {"channel": {"eq": "scope.channel"}, "limit": {}}},
-    {"method": "POST", "path": "/chat.postMessage", "strict": true, "body": {"channel": {"eq": "binding.channel"}, "thread_ts": {"eq": "binding.thread_ts"}, "text": {"rule": "no-broadcast"}, "reply_broadcast": {"const": false}, "unfurl_links": {"const": false}, "unfurl_media": {"const": false}}},
+    {"method": "POST", "path": "/chat.postMessage", "strict": true, "body": {"channel": {"eq": "binding.channel"}, "thread_ts": {"eq": "binding.thread_ts"}, "text": {"rule": "no-broadcast"}, "blocks": {"rule": "slack-image-blocks", "optional": true}, "reply_broadcast": {"const": false}, "unfurl_links": {"const": false}, "unfurl_media": {"const": false}}},
   ],
   cleanScope,
   status: (s) => ({ slackChannel: s.channel || null }),

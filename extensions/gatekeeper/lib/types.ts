@@ -14,8 +14,8 @@ export interface Constraint {
   learned?: string;
   /** the object has no keys but these */
   keys?: string[];
-  /** a core rule: no-broadcast (no mass mention, in the bound thread), incident-thread, branch (not default/protected) */
-  rule?: 'no-broadcast' | 'incident-thread' | 'branch';
+  /** a core rule: no-broadcast (no mass mention, in the bound thread), slack-image-blocks (a section + https images only), incident-thread, branch (not default/protected) */
+  rule?: 'no-broadcast' | 'slack-image-blocks' | 'incident-thread' | 'branch';
   optional?: boolean;
   requiredIf?: string;
 }

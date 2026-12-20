@@ -171,6 +171,36 @@ export function checkSlackWrite(args: { text?: unknown; channel?: unknown; threa
   return yes;
 }
 
+/** At most this many images in one thread reply: enough for a before/after pair or two, too few to flood a thread. */
+export const SLACK_MAX_IMAGES = 4;
+
+/**
+ * The `blocks` of a thread reply: one mrkdwn section (the same no-broadcast rule as the text), then 1–SLACK_MAX_IMAGES
+ * image blocks by a public https URL. No other block kind, no other key, so no buttons, links-as-actions or file ids.
+ */
+export function checkSlackImageBlocks(blocks: unknown, b: Binding | null): Verdict {
+  if (!Array.isArray(blocks) || blocks.length < 2) return no('blocks must be one section and at least one image');
+  if (blocks.length > SLACK_MAX_IMAGES + 1) return no(`at most ${SLACK_MAX_IMAGES} images in one message`);
+  const [head, ...images] = blocks;
+  const exact = (o: unknown, keys: string[]) => !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).sort().join() === [...keys].sort().join();
+  if (!exact(head, ['type', 'text']) || head.type !== 'section' || !exact(head.text, ['type', 'text']) || head.text.type !== 'mrkdwn')
+    return no('the first block must be a mrkdwn section and nothing else');
+  const text = checkSlackWrite({ text: head.text.text }, b);
+  if (!text.ok) return text;
+  for (const im of images) {
+    if (!exact(im, ['type', 'image_url', 'alt_text']) || im.type !== 'image') return no('only image blocks may follow the section');
+    let url: URL;
+    try {
+      url = new URL(String(im.image_url));
+    } catch {
+      return no('image_url is not a URL');
+    }
+    if (url.protocol !== 'https:' || url.username || url.password || String(im.image_url).length > 2000) return no('image_url must be a public https URL (no credentials, at most 2000 characters)');
+    if (typeof im.alt_text !== 'string' || !im.alt_text.trim() || im.alt_text.length > 200) return no('alt_text must be 1–200 characters');
+  }
+  return yes;
+}
+
 /** May a session bind itself (first use) to this thread? Only in the incident channel, only a thread an allowed opener started. */
 export function checkBind(o: {
   channel: string;
