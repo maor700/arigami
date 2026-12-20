@@ -196,6 +196,13 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
   const [auth, setAuth] = useState(null); // { id, provider, url, code?, state, error, renew? }
   const [code, setCode] = useState('');
   const pollRef = useRef(null);
+  // The flow whose sign-in page was opened: one page per sign-in, also when its address arrives on a later poll.
+  const openedRef = useRef(null);
+  const openSignIn = (id, url) => {
+    if (!url || openedRef.current === id) return;
+    openedRef.current = id;
+    try { window.open(url, '_blank', 'noopener'); } catch { /* the link on the card */ }
+  };
 
   useEffect(() => { loadAccounts(); }, []);
   useEffect(() => { if (initialAdd) setAddMode('choose'); }, [initialAdd]);
@@ -242,8 +249,8 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
     await offerActivate(acc);
   });
   // The browser path. Claude: self-driven PKCE — mint the consent URL, open it,
-  // exchange the pasted code. Codex: device-auth — codex prints a URL + a code
-  // the human types INTO the browser; we poll until codex reports done.
+  // exchange the pasted code. Codex / Gemini: a CLI on the host prints the URL
+  // and finishes the sign-in itself; we poll until it reports done.
   // `renew`: the card whose "Sign in again" started this — its credentials are replaced in place.
   const startAuth = (prov = provider, renew = null) => run(async () => {
     const r = await api.post('/accounts/login/start', renew
@@ -251,7 +258,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
       : { provider: prov, label: label.trim() || undefined });
     if (r?.state === 'error') throw new Error(r.error || t('launcher.account.startAuthError'));
     setProvider(prov); setAuth({ provider: prov, renew, ...r }); setCode(''); setAddMode('auth');
-    if (r?.url) { try { window.open(r.url, '_blank', 'noopener'); } catch { /* user clicks the link */ } }
+    openSignIn(r?.id, r?.url);
   });
   const submitCode = () => run(async () => {
     const r = await api.post('/accounts/login/code', { id: auth?.id, code: code.trim() });
@@ -263,12 +270,15 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
     if (auth?.renew) toastSuccess(t('launcher.account.renewedToast'));
     else await offerActivate(r.account);
   });
+  const pasteClip = async () => {
+    try { const v = await navigator.clipboard.readText(); if (v) setCode(v.trim()); } catch { /* permission denied: the field is right there */ }
+  };
   const cancelAuth = () => {
     if (auth?.id) api.post('/accounts/login/cancel', { id: auth.id }).catch(() => {});
     resetAdd();
   };
-  // Codex device flow: the URL/code may arrive a moment after start, and the
-  // finish happens in the browser — poll the flow until it is done or failed.
+  // Codex / Gemini: the URL may arrive a moment after start, and the finish
+  // happens on the host — poll the flow until it is done or failed.
   const flowText = POLLED_FLOW[auth?.provider] || null;
   const pollable = !!flowText && ['starting', 'awaiting', 'verifying'].includes(auth?.state);
   useEffect(() => {
@@ -277,8 +287,9 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
       try {
         const r = await api.get(`/accounts/login/status?id=${encodeURIComponent(auth.id)}`);
         if (!r) return;
-        // Open the sign-in page once the URL is known (start() may have returned before codex printed it).
-        if (r.url && !auth.url) { try { window.open(r.url, '_blank', 'noopener'); } catch { /* link */ } }
+        // start() may have returned before the CLI printed the URL. `auth` here is the value of the render that
+        // started this poll, so it cannot tell whether the page is open: openSignIn keeps that per flow.
+        openSignIn(auth.id, r.url);
         setAuth((a) => ({ ...(a || {}), ...r }));
         if (r.state === 'done') {
           // Stop now: the next tick could land before the reset re-renders and ask to activate twice.
@@ -381,17 +392,25 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
                 </li>
                 <li>{t(`launcher.account.${flowText.step2}`)}</li>
               </ol>
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && code.trim() && !busy) submitCode(); }}
-                placeholder={t(`launcher.account.${flowText.placeholder}`)}
-                spellCheck={false}
-                autoFocus
-                dir="ltr"
-                data-codex-callback
-                className={`${INPUT} font-mono text-xs`}
-              />
+              {/* a long address is hard to place in a small field on a phone: the Paste button is the setup card's (OAuthCodeStep) */}
+              <div className="flex items-center gap-2">
+                <input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && code.trim() && !busy) submitCode(); }}
+                  placeholder={t(`launcher.account.${flowText.placeholder}`)}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  autoFocus
+                  dir="ltr"
+                  data-codex-callback
+                  className={`${INPUT} min-w-0 flex-1 font-mono text-xs`}
+                />
+                {navigator.clipboard?.readText && (
+                  <button type="button" data-paste-callback onClick={pasteClip} className={`${GHOST} mt-2 coarse:min-h-11`}>{t('setup.oauth.paste')}</button>
+                )}
+              </div>
               {flowText.hint && <p className="mt-1.5 text-xs text-fgdim">{t(`launcher.account.${flowText.hint}`)}</p>}
             </>
           )}
