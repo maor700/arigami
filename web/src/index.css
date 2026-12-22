@@ -1032,8 +1032,6 @@ samp {
 .st-work { color: oklch(0.53 0.15 245); }
 .st-done { color: oklch(0.51 0.13 155); }
 .st-wait { color: var(--hb-fgdim); }
-.st-base { color: var(--hb-faint); }
-[data-theme="dark"] .st-base { color: var(--hb-fgdim); }
 [data-theme="dark"] .st-ask { color: oklch(0.78 0.12 285); }
 [data-theme="dark"] .st-approve { color: oklch(0.82 0.14 80); }
 [data-theme="dark"] .st-merge { color: oklch(0.78 0.13 310); }

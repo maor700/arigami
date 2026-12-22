@@ -34,12 +34,11 @@ if (inFreshProcess(import.meta.url, 'the statuses of a session')) {
     const marks = STAGES.map((_, i) => row(i ? `s${i}` : 'a'));
     expect(marks.map((m) => [m.querySelector('svg').dataset.prStage, m.querySelector('bdi').textContent, m.querySelector('bdi').className])).toEqual([
       ['draft', '1', 'text-muted-foreground'], ['opened', '2', 'text-muted-foreground'], ['review', '3', 'text-warn'], ['changes', '4', 'text-err'],
-      ['rereview', '5 ·2', 'text-warn'], ['approved', '6', 'text-ok'], ['merged', '7', 'text-violet'], ['closed', '8', 'text-err'],
+      ['rereview', '5', 'text-warn'], ['approved', '6', 'text-ok'], ['merged', '7', 'text-violet'], ['closed', '8', 'text-err'],
     ]);
-    // open: the line on the left is gray and the branch has the colour. Merged and closed: one colour
-    expect(marks.map((m) => [...m.querySelectorAll('svg > g')].map((g) => g.getAttribute('class')))).toEqual([
-      ['st-base', 'st-base'], ['st-base', 'st-base'], ['st-base', 'text-warn'], ['st-base', 'text-err'], ['st-base', 'text-warn'], ['st-base', 'text-ok'], ['text-violet'], ['text-err'],
-    ]);
+    // the whole icon has the colour of its number, and only a repeated review has the round in it
+    for (const m of marks) expect(m.querySelector('svg').getAttribute('class')).toContain(m.querySelector('bdi').className);
+    expect(marks.map((m) => m.querySelector('svg [data-pr-round]')?.textContent)).toEqual(STAGES.map((stage) => (stage === 'rereview' ? '2' : undefined)));
     expect(marks[4].title).toContain('GitHub #5: Review requested again');
     expect(p.$('[data-pr-fault]')).toBeNull();
   });

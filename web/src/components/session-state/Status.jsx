@@ -29,29 +29,35 @@ export function statusesText(session) {
 
 const FROM = <><circle cx="6" cy="6" r="3" /><path d="M6 9v12" /></>;
 const TO = <circle cx="18" cy="18" r="3" />;
-const BRANCH = <><path d="M13 6h3a2 2 0 0 1 2 2v7" />{TO}</>;
+const OPEN = <>{FROM}<path d="M13 6h3a2 2 0 0 1 2 2v7" />{TO}</>;
 const SHAPE = {
-  draft: [FROM, <>{TO}<path d="M18 6V5" /><path d="M18 11v-1" /></>],
-  merged: [null, <><circle cx="6" cy="6" r="3" /><path d="M6 21V9" /><path d="M6 9a9 9 0 0 0 9 9" />{TO}</>],
-  closed: [null, <>{FROM}<path d="m15.5 3.5 5 5" /><path d="m15.5 8.5 5-5" /><path d="M18 11.62V15" />{TO}</>],
+  draft: <>{FROM}{TO}<path d="M18 6V5" /><path d="M18 11v-1" /></>,
+  merged: <><circle cx="6" cy="6" r="3" /><path d="M6 21V9" /><path d="M6 9a9 9 0 0 0 9 9" />{TO}</>,
+  closed: <>{FROM}<path d="m15.5 3.5 5 5" /><path d="m15.5 8.5 5-5" /><path d="M18 11.62V15" />{TO}</>,
 };
 
-/** lucide's git-pull-request in two parts. While the pull request is open, only the branch on the right has the colour of the stage. */
-export function PrGlyph({ stage = 'opened', fault = false, className = 'size-4' }) {
-  const [base, branch] = SHAPE[stage] || [FROM, BRANCH];
-  const color = STAGE_COLOR[stage] === 'dim' ? 'st-base' : COLOR[STAGE_COLOR[stage]];
+// The round needs room between the two lines, so this one is wider: 31 units, not 24.
+const wide = (round) => (
+  <>
+    {FROM}<path d="M15 6h8a2 2 0 0 1 2 2v7" /><circle cx="25" cy="18" r="3" />
+    <text data-pr-round="" x="14.2" y="22" textAnchor="middle" fontSize={round > 9 ? 10 : 14} fontWeight="700" fill="currentColor" stroke="none">{round}</text>
+  </>
+);
+
+/** lucide's git-pull-request, all of it in the colour of the stage. `round`: how many times a review was asked for again. */
+export function PrGlyph({ stage = 'opened', fault = false, round = 0, className = 'size-4' }) {
+  const width = round ? 31 : 24;
   return (
-    <svg aria-hidden="true" data-pr-stage={stage} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 overflow-visible ${className}`}>
-      {base && <g className="st-base">{base}</g>}
-      <g className={color}>{branch}</g>
-      {fault && <circle data-pr-fault="" cx="22" cy="2.5" r="3.5" fill="currentColor" stroke="none" className="text-err" />}
+    <svg aria-hidden="true" data-pr-stage={stage} viewBox={`0 0 ${width} 24`} style={round ? { width: 'auto', aspectRatio: '31 / 24' } : undefined} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 overflow-visible ${COLOR[STAGE_COLOR[stage]]} ${className}`}>
+      {round ? wide(round) : SHAPE[stage] || OPEN}
+      {fault && <circle data-pr-fault="" cx={width - 2} cy="2.5" r="3.5" fill="currentColor" stroke="none" className="text-err" />}
     </svg>
   );
 }
 
 /** The icon of one status, in its colour. An extension's SVG is a mask: it gives the shape, and nothing in it runs. */
-export function StatusGlyph({ status, className = 'size-4' }) {
-  if (status.pr) return <PrGlyph stage={status.pr.stage} fault={faultsOf(status.pr).length > 0} className={className} />;
+export function StatusGlyph({ status, withRound = false, className = 'size-4' }) {
+  if (status.pr) return <PrGlyph stage={status.pr.stage} round={withRound && status.pr.stage === 'rereview' ? status.pr.round : 0} fault={faultsOf(status.pr).length > 0} className={className} />;
   const mask = `url(${JSON.stringify(status.icon)}) center / contain no-repeat`;
   return <span aria-hidden="true" data-status-icon={status.id} style={{ mask, WebkitMask: mask }} className={`inline-block shrink-0 bg-current ${colorOf(status)} ${className}`} />;
 }
@@ -66,8 +72,8 @@ export function StatusMark({ session, iconOnly = false }) {
   const words = [!gh && number && t('row.prTitle', { n: number }), statusesText(session)].filter(Boolean).join('\n');
   return (
     <span data-row-pr="" title={words} className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-      {first ? <StatusGlyph status={first} /> : <PrGlyph />}
-      {number && !iconOnly && <bdi dir="ltr" className={colorOf(gh)}>{number}{gh?.pr.stage === 'rereview' && <span data-pr-round="" className="text-2xs"> ·{gh.pr.round}</span>}</bdi>}
+      {first ? <StatusGlyph status={first} withRound /> : <PrGlyph />}
+      {number && !iconOnly && <bdi dir="ltr" className={colorOf(gh)}>{number}</bdi>}
       <span className="sr-only">{words}</span>
     </span>
   );
@@ -102,7 +108,7 @@ function StatusLine({ session, status }) {
         <StatusGlyph status={status} className="mt-0.5 size-4" />
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
-            <span className="min-w-0 flex-1 font-medium text-foreground">{!pr && <><bdi>{status.title}</bdi> · </>}{statusName(status)}{pr && roundText(pr) && <span data-pr-round=""> · {roundText(pr)}</span>}</span>
+            <span className="min-w-0 flex-1 font-medium text-foreground">{!pr && <><bdi>{status.title}</bdi> · </>}{statusName(status)}{pr && roundText(pr) && <> · {roundText(pr)}</>}</span>
             <Ago at={status.at} className="shrink-0 text-2xs text-muted-foreground" />
           </span>
           {facts.length > 0 && <span className="block text-xs text-muted-foreground">{facts.map((x, i) => <span key={i}>{i > 0 && ' · '}<bdi>{x}</bdi></span>)}</span>}
