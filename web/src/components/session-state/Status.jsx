@@ -61,7 +61,7 @@ export function StatusMark({ session, iconOnly = false }) {
   useT();
   const gh = prOf(session);
   const first = statusesOf(session)[0];
-  const number = gh ? gh.pr.number : String(session.metadata?.prNumber || session.metadata?.pr || '').replace(/^#/, '');
+  const number = gh ? gh.pr.number : String(session.metadata?.prNumber || session.metadata?.pr || '').replace(/^(#|.*\/pull\/)/, '');
   if (!first && !number) return null;
   const words = [!gh && number && t('row.prTitle', { n: number }), statusesText(session)].filter(Boolean).join('\n');
   return (

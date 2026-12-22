@@ -43,8 +43,8 @@ const CI: Record<string, PrStatus['ci']> = { SUCCESS: 'passed', FAILURE: 'failed
 const MERGE_RIGHTS = new Set(['ADMIN', 'MAINTAIN', 'WRITE']);
 const lastAt = (rows: any[], key: string): string | null => rows.map((r) => r[key]).filter(Boolean).sort().pop() || null;
 
-/** `before`: the last answer about the same pull request. It fills in what GitHub did not compute yet. */
-export function prStatusOf(pr: any, before?: PrStatus | null): PrStatus | null {
+/** `viewer`: the login that the host uses. `before`: the last answer about the same pull request. It fills in what GitHub did not compute yet. */
+export function prStatusOf(pr: any, viewer?: string | null, before?: PrStatus | null): PrStatus | null {
   if (!pr || typeof pr !== 'object' || !pr.number || !pr.state) return null;
   const events = nodes(pr.timelineItems);
   const requests = events.filter((e) => e.__typename === 'ReviewRequestedEvent');
@@ -97,7 +97,7 @@ export function prStatusOf(pr: any, before?: PrStatus | null): PrStatus | null {
   const nobody = { you: false, logins: [], team: false };
   const waitsFor =
     stage === 'merged' || stage === 'closed' ? nobody
-    : stage === 'review' || stage === 'rereview' ? { you: false, logins, team: asked.some((r) => !r.login) }
+    : stage === 'review' || stage === 'rereview' ? { you: !!viewer && logins.includes(viewer), logins: logins.filter((l) => l !== viewer), team: asked.some((r) => !r.login) }
     : stage !== 'approved' || ci === 'failed' || conflict ? author
     : goesAlone || ci === 'pending' || (you && !yourMerge) ? nobody
     : author;

@@ -7,7 +7,7 @@ import { prStatusOf, type PrStatus } from '../server/lib/pr-stage.ts';
 const day = (n: number) => `2026-01-0${n}T10:00:00Z`;
 const { results } = parsePrBatch<any>(recorded.data, undefined, 8, (n) => n);
 const node = (n: number, patch: Record<string, unknown> = {}) => ({ ...(results[n - 1] as any).snap, ...patch });
-const read = (n: number, patch?: Record<string, unknown>, before?: PrStatus) => prStatusOf(node(n, patch), before)!;
+const read = (n: number, patch?: Record<string, unknown>, before?: PrStatus) => prStatusOf(node(n, patch), 'octo-dev', before)!;
 const ci = (state: string | null) => ({ commits: { nodes: [{ commit: { statusCheckRollup: state && { state } } }] } });
 const NOBODY = { you: false, logins: [], team: false };
 const YOU = { ...NOBODY, you: true };
@@ -38,6 +38,10 @@ describe('the reviews', () => {
   });
   test('a team is asked: its name is not known', () => {
     expect(read(3, { reviewRequests: { nodes: [{ requestedReviewer: { __typename: 'Team' } }] } })).toMatchObject({ stage: 'review', waitsFor: { you: false, logins: [], team: true } });
+  });
+  test('the owner is one of the reviewers: it waits for them', () => {
+    const reviewRequests = { nodes: ['octo-dev', 'dana-l'].map((login) => ({ requestedReviewer: { __typename: 'User', login } })) };
+    expect(read(3, { viewerDidAuthor: false, author: { login: 'noam-k' }, reviewRequests }).waitsFor).toEqual({ you: true, logins: ['dana-l'], team: false });
   });
   test('the pull request of somebody else waits for them', () => {
     expect(read(4, { viewerDidAuthor: false }).waitsFor).toEqual({ ...NOBODY, logins: ['octo-dev'] });

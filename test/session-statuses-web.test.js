@@ -46,7 +46,7 @@ if (inFreshProcess(import.meta.url, 'the statuses of a session')) {
 
   test('the row: the icon of the highest priority, the words of all of them, and a pull request that nobody read yet', async () => {
     def(90);
-    await open([session('a', { ...github('review'), ...failed }), session('b', failed, { sortOrder: 1 }), session('c', {}, { sortOrder: 2, metadata: { prNumber: 12 } }), session('d', {}, { sortOrder: 3 })]);
+    await open([session('a', { ...github('review'), ...failed }), session('b', failed, { sortOrder: 1 }), session('c', {}, { sortOrder: 2, metadata: { prNumber: 12 } }), session('d', {}, { sortOrder: 3 }), session('e', {}, { sortOrder: 4, metadata: { pr: 'https://github.com/acme/web/pull/77' } })]);
     const marks = ['a', 'b', 'c'].map(row);
     expect(marks[0].querySelector('[data-status-icon]').style.mask || marks[0].innerHTML).toContain('/__ext/deploys/failed.svg');
     expect([marks[0].querySelector('svg'), marks[0].querySelector('bdi').textContent]).toEqual([null, '3']);
@@ -54,6 +54,7 @@ if (inFreshProcess(import.meta.url, 'the statuses of a session')) {
     expect(marks[1].querySelector('bdi')).toBeNull();
     expect([marks[2].querySelector('svg').dataset.prStage, marks[2].querySelector('bdi').textContent]).toEqual(['opened', '12']);
     expect(row('d')).toBeNull();
+    expect(row('e').querySelector('bdi').textContent).toBe('77');
     def(10);
     await p.pushSession(session('a', { ...github('review'), ...failed }));
     expect(row('a').querySelector('svg').dataset.prStage).toBe('review');

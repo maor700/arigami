@@ -58,7 +58,7 @@ async function read(batch: PrRef[]): Promise<void> {
   const { query, vars } = buildPrBatchQuery(batch, PR_STAGE_FRAGMENT);
   const res = await ghGraphql(query, vars);
   if (!res.ok) return; // what is on the sessions stays until the next look
-  const { results, rate } = parsePrBatch<any>(res.data?.data, res.data?.errors, batch.length, (node) => node || null);
+  const { results, rate, viewer } = parsePrBatch<any>(res.data?.data, res.data?.errors, batch.length, (node) => node || null);
   noteGhRate(rate);
   results.forEach((r, i) => {
     const ref = batch[i];
@@ -70,7 +70,7 @@ async function read(batch: PrRef[]): Promise<void> {
       for (const id of ids) setSessionStatus(id, GITHUB, null);
       return;
     }
-    const status = prStatusOf(r.snap, known.get(key)?.status);
+    const status = prStatusOf(r.snap, viewer, known.get(key)?.status);
     if (!status) return;
     status.url = ref.url;
     known.set(key, { at: Date.now(), status });
