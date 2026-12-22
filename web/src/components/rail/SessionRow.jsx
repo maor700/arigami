@@ -7,7 +7,7 @@ import { engineLabel } from '../../lib/engines.js';
 import { useT } from '../../lib/i18n.js';
 import LadderBadge from '../LadderBadge.jsx';
 import { RestrictedBadge } from '../permissions/ProfileBits.jsx';
-import { ProjectMark, stateOf } from '../session-state/index.js';
+import { ProjectMark, stateOf, statusesText } from '../session-state/index.js';
 import { DropLine, GAP } from './drag.jsx';
 import { HealthDot, MoreButton, ROW_CARD, useHoverTip } from './parts.jsx';
 import RowBody from './RowBody.jsx';
@@ -19,7 +19,7 @@ export function sessionDetails(session, { t, agents, watch }) {
   const agent = m.agent && (agents || []).find((a) => a.slug === m.agent);
   const facts = [
     m.ticket,
-    pr && `#${pr}`,
+    pr && !session.statuses?.some((s) => s.pr) && `#${pr}`,
     m.branch,
     engineLabel(session.engine),
     session.status && statusLabel(session.status),
@@ -30,7 +30,7 @@ export function sessionDetails(session, { t, agents, watch }) {
     fmtDateTime(session.updatedAt || session.createdAt, { dateStyle: 'short', timeStyle: 'short' }),
   ];
   // U+2068 … U+2069: each fact keeps its own direction
-  return [session.brief?.tldr, facts.filter(Boolean).map((x) => `⁨${x}⁩`).join(' · ')].filter(Boolean).join('\n\n');
+  return [session.brief?.tldr, statusesText(session), facts.filter(Boolean).map((x) => `⁨${x}⁩`).join(' · ')].filter(Boolean).join('\n\n');
 }
 
 function Alerts({ session, watch, health }) {

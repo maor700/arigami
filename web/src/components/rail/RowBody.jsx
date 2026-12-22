@@ -1,11 +1,11 @@
 // What is inside a session row, drawn from a layout (lib/rowLayout.js): the list and the editor's preview use the same one.
-import { Bot, GitBranch, GitPullRequest } from 'lucide-react';
+import { Bot, GitBranch } from 'lucide-react';
 import { LINES } from '../../lib/rowLayout.js';
 import { dirOf, useT } from '../../lib/i18n.js';
 import { useStoreValue } from '../../lib/store.js';
 import { AgentAvatar } from '../../openui/primitives.jsx';
 import { openAgent } from '../DelegatedLine.jsx';
-import { Ago, EngineLogo, StateWord, nowText, sessionTitle, useLook } from '../session-state/index.js';
+import { Ago, EngineLogo, StateWord, StatusMark, nowText, sessionTitle, useLook } from '../session-state/index.js';
 import { repoOf } from './layout.js';
 
 const SHOWN = LINES.filter((l) => l !== 'hidden');
@@ -50,9 +50,8 @@ export default function RowBody({ session, layout, home = null, place = null, al
   const repo = agent ? '' : repoOf(session, config);
   const now = nowText(session);
   const title = sessionTitle(session);
-  const pr = String(m.prNumber || m.pr || '').replace(/^#/, '');
   const helpers = (session.subagents || []).filter((x) => x.state === 'work').length;
-  const has = { source: !!(place || agent || (repo && repo !== home)), state: true, title: true, now: !!now, branch: !!m.branch, ticket: !!m.ticket, agents: helpers > 0, pr: !!pr, engine: true };
+  const has = { source: !!(place || agent || (repo && repo !== home)), state: true, title: true, now: !!now, branch: !!m.branch, ticket: !!m.ticket, agents: helpers > 0, pr: !!(m.prNumber || m.pr) || !!session.statuses?.length, engine: true };
 
   const draw = ({ id, form, key }) => {
     if (id === 'space') return <span key={key} className="flex-1" />;
@@ -74,7 +73,7 @@ export default function RowBody({ session, layout, home = null, place = null, al
       case 'agents':
         return <span key={key} title={t('row.agentsNow')} className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"><Bot aria-hidden="true" className="size-3.5" />{helpers}<span className="sr-only">{t('row.agentsNow')}</span></span>;
       case 'pr':
-        return <span key={key} data-row-pr="" title={t('row.prTitle', { n: pr })} className="st-done inline-flex shrink-0 items-center gap-0.5 tabular-nums"><GitPullRequest aria-hidden="true" className="size-3" /><bdi>{pr}</bdi></span>;
+        return <StatusMark key={key} session={session} />;
       default:
         return <EngineLogo key={key} engine={session.engine} className={`size-3.5 ${look.state === 'work' || look.state === 'wait' ? 'opacity-70' : ''}`} />;
     }

@@ -208,13 +208,13 @@ const MIME: Record<string, string> = {
 };
 
 // EXT3: teach ext-serve.ts which extensions may be served — loaded, enabled
-// and actually declaring a tab; everything else is a 404, so a stray directory
+// and actually declaring a tab, a card or a status; everything else is a 404, so a stray directory
 // under user/extensions is never publicly readable and an asset token stops
 // working the moment its extension is disabled. Null until the loader is
 // imported below (the route 404s in that window, as it did before).
 extServe.setResolver((name) => {
   const ext = extensionsMod?.getExtension(name);
-  if (!ext || ext.state !== 'loaded' || !(ext.manifest?.tabs?.length || ext.manifest?.cards?.length)) return null;
+  if (!ext || ext.state !== 'loaded' || !(ext.manifest?.tabs?.length || ext.manifest?.cards?.length || ext.manifest?.statuses?.length)) return null;
   return path.join(ext.dir, 'ui');
 });
 // …and which of them the human granted the TRUSTED tier (manifest asked AND
@@ -586,6 +586,9 @@ server.listen(cfg.port, cfg.bind, () => {
         .then((m: any) => m.startListenerScheduler())
         .catch((e: any) => console.error('[host] listener scheduler failed to start:', e?.message));
     });
+  import('./pr-status.js')
+    .then((m) => m.startPrStatus())
+    .catch((e: any) => console.error('[host] pull request status failed to start:', e?.message));
   import('./triggers.js')
     .then((m: any) => m.startTriggerScheduler())
     .catch((e: any) => console.error('[host] trigger scheduler failed to start:', e?.message));

@@ -18,6 +18,7 @@ and the human's request maps onto one or two of them:
 | "a form / a screen / a button / a tab" | `tabs[]` — a sandboxed page in the cockpit | `templates/tab` |
 | "something small that I see beside every chat" | `cards[]` — a sandboxed page in the side of a session | `templates/tab`, with `cards` in place of `tabs` |
 | "watch X", "tell me when Y changes", "when a webhook arrives" | `listeners[]` — a poll/push provider that wakes a session | `templates/listener` |
+| "show on each session whether…", "an icon for the state of the deploy" | `statuses[]` + `ctx.setStatus` from a listener or a hook | `templates/listener` |
 | "give the agent a tool that…", "read from our DB/API" | `tools[]` (+ `docs[]`) | `templates/tool` |
 | "before every merge, run…", "when a merge finishes, notify…" | `hooks` — events, a `merge.before` gate, notification channels | `templates/hooks` |
 | "a webhook endpoint for …" | `webhooks[]` routed into a listener | `templates/listener` |

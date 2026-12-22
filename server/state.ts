@@ -10,6 +10,7 @@ import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
 import type { PanelCard, PanelCards } from './panel-cards.js';
 import { prRefOf } from './lib/review-approval.js';
+import { GITHUB, onSourceChange, statusesForWire, toStore, type SessionStatus, type StatusInput, type StoredStatus } from './session-statuses.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { STATE_SCHEMA } from './lib/state-schemas.js';
@@ -391,6 +392,9 @@ export interface Session {
   // host-run ones, sorted. Two keys, so that a raw record on the socket (a tab broadcast) never replaces the full list.
   engineHelpers?: Subagent[];
   subagents?: Subagent[];
+  // What GitHub and the extensions say about it (session-statuses.ts), by source. `statuses` is wire-only: the same with its looks.
+  sourceStatuses?: Record<string, StoredStatus>;
+  statuses?: SessionStatus[];
   subagentOf?: string | null; // wire-only: this session is a host-run helper of that one, so the list leaves it out
   color: string;
   status: string;
@@ -720,6 +724,7 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
   const waitingOn = md.waitingOn || null;
+  const gh = s.sourceStatuses?.[GITHUB];
   const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && live.approval?.open !== false
     && ((!!md.branch && md.branch !== md.base) || !!prRefOf(md));
   return sessionState({
@@ -744,6 +749,7 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
     approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
     waitsForReviewers: !!live.approval?.reviewers,
+    mergeReadyAt: gh?.pr?.yourMerge && !md.merged ? gh.at : null,
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,
     ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),
@@ -775,8 +781,8 @@ function briefOf(s: Session): Brief | null {
 // Both are sent even when empty: the client merges sessions, so a missing key would keep what it had.
 export function withComputed(s: Session): Session {
   const helper = HELPER_KINDS.has(String(s.metadata?.kind)) ? { subagentOf: masterOf(s, exists) } : {};
-  const { engineHelpers: _stored, ...rest } = s;
-  return { ...rest, sessionState: sessionStateOf(s), titleSource: titleSourceOf(s), brief: briefOf(s), subagents: subagentsOf(s), ...helper } as Session;
+  const { engineHelpers: _stored, sourceStatuses, ...rest } = s;
+  return { ...rest, sessionState: sessionStateOf(s), statuses: statusesForWire(sourceStatuses), titleSource: titleSourceOf(s), brief: briefOf(s), subagents: subagentsOf(s), ...helper } as Session;
 }
 
 export function toWireSession(s: Session): Session {
@@ -1333,6 +1339,23 @@ export function rebroadcast(id: string | null | undefined): void {
   const s = id ? getSession(id) : null;
   if (s) broadcast({ type: 'session-updated', session: toWireSession(s) });
 }
+
+/** One source says where it stands on this session, or takes its status away. False: not a session, or not a status it declared. */
+export function setSessionStatus(id: string, source: string, input: StatusInput | null): boolean {
+  const s = getSession(id);
+  if (!s) return false;
+  const { [source]: had, ...others } = s.sourceStatuses || {};
+  const next = input && toStore(source, input, had);
+  if (input && !next) return false;
+  if (JSON.stringify(next) === JSON.stringify(had ?? null)) return true;
+  s.sourceStatuses = next ? { ...others, [source]: next } : others;
+  persist();
+  rebroadcast(id);
+  return true;
+}
+onSourceChange((source) => {
+  for (const s of db.sessions.values()) if (s.sourceStatuses?.[source]) rebroadcast(s.id);
+});
 
 // A master's state depends on its sessions, so it is sent again when one of them starts or stops keeping it waiting.
 const waits = new Map<string, string>();

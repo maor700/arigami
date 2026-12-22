@@ -196,6 +196,15 @@ test('confirmed limit with the codex pool dry: one rung down the codex chain, ba
   expect(o.top).toBe('gpt-5.6-terra');
 });
 
+test('a recovery that ends before the first poll is still seen: no codex binary, one rung down, unverified note', () => {
+  const adir = fixture('no-binary', ['acc_a']);
+  const r = runInChild(SCRIPT, env(adir, path.join(adir, 'no-such-codex')));
+  if (!r.ok) throw new Error(r.error);
+  const o = r.out[0];
+  expect(o.plan).toMatchObject({ action: 'model-down', verdict: 'unknown', model: 'gpt-5.6-luna' });
+  expect(o.chat.some((t: string) => t.includes('unverified'))).toBe(true);
+});
+
 test('rateLimits say not limited: a note, no quarantine, no switch', () => {
   const adir = fixture('fine', ['acc_a', 'acc_b']);
   const r = runInChild(SCRIPT, env(adir, fakeAppServer({ ...LIMITED, primary: { ...LIMITED.primary, usedPercent: 41 }, rateLimitReachedType: null })));

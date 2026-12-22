@@ -195,7 +195,7 @@ test('what waits for the owner is counted once on top, and stays in its own plac
 test('a row shows its pull request; the branch only when the row layout puts it on a line', async () => {
   const sessions = [{ id: 'a', title: 'Has PR', color: '#1F9C82', metadata: { branch: 'fix/x', prNumber: 482 }, claude: { state: 'idle' } }];
   const out = await renderRail(sessions);
-  expect(out).toMatch(/data-row-pr[^>]*>[\s\S]*?<bdi>482<\/bdi>/);
+  expect(out).toMatch(/data-row-pr[^>]*>[\s\S]*?<bdi[^>]*>482<\/bdi>/);
   expect(out).not.toContain('data-row-branch');
   const layout = prefs.getPrefs().rowLayout;
   prefs.setPrefs({ rowLayout: { ...layout, bottom: [...layout.bottom, { id: 'branch', form: 'wide' }], hidden: layout.hidden.filter((x) => x.id !== 'branch') } });

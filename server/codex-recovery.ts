@@ -6,9 +6,10 @@ import { codexLimitNote, looksLikeCodexLimit, planCodexRecovery, type RecoveryPl
 
 const LIVE_USAGE_MS = 2 * 60_000;
 const inflight = new Map<string, Promise<RecoveryPlan | null>>();
+const latest = new Map<string, Promise<RecoveryPlan | null>>();
 
-/** Test seam: resolves when the recovery started for `id` has finished. */
-export const settled = (id: string): Promise<RecoveryPlan | null> => inflight.get(id) || Promise.resolve(null);
+/** Test seam: the result of the latest recovery started for `id`, also after it has finished. Null when none started. */
+export const settled = (id: string): Promise<RecoveryPlan | null> => latest.get(id) || Promise.resolve(null);
 
 /** A codex turn failed with `text`: confirm, note, and recover. One run per session at a time. */
 export function onCodexLimit(id: string, text: string): Promise<RecoveryPlan | null> {
@@ -22,6 +23,7 @@ export function onCodexLimit(id: string, text: string): Promise<RecoveryPlan | n
     })
     .finally(() => inflight.delete(id));
   inflight.set(id, p);
+  latest.set(id, p);
   return p;
 }
 

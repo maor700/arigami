@@ -152,6 +152,7 @@ so a fresh box still gets history.
 | `webhooks[]` | a custom webhook `ext-<name>-<id>` routed to a listener's `onWebhook` | a wake, like a poll |
 | `tabs[]` | static pages at `/__ext/<name>/…` (sandboxed, or trusted — §7.1) | `open_tab({type:'ext', ext})` |
 | `cards[]` | small pages in the side of every session, in the same sandbox as a tab | — |
+| `statuses[]` | an icon in the list of sessions and a line in the side, after `ctx.setStatus` | — |
 | `settings.schema` | a form in Settings → Extensions | `ctx.settings`, `EXT_SETTINGS` |
 | `proxy.sites` | more origins a proxied site's tab reaches through the proxy (needs `proxy:sites`) | — (the tab just works) |
 | `daemons[]` | **parsed, not run** in this version | — |
@@ -254,6 +255,31 @@ session, under the summary. It is the same kind of page as a tab: the same sandb
 * The side is about 300 px wide. `height` is fixed: 60 to 480 px, 160 by default.
 * The page loads when the owner can see the card, and goes away when they fold it. Keep nothing in it that you cannot load again.
 * A card is not a tab, so `setStatus` and `close` are refused.
+
+### A status on a session
+
+`statuses[]` declares what an extension can say about a session, for example "Build failed": a name in English and Hebrew, an SVG
+icon from `ui/`, a colour of the theme and a priority. Its server code then sets one with a short text and a link:
+
+```ts
+ctx.setStatus({ id: 'failing', text: 'main, 2 tests', url: 'https://ci.example.com/run/42' });
+```
+
+The host keeps the status on the session and sends it to every open cockpit. The extension does not draw anything:
+
+* **The list of sessions** shows one icon, of the status with the highest priority. Its tooltip lists all of them. The owner can
+  move or hide it in Settings › Customization, with the item "Pull request and statuses".
+* **The side of the session** shows a line for each source, with the text, the time and the link.
+* **The project view** shows the same icon next to each task.
+
+The pull request of a session is a built-in source of the same contract. The host reads it from GitHub with its own `gh` login: when
+the pull request of the session changes, when a `github-pr` listener of the session fires, and every five minutes while the
+session is not archived. Nothing that the agent says changes it.
+
+A status does not count as "waiting for you". There is one exception, and only GitHub has it: the pull request is approved, CI
+passed (or there is no CI), there is no conflict, and the login of the host opened it and can merge it. Then the session is in "Merge".
+
+All the fields and rules are in [`sdk/README.md`](../sdk/README.md#statuses).
 
 ### A tab in the LAUNCHER — creation flows that are not the core's
 

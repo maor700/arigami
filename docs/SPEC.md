@@ -148,6 +148,10 @@ chatOutcome?    {kind, ask?, on?, atSeq, at}   how the chat says the last turn e
                 `ask` or `on` is the line of the row. At the start of the host, sessions that are not archived, stand idle and
                 ended a turn in the last 7 days get the call for it, one after the other (not with ARIGAMI_BRIEF=0)
 ownerState?     {stateId, at}   set by hand; a new turn clears it
+statuses        [{source, title, id, name, icon, color, priority, text?, url?, at, pr?}]   what GitHub and the extensions say, the highest
+                priority first (server/session-statuses.ts). `source` is 'github' or 'ext:<name>'. Kept as `sourceStatuses`, by source,
+                without the looks. `pr` (GitHub only): {number, stage, round, reached[], waitsFor, ci, conflict, yourMerge}. Of all these only
+                `pr.yourMerge` reaches `sessionState`: merge/merge-ready
 finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
 brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
                 a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step

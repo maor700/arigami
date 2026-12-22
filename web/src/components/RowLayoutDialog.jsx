@@ -76,13 +76,13 @@ function usePreviewSessions(inside) {
   const sessions = useStoreValue((s) => s.sessions);
   const folders = useStoreValue((s) => s.folders);
   const projects = new Map(folders.filter((f) => f.controllerSessionId).map((f) => [f.id, f.controllerSessionId]));
-  const rich = (s) => [s.metadata?.prNumber || s.metadata?.pr, s.brief?.now, s.metadata?.branch, s.metadata?.ticket, stateOf(s) !== 'quiet'].filter(Boolean).length;
+  const rich = (s) => [s.metadata?.prNumber || s.metadata?.pr, s.statuses?.length, s.brief?.now, s.metadata?.branch, s.metadata?.ticket, stateOf(s) !== 'quiet'].filter(Boolean).length;
   const live = sessions.filter((s) => !s.archived && isListed(s) && ![...projects.values()].includes(s.id));
   const some = (list) => [...list].sort((a, b) => rich(b) - rich(a)).slice(0, 4);
   const here = some(live.filter((s) => projects.has(s.folderId) === inside));
   if (here.length) return here;
   if (live.length) return some(live);
-  return [{ id: 'example', title: t('row.exampleTitle'), updatedAt: new Date().toISOString(), cwd: '/work/acme-web', metadata: { ticket: 'ACME-214', branch: 'fix/cart', prNumber: '482' }, sessionState: { state: 'ask', reason: 'needs-answer' }, outcome: { ask: t('row.exampleNow') } }];
+  return [{ id: 'example', title: t('row.exampleTitle'), updatedAt: new Date().toISOString(), cwd: '/work/acme-web', metadata: { ticket: 'ACME-214', branch: 'fix/cart', prNumber: '482' }, statuses: [{ source: 'github', title: 'GitHub', color: 'warn', pr: { number: 482, stage: 'review', round: 0, waitsFor: { you: false, logins: [], team: false } } }], sessionState: { state: 'ask', reason: 'needs-answer' }, outcome: { ask: t('row.exampleNow') } }];
 }
 
 function Editor({ layout }) {
