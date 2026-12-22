@@ -20,6 +20,9 @@
       "defaultIntervalSec": 300
     }
   ],
+  "statuses": [
+    { "id": "new-items", "name": { "en": "New items", "he": "פריטים חדשים" }, "icon": "ui/new-items.svg", "color": "info" }
+  ],
   "webhooks": [{ "id": "inbound", "listener": "{{type}}" }],
   "permissions": ["notify"],
   "settings": {

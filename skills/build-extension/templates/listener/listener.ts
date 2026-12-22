@@ -60,9 +60,14 @@ export const provider: ListenerProvider<Args, WM> = {
     const seen = l.watermark?.lastId || '';
     const at = seen ? items.findIndex((i) => i.id === seen) : -1;
     const fresh = at >= 0 ? items.slice(0, at) : items.slice(0, 1);
-    if (!fresh.length) return { kind: 'ok', shouldFire: false, nextWatermark: { lastId: seen } };
+    if (!fresh.length) {
+      ctx.setStatus(null); // the session got the wake, so nothing is new
+      return { kind: 'ok', shouldFire: false, nextWatermark: { lastId: seen } };
+    }
 
     const max = Number(ctx.settings.maxItems) || 5;
+    // An icon in the list of sessions and a line in the side, until the session reads them (manifest statuses[]).
+    ctx.setStatus({ id: 'new-items', text: `${fresh.length} new`, url: l.params.url });
     return {
       kind: 'ok',
       shouldFire: true,

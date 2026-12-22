@@ -30,6 +30,7 @@ export const strings = {
   'ext.c.docs': '{n} skills',
   'ext.c.tabs': '{n} tabs',
   'ext.c.cards': '{n} cards beside the chat',
+  'ext.c.statuses': '{n} session statuses',
   'ext.c.hooks': '{n} hooks',
   'ext.c.gates': '{n} gates',
   'ext.c.channels': '{n} channels',

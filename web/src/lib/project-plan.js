@@ -11,7 +11,9 @@ const fromId = (id) => { const s = String(id || '').replace(/[-_]+/g, ' ').trim(
 
 /** The owner approved it or is asked to, so the work is not in yet. The host and the reviewers clear this, never the plan. */
 const waitsForMerge = (child, session) => {
-  if (!child || child.archived || child.merged || !child.branch) return false;
+  if (!child || child.archived || child.merged) return false;
+  if (session && stateOf(session) === 'merge') return true;
+  if (!child.branch) return false;
   return child.review?.state === 'approved' || child.review?.state === 'changes-requested' || (!!session && needsOwner(session));
 };
 

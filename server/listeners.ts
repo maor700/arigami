@@ -33,13 +33,11 @@ import {
   buildPrBatchQuery,
   parsePrBatch,
   prKey,
-  quotaPausedUntil,
   PR_BATCH_SIZE,
   type PrSnapshot,
   type PrWatermark,
   type PrDiff,
   type PrTarget,
-  type RateLimitInfo,
 } from './listeners-pr.js';
 import {
   classifyLinearError,
@@ -84,6 +82,8 @@ import * as slack from './slack.js';
 // extension's provider is dispatched through the registry with a deadline and
 // then rejoins this file's watermark/backoff/wake machinery unchanged.
 import * as registry from './listeners-registry.js';
+import { ghGraphql, ghPausedUntil, ghQuotaLeft, noteGhRate, type GhResult } from './lib/gh-graphql.js';
+import { refreshPrStatus } from './pr-status.js';
 import { emitLocal, subscribe as subscribeBus } from './bus.js';
 
 const execFileP = promisify(execFile);
@@ -96,13 +96,6 @@ const MAX_AUTH_FAILS = 3;
 const DEFAULT_TTL_DAYS = 7;
 
 // ---- gh plumbing ------------------------------------------------------------
-
-interface GhResult {
-  ok: boolean;
-  status: number;
-  data?: any;
-  stderr?: string;
-}
 
 async function ghApi(pathArg: string, cwd?: string): Promise<GhResult> {
   try {
@@ -197,34 +190,6 @@ async function pollGithubPr(l: Listener): Promise<PollOutcome> {
 // its own watermark. Registration (`fetchPrSnapshot`) stays on REST: it is a
 // one-off per listener, not a loop.
 
-// What the last response said was left of the GraphQL bucket (null = unknown).
-let ghRate: RateLimitInfo | null = null;
-
-async function ghGraphql(query: string, vars: Record<string, string | number>): Promise<GhResult> {
-  // -f sends a string, -F types it (so $n is an Int). Values go through argv,
-  // never a shell.
-  const args = ['api', 'graphql', '-f', `query=${query}`];
-  for (const [k, v] of Object.entries(vars)) args.push(typeof v === 'number' ? '-F' : '-f', `${k}=${v}`);
-  try {
-    const { stdout } = await execFileP('gh', args, { maxBuffer: 32e6, timeout: 30_000 });
-    return { ok: true, status: 200, data: JSON.parse(stdout) };
-  } catch (e: any) {
-    const stderr = `${e?.stderr || ''}${e?.message || ''}`;
-    const m = /HTTP (\d{3})/.exec(stderr);
-    // `gh api` exits non-zero on a partial GraphQL error but still prints the
-    // body — a NOT_FOUND for one alias must not discard the other results.
-    const body = String(e?.stdout || '').trim();
-    if (body.startsWith('{')) {
-      try {
-        return { ok: true, status: 200, data: JSON.parse(body) };
-      } catch {
-        /* fall through to the failure */
-      }
-    }
-    return { ok: false, status: m ? Number(m[1]) : 0, stderr };
-  }
-}
-
 // Fetch every distinct PR the due listeners watch; resolve to listenerId → outcome.
 async function pollGithubPrBatch(due: Listener[], now: number): Promise<Map<string, PollOutcome>> {
   const out = new Map<string, PollOutcome>();
@@ -247,7 +212,7 @@ async function pollGithubPrBatch(due: Listener[], now: number): Promise<Map<stri
       continue;
     }
     const { results, rate, viewer } = parsePrBatch(res.data?.data, res.data?.errors, chunk.length);
-    if (rate) ghRate = rate;
+    noteGhRate(rate);
     rememberSelfLogin(viewer);
     const me = viewer || (await ghSelfLogin());
     chunk.forEach((g, j) => {
@@ -256,7 +221,7 @@ async function pollGithubPrBatch(due: Listener[], now: number): Promise<Map<stri
         out.set(l.id, 'snap' in r ? prOutcome(l, r.snap, undefined, me) : prOutcome(l, undefined, r.err));
     });
     // Stop spending the bucket mid-run: the rest waits for the next tick.
-    if (quotaPausedUntil(ghRate, now)) break;
+    if (ghPausedUntil(now)) break;
   }
   return out;
 }
@@ -505,10 +470,12 @@ export function enqueueWake(sessionId: string, text: string, key?: string): void
 }
 
 function enqueue(l: Listener, text: string, nextWatermark: Record<string, unknown>, terminal: boolean): void {
-  const wasPending = pending.has(l.id);
+  const was = pending.get(l.id);
+  // The same news is queued again on every poll until the session is idle.
+  if (l.type === 'github-pr' && was?.text !== text) refreshPrStatus(l.sessionId);
   pending.set(l.id, { sessionId: l.sessionId, text, nextWatermark, terminal });
   tryDeliver(l.sessionId);
-  if (!wasPending && pending.has(l.id))
+  if (!was && pending.has(l.id))
     llog(l.id, 'info', 'session busy — wake queued until it goes idle');
 }
 
@@ -1000,9 +967,9 @@ async function tick(): Promise<void> {
     let prOutcomes = new Map<string, PollOutcome>();
     const pr = due.filter((l) => l.type === 'github-pr' && now <= l.ttlAt);
     if (pr.length) {
-      const resumeAt = quotaPausedUntil(ghRate, now);
+      const resumeAt = ghPausedUntil(now);
       if (resumeAt) {
-        llog(pr[0].id, 'warn', `GitHub quota low (${ghRate?.remaining} left) — github-pr polling paused until ${new Date(resumeAt).toISOString()}`);
+        llog(pr[0].id, 'warn', `GitHub quota low (${ghQuotaLeft()} left) — github-pr polling paused until ${new Date(resumeAt).toISOString()}`);
         for (const l of pr) patchListener(l.id, { nextPollAt: resumeAt });
         due = due.filter((l) => l.type !== 'github-pr' || now > l.ttlAt);
       } else {

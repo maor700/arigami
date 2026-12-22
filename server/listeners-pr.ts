@@ -216,7 +216,8 @@ const PR_FRAGMENT = `fragment PrFields on PullRequest {
 
 // owner/repo/number travel as GraphQL variables, never spliced into the query
 // text — a PR URL is user input and `[^/]+` accepts quotes and braces.
-export function buildPrBatchQuery(targets: PrTarget[]): { query: string; vars: Record<string, string | number> } {
+// `fragment` defines PrFields.
+export function buildPrBatchQuery(targets: PrTarget[], fragment = PR_FRAGMENT): { query: string; vars: Record<string, string | number> } {
   const decl: string[] = [];
   const body: string[] = [];
   const vars: Record<string, string | number> = {};
@@ -227,7 +228,7 @@ export function buildPrBatchQuery(targets: PrTarget[]): { query: string; vars: R
     vars[`r${i}`] = t.repo;
     vars[`n${i}`] = t.number;
   });
-  const query = `query(${decl.join(', ')}) {\n  rateLimit { cost remaining resetAt }\n  viewer { login }\n  ${body.join('\n  ')}\n}\n${PR_FRAGMENT}`;
+  const query = `query(${decl.join(', ')}) {\n  rateLimit { cost remaining resetAt }\n  viewer { login }\n  ${body.join('\n  ')}\n}\n${fragment}`;
   return { query, vars };
 }
 
@@ -269,7 +270,7 @@ export function snapshotFromGraphql(pr: any): PrSnapshot | null {
   };
 }
 
-export type PrBatchResult = { snap: PrSnapshot } | { err: { kind: GhErrorKind; message: string } };
+export type PrBatchResult<T = PrSnapshot> = { snap: T } | { err: { kind: GhErrorKind; message: string } };
 
 export interface RateLimitInfo {
   remaining: number;
@@ -279,19 +280,20 @@ export interface RateLimitInfo {
 // Split a GraphQL response into one result per alias. A PR GitHub cannot find
 // (NOT_FOUND on that alias's path) is `gone` for that listener only; any other
 // per-alias error is transient so one bad PR never stops the rest of the batch.
-export function parsePrBatch(
+export function parsePrBatch<T = PrSnapshot>(
   data: any,
   errors: any[] | undefined,
-  count: number
-): { results: PrBatchResult[]; rate: RateLimitInfo | null; viewer: string | null } {
+  count: number,
+  read: (pr: any) => T | null = snapshotFromGraphql as (pr: any) => T | null
+): { results: PrBatchResult<T>[]; rate: RateLimitInfo | null; viewer: string | null } {
   const byAlias = new Map<string, any[]>();
   for (const e of errors || []) {
     const a = Array.isArray(e?.path) ? String(e.path[0]) : '';
     byAlias.set(a, [...(byAlias.get(a) || []), e]);
   }
-  const results: PrBatchResult[] = [];
+  const results: PrBatchResult<T>[] = [];
   for (let i = 0; i < count; i++) {
-    const snap = snapshotFromGraphql(data?.[`p${i}`]?.pullRequest);
+    const snap = read(data?.[`p${i}`]?.pullRequest);
     if (snap) {
       results.push({ snap });
       continue;

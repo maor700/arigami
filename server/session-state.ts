@@ -16,7 +16,7 @@ export type StateReason =
   | 'screen-request'
   | 'question' | 'card' | 'needs-answer'
   | 'permission' | 'review' | 'setup' | 'over-budget' | 'sign-in' | 'vault'
-  | 'merge-pending'
+  | 'merge-pending' | 'merge-ready'
   | 'turn-failed' | 'limit' | 'auth' | 'process-died' | 'escalated'
   | 'turn' | 'queued' | 'recovering'
   | 'declared' | 'sessions' | 'reviewers' | 'slot'
@@ -75,6 +75,8 @@ export interface StateFacts {
   approvedAt?: string | null;
   /** The approved pull request still needs somebody else. */
   waitsForReviewers?: boolean;
+  /** GitHub says that the pull request is approved and nothing stops the merge, which is the owner's. */
+  mergeReadyAt?: string | null;
   /** The host itself will act on a dead process, a dead login or an empty account pool. */
   recovers?: boolean;
   errorAt?: string | null;
@@ -141,6 +143,7 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
     if (f.waitsForReviewers) add('wait', 'reviewers', f.approvedAt, 'pull-request');
     else add('merge', 'merge-pending', f.approvedAt, 'review-approved');
   }
+  if (f.mergeReadyAt) add('merge', 'merge-ready', f.mergeReadyAt, 'pull-request');
 
   const sys = classify({ ...v, action: false, screenRequest: false, setupRequest: false, budgetExceeded: false, reviewRequested: false, mergePending: false, queued: 0, claudeState: blocked ? 'working' : v.claudeState, mcpDown: [] }, th);
   const running = blocked || ((v.claudeState === 'working' || v.claudeState === 'restarting') && v.procAlive !== false);

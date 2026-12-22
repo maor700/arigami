@@ -23,6 +23,8 @@ new shows up it **wakes a session** with a one-line summary.
 * The watermark type `WM` — whatever means "already seen" for your source (an id, a
   timestamp, an etag).
 * `defaultIntervalSec` — be honest: 300 s is polite, 30 s is a lot of requests a day.
+* `statuses[]`, `ui/new-items.svg` and the two `ctx.setStatus` calls: what the owner sees on the session without
+  opening it. Drop them if the wake is enough.
 * Drop `webhooks[]` + `onWebhook` if the source cannot push.
 
 ## Rules that bite

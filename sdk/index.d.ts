@@ -52,6 +52,38 @@ export interface ManifestCard {
   height?: number;
 }
 
+/**
+ * A status that the extension can put on a session (`ctx.setStatus`). The cockpit draws it in the session list, in the side
+ * of the session and in the project view. The extension draws nothing there.
+ */
+export interface ManifestStatus {
+  /** unique within the extension: a-z, 0-9 and "-" */
+  id: string;
+  name: { en: string; he?: string };
+  /** an .svg under ui/. Only its shape is used: the cockpit fills it with `color`, so it fits the light and the dark theme */
+  icon: string;
+  /** a color of the cockpit's theme */
+  color: 'dim' | 'ok' | 'warn' | 'err' | 'info' | 'violet';
+  /**
+   * 0 to 100 (default 50). A row in the list has room for one icon, and shows the one of the highest priority.
+   * The pull request status of the host uses 20 (merged, closed), 30 (draft, opened), 40 (waits for a review) and
+   * 60 (changes requested, approved).
+   */
+  priority?: number;
+}
+
+/** What `setStatus` takes. */
+export interface StatusUpdate {
+  /** an id from the manifest's `statuses[]` */
+  id: string;
+  /** one short line, 120 characters at most */
+  text?: string;
+  /** http(s), or a path of the host such as `/__artifacts/…`. A click on the status opens it in a tab */
+  url?: string;
+}
+/** null takes the status away. Returns false, and writes to the extension's log, when the id is not declared. */
+export type SetStatus = (status: StatusUpdate | null) => boolean;
+
 export interface ManifestListener {
   /** globally unique listener type (prefix with the extension name when in doubt) */
   type: string;
@@ -140,6 +172,7 @@ export interface Manifest {
   trusted?: boolean;
   tabs?: ManifestTab[];
   cards?: ManifestCard[];
+  statuses?: ManifestStatus[];
   listeners?: ManifestListener[];
   tools?: ManifestTool[];
   docs?: ManifestDoc[];
@@ -213,6 +246,11 @@ export interface ListenerCtx {
    * submits the batch; see formatInboxSubmit() in server/api.ts.
    */
   inbox: { add(items: InboxItemInput[]): number };
+  /**
+   * The status of the session this listener belongs to. Call it on each poll: the same status again changes nothing.
+   * It stays until the extension sets another one or null. Not available in `register`.
+   */
+  setStatus: SetStatus;
 }
 
 /** What an adapter fills in. The host assigns id/createdAt. */
@@ -311,6 +349,8 @@ export interface HookCtx {
   secrets: Record<string, string>;
   /** a chat card in the session's transcript (kind: 'ext-card') */
   appendCard(sessionId: string, card: Record<string, unknown>): void;
+  /** the status of a session. It stays until the extension sets another one or null */
+  setStatus(sessionId: string, status: StatusUpdate | null): boolean;
   /** "does the host I am running on have X?" — never assume */
   has(feature: string): boolean;
   apiVersion: number;

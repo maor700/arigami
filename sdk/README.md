@@ -59,6 +59,11 @@ import type { ListenerProvider, Hooks, ToolDef } from '@arigami/sdk';
     { "kind": "module", "name": "echo", "module": "tools/module.ts" }
   ],
 
+  "statuses": [
+    { "id": "failing", "name": { "en": "Build failed", "he": "הבנייה נכשלה" },
+      "icon": "ui/failing.svg", "color": "err", "priority": 70 }
+  ],
+
   "docs": [
     { "file": "docs/USAGE.md", "skill": "feature-picker",
       "description": "Use when the user wants to plan or pick features, or says /pick" }
@@ -77,6 +82,7 @@ import type { ListenerProvider, Hooks, ToolDef } from '@arigami/sdk';
 | `apiVersion` | **1**. A different major is refused (the extension is listed with `state:'error'`, nothing else breaks). |
 | `tabs[]` | static pages under `ui/`, served at `/__ext/<name>/<entry>` (sandboxed, see below) |
 | `cards[]` | small pages in the side of every session: `{id, title, entry, height?}`, the same sandbox as a tab |
+| `statuses[]` | the statuses that this extension can put on a session: `{id, name: {en, he?}, icon, color, priority?}` (see *Statuses*) |
 | `listeners[]` | `module` + `export` naming a `ListenerProvider`; `type` must be globally unique |
 | `tools[]` | `kind:'mcp'` (any language, stdio) or `kind:'module'` (TS functions the host wraps). Injected into every session as the MCP server `ext-<name>`, so tools appear as `mcp__ext-<name>__*`. |
 | `docs[]` | each entry becomes `$ARIGAMI_DIR/ext-plugin/skills/<skill>/SKILL.md`, listed to Claude as `/arigami-ext:<skill>`. **`description` is the trigger text** — write "use when …". |
@@ -134,6 +140,42 @@ Rules the host enforces:
 * `register` is called once, from `register_listener` / `POST
   /__api/sessions/:id/listeners`; `args` were validated against `schema`
   (required keys + primitive types).
+
+---
+
+## Statuses
+
+A status says where the work of a session stands in another system: a build, a deploy, a ticket. The manifest declares
+each one, and one call sets it. The cockpit draws it: the icon in the list of sessions, and a line in the side of the session.
+
+```ts
+// in a listener: the session of the listener
+ctx.setStatus({ id: 'failing', text: 'main, 2 tests', url: 'https://ci.example.com/run/42' });
+ctx.setStatus(null);                       // nothing to say any more
+
+// in a hook, a gate or a channel: name the session
+ctx.setStatus(ev.sessionId, { id: 'failing' });
+```
+
+| field of `statuses[]` | meaning |
+|---|---|
+| `id` | `^[a-z0-9][a-z0-9-]*$`, 40 characters at most |
+| `name` | what the owner reads: `en` is required, and a cockpit in Hebrew uses `he` |
+| `icon` | an `.svg` under `ui/`. The cockpit uses its **shape** only and fills it with the colour, so it follows the theme |
+| `color` | `dim`, `ok`, `warn`, `err`, `info` or `violet` |
+| `priority` | 0 to 100, 50 by default. The list has room for one icon: the highest one shows, and its tooltip has all of them |
+
+* One extension has **one** status on a session at a time. A new one replaces it.
+* `text` is one short line (120 characters). `url` is `http(s)` or a path on the host, and a click opens it in a tab.
+* The time on the line is when this `id` was set first. A new `text` does not change it.
+* `setStatus` returns `false`, and writes to the log of the extension, for an `id` that the manifest does not have or a session
+  that does not exist. A listener has no session yet in `register`, so set the status in `poll` or `onWebhook`.
+* It stays on the session across a restart of the host. It hides while the extension is off.
+* A status never makes a session "waiting for you". To ask the owner for something, use `ctx.notify` or wake the session.
+* `ctx.has('statuses')` is `false` on an older host.
+
+The status of the pull request is built on the same contract, as the source `github`. Its priority is 60 when changes are
+requested or it is approved, 40 while a review is requested, 30 for a draft or an open one, and 20 after it is merged or closed.
 
 ---
 

@@ -37,6 +37,7 @@ import { createHash } from 'node:crypto';
 import { appendIncident } from './incidents.js';
 import { broadcast, emitLocal, subscribe } from './bus.js';
 import * as registry from './listeners-registry.js';
+import { declareStatuses, DEFAULT_PRIORITY, extSource, STATUS_COLORS, type StatusColor, type StatusDef } from './session-statuses.js';
 import type {
   Manifest,
   ManifestDoc,
@@ -46,6 +47,7 @@ import type {
   Hooks,
   NotifyPayload,
   ListenerCtx,
+  SetStatus,
 } from './lib/ext-types.js';
 
 const REPO_ROOT = resourceRoot();
@@ -466,6 +468,20 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
     if (c.height !== undefined && !Number.isFinite(c.height)) errors.push(`cards[${c.id}].height must be a number of pixels`);
   }
 
+  const statusIds = new Set<string>();
+  for (const x of m.statuses || []) {
+    const at = `statuses[${x.id}]`;
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(str(x.id))) errors.push(`statuses[]: id "${x.id}" must match ^[a-z0-9][a-z0-9-]*$, 40 characters at most`);
+    if (statusIds.has(x.id)) errors.push(`${at}: the id is there twice`);
+    statusIds.add(x.id);
+    if (!str(x.name?.en).trim()) errors.push(`${at}.name.en is required`);
+    if (!str(x.name?.he).trim()) warnings.push(`${at}.name.he is missing. A cockpit in Hebrew shows the English name`);
+    if (!(STATUS_COLORS as readonly string[]).includes(x.color)) errors.push(`${at}.color must be one of ${STATUS_COLORS.join(', ')}`);
+    if (x.priority !== undefined && !(Number.isFinite(x.priority) && x.priority >= 0 && x.priority <= 100)) errors.push(`${at}.priority must be a number from 0 to 100`);
+    const full = file(str(x.icon), `${at}.icon`);
+    if (full && !(full.startsWith(path.join(dir, 'ui') + path.sep) && full.endsWith('.svg'))) errors.push(`${at}.icon must be an .svg under ui/`);
+  }
+
   for (const rel of m.mods || []) {
     const mod = readModDir(dir, str(rel));
     if ('error' in mod) errors.push(`mods[${rel}]: ${mod.error}`);
@@ -691,7 +707,7 @@ export interface ExtEntry {
   mtime: number;
   /** the extension's own npm dependencies (package.json → node_modules) */
   deps: DepsStatus;
-  contributions: { tools: number; listeners: number; docs: number; tabs: number; cards: number; hooks: number; gates: number; channels: number; webhooks: number };
+  contributions: { tools: number; listeners: number; docs: number; tabs: number; cards: number; statuses: number; hooks: number; gates: number; channels: number; webhooks: number };
   // live, not serialised
   unsubs: (() => void)[];
   gates: Record<string, (ev: any, ctx: HookCtx) => any>;
@@ -816,6 +832,7 @@ function watchedFiles(dir: string, m: Manifest | null): string[] {
   for (const l of m.listeners || []) { const f = insideDir(dir, str(l.module)); if (f) out.push(f); }
   if (m.hooks?.module) { const f = insideDir(dir, str(m.hooks.module)); if (f) out.push(f); }
   for (const d of m.docs || []) { const f = insideDir(dir, str(d.file)); if (f) out.push(f); }
+  for (const x of m.statuses || []) { const f = insideDir(dir, str(x.icon)); if (f) out.push(f); }
   for (const rel of m.mods || []) { const mod = readModDir(dir, str(rel)); if (!('error' in mod)) out.push(mod.hooksJson, ...mod.modules); }
   for (const t of (m.tools || []) as ManifestTool[]) if (t.kind === 'module') { const f = insideDir(dir, str((t as any).module)); if (f) out.push(f); }
   return out;
@@ -845,7 +862,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
     warnings: [],
     mtime: 0,
     deps: NO_DEPS,
-    contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
+    contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, statuses: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
     unsubs: [],
     gates: {},
     channels: {},
@@ -928,6 +945,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
   entry.contributions.docs = (manifest.docs || []).length;
   entry.contributions.tabs = (manifest.tabs || []).length;
   entry.contributions.cards = (manifest.cards || []).length;
+  entry.contributions.statuses = (manifest.statuses || []).length;
   entry.contributions.webhooks = (manifest.webhooks || []).length;
   entry.state = 'loaded';
   void settings;
@@ -978,6 +996,17 @@ function teardown(e: ExtEntry): void {
   registry.unregisterExt(e.name);
 }
 
+function statusDefs(e: ExtEntry): StatusDef[] {
+  if (e.state !== 'loaded') return [];
+  return (e.manifest?.statuses || []).map((x) => ({
+    id: x.id,
+    name: { en: x.name.en, ...(x.name.he ? { he: x.name.he } : {}) },
+    icon: `/__ext/${e.name}/${x.icon.replace(/^(\.\/)?ui\//, '')}?v=${mtimeOf(path.join(e.dir, x.icon))}`,
+    color: x.color as StatusColor,
+    priority: x.priority ?? DEFAULT_PRIORITY,
+  }));
+}
+
 /** Full (re)scan of EXT_DIR. Safe to call at any time; serialised with itself. */
 export async function reload(opts: { only?: string[]; reason?: string } = {}): Promise<{ extensions: ReturnType<typeof listExtensions> }> {
   if (reloading) await reloading.catch(() => {});
@@ -992,7 +1021,7 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
     autoInstall = [];
 
     // gone from disk → forget (state keeps its history)
-    for (const [name, e] of [...extensions]) if (!names.includes(name)) { teardown(e); extensions.delete(name); }
+    for (const [name, e] of [...extensions]) if (!names.includes(name)) { teardown(e); extensions.delete(name); declareStatuses(extSource(name)); }
 
     for (const name of names) {
       if (only && !only.has(name) && extensions.has(name)) continue;
@@ -1006,7 +1035,7 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
           name, dir: extDirOf(name), manifest: prev?.manifest || null, enabled: isBundled(name) ? st.enabled[name] === true : st.enabled[name] !== false,
           state: 'error', trustRequested: false, trusted: false, error: (e as Error).message, warnings: [], mtime: newestMtime(watchedFiles(extDirOf(name), prev?.manifest || null)),
           deps: depsStatus(name, extDirOf(name), st),
-          contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
+          contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, statuses: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
           unsubs: [], gates: {}, channels: {}, listenerTypes: [],
         };
       }
@@ -1016,6 +1045,7 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
         appendIncident({ sessionId: '', action: `ext:${name}:load`, health: 'BLOCKED_SYSTEM', reason: (entry.error || '').slice(0, 300), outcome: 'not-loaded' } as any);
       }
       extensions.set(name, entry);
+      declareStatuses(extSource(name), entry.manifest?.title || name, statusDefs(entry));
       if (entry.sha) { st.sha[name] = entry.sha; }
       if (wantsAutoInstall(entry)) autoInstall.push(name);
     }
@@ -1445,6 +1475,16 @@ export const summaryLine = (): string => summaryCache;
 // ---------------------------------------------------------------------------
 // hook / listener context
 // ---------------------------------------------------------------------------
+function setStatusFor(ext: string, sessionId: string): SetStatus {
+  return (status) => {
+    // state.ts imports its way back here through the extension loader.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ok = require('./state.js').setSessionStatus(sessionId, extSource(ext), status && { id: status.id, text: status.text, url: status.url });
+    if (!ok) extLog(ext, `setStatus refused: no session "${sessionId}", or "${status?.id}" is not in the manifest's statuses[]`);
+    return ok;
+  };
+}
+
 export function hookCtx(ext: string): HookCtx {
   const e = extensions.get(ext);
   const st = readState();
@@ -1479,6 +1519,7 @@ export function hookCtx(ext: string): HookCtx {
         .then((c: any) => c.appendChat(String(sessionId), { kind: 'ext-card', ext, ...card }))
         .catch(() => {});
     },
+    setStatus: (sessionId, status) => setStatusFor(ext, String(sessionId))(status),
     has: (feature: string) => hostHas(feature),
     apiVersion: EXT_API_VERSION,
     extDir: dir,
@@ -1496,6 +1537,7 @@ function hostHas(feature: string): boolean {
     case 'gates':
     case 'tabs':
     case 'cards':
+    case 'statuses':
       return true;
     case 'daemons':
       return false;
@@ -1521,6 +1563,7 @@ export function listenerCtx(ext: string | undefined, signal: AbortSignal, listen
     signal,
     extDir: e?.dir || EXT_DIR,
     apiVersion: EXT_API_VERSION,
+    setStatus: (status) => (ext && sessionId ? setStatusFor(ext, sessionId)(status) : false),
     inbox: {
       // Scoped to THIS listener's session and to one operation. A provider has
       // no other route to the host on purpose, and this keeps it that way:

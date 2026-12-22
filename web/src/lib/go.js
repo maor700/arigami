@@ -43,6 +43,8 @@ export function goToRequest(session) {
   if (subagent && (session.subagents || []).some((x) => x.id === subagent.id && !x.native)) return void openHelper(session, subagent.id);
   const request = state === 'screen' && openScreenRequest(getState(), session.id);
   if (request) return void openScreenTakeover(session.id, request.requestId);
+  const github = reason === 'merge-ready' && (session.statuses || []).find((s) => s.pr);
+  if (github) return void openStatus(session, github);
   if (reason === 'review' || state === 'merge') return goToSessionTab(session, CHANGES_TAB_ID);
   goToSessionTab(session, chatTabOf(session));
   setTimeout(() => {
@@ -56,4 +58,13 @@ export async function openOutput(session, { title, path }) {
   const tab = (session.tabs || []).find((x) => x.url === path);
   if (tab) return goToTab(session.id, tab.id);
   try { await api.post(`/sessions/${session.id}/tabs`, { type: 'url', title, url: path }); } catch (e) { toastError(e); }
+}
+
+/** Opens the page of a status in a tab of its session. The host shows a pull request on a page of its own (normalizeTabUrl). */
+export async function openStatus(session, { title, url }) {
+  setSide({ sheet: false });
+  const path = url.replace(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/, '/__pr/$1/$2/$3');
+  let tab = (session.tabs || []).find((x) => x.url === path);
+  try { tab ||= await api.post(`/sessions/${session.id}/tabs`, { type: 'url', title, url }); } catch (e) { return void toastError(e); }
+  goToSessionTab(session, tab.id);
 }
