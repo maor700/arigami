@@ -1,4 +1,4 @@
-// BROWSE1 web: the machine side panel's empty state (ScreenSidePanel.jsx)
+// BROWSE1 web: the machine side panel's empty state (side/MachineCard.jsx)
 // when a session has no display of its own yet — an explicit message + an
 // "allocate" button + a clearly-labelled link out to the shared desktop, per
 // SPEC-ARIGAMI-BROWSER-FOR-AGENTS.md #2 (never silently render the shared
@@ -36,7 +36,7 @@ beforeAll(async () => {
   // depend on file execution order.
   prefs = await import(web('lib/prefs.js'));
   prefs.setPrefs({ language: 'en' });
-  ({ ScreenEmptyState } = await import(web('components/ScreenSidePanel.jsx')));
+  ({ ScreenEmptyState } = await import(web('components/side/MachineCard.jsx')));
 });
 
 const h = (...a) => React.createElement(...a);

@@ -41,6 +41,7 @@ import * as claude from './claude.js';
 import { getAgent } from './agents.js';
 import { budgetState } from './agent-ledger.js';
 import { listAccounts } from './accounts.js';
+import { noteSweep } from './session-turn.js';
 
 // MCP verdicts that mean "this server is not answering right now". needs-auth /
 // needs-reconnect are credentials problems a respawn can't fix — they surface as
@@ -105,7 +106,7 @@ export function thresholds(now = Date.now()): Thresholds {
 // ---- building the view ------------------------------------------------------
 
 /** True when every pooled account of `provider` is quarantined/unusable right now. */
-function accountsAllLimited(provider: 'claude' | 'codex' = 'claude'): boolean {
+function accountsAllLimited(provider: 'claude' | 'codex' | 'gemini' = 'claude'): boolean {
   const pool = (listAccounts().accounts as any[]).filter((a) => a.pool && (a.provider || 'claude') === provider);
   if (!pool.length) return false;
   return pool.every((a) => !a.available);
@@ -178,7 +179,7 @@ export function viewOf(s: Session, now = Date.now(), hasLiveChildren = false): S
   const waitingOn = (md.waitingOn as SessionView['waitingOn']) || null;
   const know = waitingOn ? childKnows(waitingOn) : null;
   const budget = slug ? budgetState(slug) : null;
-  const provider = s.engine === 'codex' ? 'codex' : 'claude';
+  const provider = s.engine === 'codex' || s.engine === 'gemini' ? s.engine : 'claude';
   return {
     id: s.id,
     title: s.title,
@@ -343,12 +344,17 @@ async function run(s: Session, d: Decision): Promise<void> {
         incident(id, d, 'skipped', { engine: 'codex' });
         return;
       }
+      if (s.engine === 'gemini') {
+        receipt(id, '⤷ Gemini is not signed in (or its login expired) — run `agy` once on the host and log in with Google');
+        incident(id, d, 'skipped', { engine: 'gemini' });
+        return;
+      }
       const ok = await claude.recoverAuth(id);
       incident(id, d, ok ? 'ok' : 'failed');
       return;
     }
     case 'model-down': {
-      const provider = s.engine === 'codex' ? 'codex' : 'claude';
+      const provider = s.engine === 'codex' || s.engine === 'gemini' ? s.engine : 'claude';
       // Climb back when the earliest quarantined account frees up, if we know.
       const soonest = (listAccounts().accounts as any[])
         .filter((a) => a.pool && a.quarantineUntil && (a.provider || 'claude') === provider)
@@ -357,8 +363,10 @@ async function run(s: Session, d: Decision): Promise<void> {
       const r =
         provider === 'codex'
           ? claude.downgradeCodexModel(id, { resetAt: soonest || null })
-          : claude.downgradeModel(id, { resetAt: soonest || null, why: 'all accounts limited' });
-      if (r.ok) incident(id, d, 'ok', { from: r.from, to: r.model, ...(provider === 'codex' ? { engine: 'codex' } : {}) });
+          : provider === 'gemini'
+            ? claude.downgradeGeminiModel(id, { resetAt: soonest || null })
+            : claude.downgradeModel(id, { resetAt: soonest || null, why: 'all accounts limited' });
+      if (r.ok) incident(id, d, 'ok', { from: r.from, to: r.model, ...(provider !== 'claude' ? { engine: provider } : {}) });
       else if (r.reason === 'bottom') incident(id, d, 'failed', { reason: 'bottom-rung' });
       return;
     }
@@ -480,8 +488,10 @@ export async function sweep({ act = false }: { act?: boolean } = {}): Promise<He
 
   for (const s of sessions) {
     live.add(s.id);
+    if (s.switchingEngine) continue; // a recovery step would act on the engine that is being left
     const t = trackOf(s.id);
     const v = viewOf(s, th.now, withLiveChildren.has(s.id));
+    noteSweep(s.id, v);
 
     // SUP1: while this session owns live work (a live child, or a waitingOn
     // pointer it hasn't heard back on), the floor tracks "now" — so the moment
@@ -578,11 +588,45 @@ export async function sweep({ act = false }: { act?: boolean } = {}): Promise<He
     lastBroadcast = sig;
     broadcast({ type: 'health', health: rows, waiting, waitingCount: waiting.length });
   }
+  cachedSnap = { at: Date.now(), snap };
   return snap;
 }
 
-export const healthSnapshot = (): Promise<HealthSnapshot> => sweep({ act: false });
-export const waitingQueue = async (): Promise<WaitingRow[]> => (await sweep({ act: false })).waiting;
+// A sweep walks every live session synchronously, so it blocks the host's event loop for a
+// second or more on a busy machine. The read endpoints (/__api/pending, /__api/health) are
+// polled by every open cockpit tab, so they serve the last sweep while it is fresh and let
+// concurrent callers share one in-flight sweep, instead of re-walking all sessions per request.
+// The tick refreshes the cache every tickSec; a changed snapshot is also pushed over the 'health'
+// broadcast, so readers never wait on a poll to learn about a change.
+let cachedSnap: { at: number; snap: HealthSnapshot } | null = null;
+let inflightSweep: Promise<HealthSnapshot> | null = null;
+
+const READ_TTL_MS = 10_000;
+
+function readTtlMs(): number {
+  // While the tick is running it refreshes the cache itself, so a reader may lean on it for a full tick.
+  return timer ? Math.max(READ_TTL_MS, (cfg.supervisor?.tickSec ?? 30) * 1000 + 5_000) : READ_TTL_MS;
+}
+
+function sharedSweep(): Promise<HealthSnapshot> {
+  if (!inflightSweep) {
+    inflightSweep = sweep({ act: false }).finally(() => {
+      inflightSweep = null;
+    });
+  }
+  return inflightSweep;
+}
+
+export const healthSnapshot = async (): Promise<HealthSnapshot> => {
+  if (cachedSnap && Date.now() - cachedSnap.at < readTtlMs()) return cachedSnap.snap;
+  return sharedSweep();
+};
+export const waitingQueue = async (): Promise<WaitingRow[]> => (await healthSnapshot()).waiting;
+
+/** Test hook: drop the cached read snapshot. */
+export const resetSnapshotCache = (): void => {
+  cachedSnap = null;
+};
 export const incidents = (hours = 24): Incident[] => readIncidents({ since: Date.now() - hours * 3600_000 });
 
 let timer: NodeJS.Timeout | null = null;

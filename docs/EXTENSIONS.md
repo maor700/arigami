@@ -151,6 +151,7 @@ so a fresh box still gets history.
 | `hooks.channels` | notification channels next to Web Push and WhatsApp | — |
 | `webhooks[]` | a custom webhook `ext-<name>-<id>` routed to a listener's `onWebhook` | a wake, like a poll |
 | `tabs[]` | static pages at `/__ext/<name>/…` (sandboxed, or trusted — §7.1) | `open_tab({type:'ext', ext})` |
+| `cards[]` | small pages in the side of every session, in the same sandbox as a tab | — |
 | `settings.schema` | a form in Settings → Extensions | `ctx.settings`, `EXT_SETTINGS` |
 | `proxy.sites` | more origins a proxied site's tab reaches through the proxy (needs `proxy:sites`) | — (the tab just works) |
 | `daemons[]` | **parsed, not run** in this version | — |
@@ -243,6 +244,16 @@ unchanged: omitting the mode used to mean `'queue'` and now means `'auto'`; a
 page that passes `'queue'` explicitly behaves exactly as it did. An extension
 that holds only `session:prompts` never takes the "now" path — `'auto'` queues
 for it (with auto-play) instead.
+
+### A card in the side of a session
+
+`"cards": [{ "id": "deploys", "title": "Deploys", "entry": "ui/card.html", "height": 140 }]` puts a small page in the side of every
+session, under the summary. It is the same kind of page as a tab: the same sandbox (or the trusted tier, §7.1), the same
+`window.arigami` and the same permissions. Three things are different:
+
+* The side is about 300 px wide. `height` is fixed: 60 to 480 px, 160 by default.
+* The page loads when the owner can see the card, and goes away when they fold it. Keep nothing in it that you cannot load again.
+* A card is not a tab, so `setStatus` and `close` are refused.
 
 ### A tab in the LAUNCHER — creation flows that are not the core's
 
@@ -350,6 +361,28 @@ REST (admin-only, same gate as `/__api/profiles`):
 | `DELETE /__api/extensions/:name` | remove the directory |
 | `GET /__api/listener-types` | core + extension listener types (this is what the MCP `register_listener` enum is built from) |
 | `POST /__api/ext/:name/tool/:tool {args}` | one tool call, for the browser SDK's `runTool` |
+
+### 6.0 Bundled extensions (shipped with Arigami, off by default)
+
+`<repo>/extensions/<name>/` (override: `ARIGAMI_BUNDLED_EXT_DIR`) holds extensions that ship **with** Arigami. They are
+loaded in place, and only once an admin turned one on — `extensions.json` → `enabled[<name>] === true`, set by
+`PATCH /__api/extensions/<name> {"enabled":true}`, `bin/host ext enable <name>` or Settings › Extensions › *Bundled with
+Arigami*. Until then a bundled extension is not in the registry at all: no tools, no tab, no summary line — a host that
+never turns one on behaves exactly as before. `GET /__api/extensions/bundled` lists them (`{name, title, description,
+version, enabled, shadowed}`); a user extension of the same name wins (`shadowed`). Bundled code ships with the host, so
+a bundled tab that asks for the trusted tier gets it without a second grant; it cannot be removed or `ext update`d,
+only turned off. The one bundled today is `gatekeeper` (restricted sessions — see `extensions/gatekeeper/README.md`).
+
+Two manifest fields exist for extensions like it:
+
+- `"audience": "restricted"` — the `tools[]` servers are listed only for a session that runs under a session profile,
+  and only through the MCP gateway (the tools then run in the host's shared process, never as a child of the session).
+  A Full session's `--mcp-config`, `--disallowedTools` and first-turn summary line are unchanged. Calls through the
+  gateway from a restricted session carry the host's facts about the caller in `_meta` (`arigami/profile` — the
+  effective profile incl. its `grants`, `arigami/lineage`, `arigami/cwd`: a real path, '' when it leads out of what the
+  session was given, `arigami/roots` and `arigami/objects`: where its git data may lie), which a module tool reads as `ctx.caller`.
+- `"adminTools": [...]` — tools `POST /__api/ext/<name>/tool/<tool>` runs only for a signed-in admin **person** (the
+  owner's tab); a session token or the host token gets 403.
 
 ### 6.1 Dependencies (`package.json`)
 
@@ -610,6 +643,13 @@ without a PR:
 A user row can **add** a service; it can never shadow a core one, so a
 hand-edited file cannot repoint `linear` somewhere else. Invalid rows are
 dropped, and the merged list refreshes on every extensions reload.
+
+For OAuth servers that require a Client ID Metadata Document (CIMD), set
+`"oauthClientMetadata": true` and connect through the cockpit's public HTTPS
+origin, which serves the metadata. An OAuth row can also set
+`"oauthScope": "acme.read offline_access"` to limit the permissions requested.
+A scoped connection uses the host gateway and asks the user to authorize it
+manually. These two fields apply only to OAuth rows.
 
 ---
 

@@ -10,12 +10,13 @@ The human describes something they want their Arigami to do. You **write it, ins
 it and show it to them in this chat, live** — no host restart, no core build, no PR
 against `/opt/arigami`.
 
-An extension is a directory with a `manifest.json`. It can contribute five things,
+An extension is a directory with a `manifest.json`. It can contribute these things,
 and the human's request maps onto one or two of them:
 
 | they said | contribution | template |
 |---|---|---|
 | "a form / a screen / a button / a tab" | `tabs[]` — a sandboxed page in the cockpit | `templates/tab` |
+| "something small that I see beside every chat" | `cards[]` — a sandboxed page in the side of a session | `templates/tab`, with `cards` in place of `tabs` |
 | "watch X", "tell me when Y changes", "when a webhook arrives" | `listeners[]` — a poll/push provider that wakes a session | `templates/listener` |
 | "give the agent a tool that…", "read from our DB/API" | `tools[]` (+ `docs[]`) | `templates/tool` |
 | "before every merge, run…", "when a merge finishes, notify…" | `hooks` — events, a `merge.before` gate, notification channels | `templates/hooks` |

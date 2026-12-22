@@ -54,7 +54,7 @@ async function until<T>(fn: () => Promise<T | null | undefined | false>, ms = 80
 const chat = async (sid: string): Promise<any[]> => (await api('GET', `/__api/sessions/${sid}/chat`)).json;
 const ledger = (slug: string): any[] =>
   fs.existsSync(path.join(dir, 'agents', slug, 'activity.jsonl'))
-    ? fs.readFileSync(path.join(dir, 'agents', slug, 'activity.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    ? fs.readFileSync(path.join(dir, 'agents', slug, 'activity.jsonl'), 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)) // polled while the host writes it
     : [];
 const argvOf = async (sid: string): Promise<string[]> => until(async () => {
   const f = path.join(argvDir, `${sid}.json`);

@@ -8,6 +8,10 @@ export const strings = {
   'ext.reloading': 'Reloading…',
   'ext.reloaded': 'Extensions reloaded',
   'ext.apiVersion': 'API v{n}',
+  'ext.bundled.title': 'Bundled with Arigami',
+  'ext.bundled.sub': 'These ship with Arigami and stay off until you turn them on. While off, they change nothing.',
+  'ext.bundled.turnOn': 'Turn on',
+  'ext.bundled.on': '“{name}” is on',
 
   // state
   'ext.state.loaded': 'Active',
@@ -25,6 +29,7 @@ export const strings = {
   'ext.c.listeners': '{n} listeners',
   'ext.c.docs': '{n} skills',
   'ext.c.tabs': '{n} tabs',
+  'ext.c.cards': '{n} cards beside the chat',
   'ext.c.hooks': '{n} hooks',
   'ext.c.gates': '{n} gates',
   'ext.c.channels': '{n} channels',

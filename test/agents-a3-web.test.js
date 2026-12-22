@@ -60,6 +60,19 @@ test('ActionCard: agent avatar + name + kind + auto-approve toggle for an agent 
   expect(plain).not.toContain('data-action-auto');
 });
 
+test('ActionCard: a batch shows every message verbatim with its own tick, and Send says how many', () => {
+  prefs.setPrefs({ language: 'en' });
+  const outboundBatch = Array.from({ length: 45 }, (_, i) => ({ channel: 'v · save_comment', to: `I-${i}`, text: `**text** ${i}`, rest: i === 44 ? { parentId: 'P9' } : {} }));
+  const html = render(h(ActionCard, { sessionId: 's1', action: { id: 'b1', kind: 'outbound', prompt: 'x', why: 'triage', outboundBatch, buttons: [{ label: 'Send all 45', value: 'send', style: 'primary' }, { label: "Don't send", value: 'deny', style: 'danger' }] } }));
+  expect(html.split('data-batch-item=').length - 1).toBe(45);
+  expect(html.split('type="checkbox"').length - 1).toBe(45);
+  for (let i = 0; i < 45; i++) { expect(html).toContain(`→ I-${i}<`); expect(html).toContain(`>**text** ${i}<`); }
+  expect(html).toContain('{&quot;parentId&quot;:&quot;P9&quot;}');
+  expect(html).toContain('Send 45');
+  expect(html).toContain('triage');
+  expect(html).toContain('overflow-y-auto');
+});
+
 test('ActionBar (sticky) and the auto-approved receipt line', () => {
   prefs.setPrefs({ language: 'en' });
   const bar = render(h(ActionBar, { session: { id: 's1', action: { id: 'a1', prompt: 'Merge?', kind: 'merge', agent: AGENT, buttons: [{ label: 'Yes', value: 'yes' }] } } }));

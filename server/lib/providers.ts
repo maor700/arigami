@@ -18,7 +18,7 @@
 
 import type { EngineId } from './engine-driver.js';
 
-export type ProviderId = 'claude' | 'codex';
+export type ProviderId = 'claude' | 'codex' | 'gemini';
 
 export interface ProviderAddMethod {
   /** 'browser' = an interactive sign-in the host drives; 'paste' = a secret the human pastes */
@@ -33,10 +33,11 @@ export interface AccountProvider {
   label: string;
   /** the engine that consumes this provider's credentials */
   engine: EngineId;
-  /** `account.type` of the machine's own local login (read live, never copied; not removable) */
+  /** `account.type` of the machine's own local login (read live, never copied; removing it hides it until the machine signs in again) */
   localType: string;
   /** every `account.type` this provider issues */
   types: string[];
+  /** ways to ADD an account from the cockpit; empty = the machine's own login is the only account */
   methods: ProviderAddMethod[];
   /** placeholder shown in the paste box */
   pasteHint: string;
@@ -70,6 +71,16 @@ export const PROVIDERS: Record<ProviderId, AccountProvider> = {
     ],
     pasteHint: 'sk-…',
     pastePattern: '^sk-',
+  },
+  gemini: {
+    id: 'gemini',
+    label: 'Gemini',
+    engine: 'gemini',
+    localType: 'gemini-home',
+    types: ['gemini-home'],
+    methods: [{ id: 'browser', type: 'gemini-home' }], // agy's own Google sign-in, driven by the host — server/gemini-login.ts
+    pasteHint: '',
+    pastePattern: '',
   },
 };
 

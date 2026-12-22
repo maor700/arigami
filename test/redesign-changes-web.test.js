@@ -111,7 +111,7 @@ test('merge pill: merged / conflict / approved map to status dots; nothing other
 });
 
 // The old look must not creep back into the files of this area.
-const AREA = ['ChangesTab', 'DiffView', 'Comments', 'MergeCard', 'OrchestrationTab', 'Machine', 'ScreenSidePanel', 'ScreenModal'];
+const AREA = ['ChangesTab', 'DiffView', 'Comments', 'MergeCard', 'project/ProjectView', 'project/TaskGroup', 'Machine', 'side/MachineCard', 'ScreenModal'];
 test('area files carry no legacy classes or FontAwesome', () => {
   for (const f of AREA) {
     const src = read(`components/${f}.jsx`);
@@ -137,24 +137,24 @@ test('ChangesTab keeps every control: review verdicts, explain, auto review, wor
   expect(src).toContain('const mergeReady = !!reviewStatus?.offer?.show');
 });
 
-test('screen panel keeps take over (via enlarge), enlarge, collapse; modal keeps type-into, note, done, fullscreen', () => {
-  const panel = read('components/ScreenSidePanel.jsx');
-  for (const needle of ['takeOver', 'enlarge', 'setScreenPanel(false)', "t('screen.viewShared')", 'allocate']) expect(panel).toContain(needle);
+test('the machine card keeps take over, enlarge and the shared machine; modal keeps type-into, note, done, fullscreen', () => {
+  const panel = read('components/side/MachineCard.jsx');
+  for (const needle of ['openScreenTakeover', 'enlarge', "t('screen.viewShared')", 'allocate']) expect(panel).toContain(needle);
   const modal = read('components/ScreenModal.jsx');
   for (const needle of ['typeIt', 'done', 'cancel', 'toggleFullscreen', 'setupDone', "e.key === 'Escape' && !document.fullscreenElement"]) expect(modal).toContain(needle);
 });
 
-test('orchestration keeps jump, kill, retry, merge panel and groups; adds only derived rollups', () => {
-  const src = read('components/OrchestrationTab.jsx');
-  for (const needle of ['onKill', 'onRetry', 'jump(worker.id)', '<MergePanel', 'GROUP_ORDER', 'data-needs-you', 'data-orch-rollup']) expect(src).toContain(needle);
-  // the strip only navigates; approving a child's request inline is a separate product decision (D12)
+test('the project view keeps open, stop, retry, merge and the permission answer of a task', () => {
+  const src = read('components/project/ProjectView.jsx') + read('components/project/TaskGroup.jsx');
+  for (const needle of ['onStop', 'onRetry', 'goToSession(session.id)', '<MergePanel', 'answerPermission(', 'progressbar']) expect(src).toContain(needle);
+  // a request is answered through the endpoint the chat card uses, never a route of its own
   expect(src).not.toMatch(/api\.post\([^)]*approve/);
 });
 
 test('new strings exist in both languages', () => {
   for (const lang of ['en', 'he']) {
     const s = read(`locales/${lang}/chat.js`);
-    expect(s).toContain("'chat.orchProgress'");
-    expect(s).toContain("'chat.orchOpen'");
+    expect(read(`locales/${lang}/side.js`)).toContain("'project.progress'");
+    expect(s).toContain("'chat.orchApprove'");
   }
 });

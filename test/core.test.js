@@ -288,3 +288,39 @@ test('status summary: summarizing flag is transient (stripped on reload)', () =>
   // but load() deletes it. Assert the summary payload survived intact.
   expect(found.statusSummary).toMatchObject({ text: 'kept', autoUpdate: true, atSeq: 3, lang: 'auto' });
 });
+
+test('tabs: only the site a url lives on makes it external, never a link in its path or query', () => {
+  const norm = (u) => state.normalizeTabUrl(u);
+  const link = (u) => `/__ext/some-ext/index.html?${new URLSearchParams({ url: u })}`;
+
+  for (const u of [
+    link('https://www.chromatic.com/build?appId=1&number=2'),
+    link('https://github.com/acme/app/pull/7'),
+    '/__ext/some-ext/index.html?url=https://github.com/acme/app/pull/7',
+    '/__ext/some-ext/index.html?url=https://linear.app/acme/issue/ABC-1/x',
+    'http://localhost:3021/?next=github.com',
+  ]) expect(norm(u)).toEqual({ url: u });
+
+  for (const u of ['https://www.chromatic.com/build?appId=1', 'https://github.com/acme/app', 'github.com/acme/app'])
+    expect(norm(u)).toEqual({ url: u, external: true });
+  expect(norm('https://github.com/acme/app/pull/7')).toEqual({ url: '/__pr/acme/app/7', badge: '#7' });
+  expect(norm('https://linear.app/acme/issue/abc-1/x')).toEqual({ url: '/__ticket/ABC-1' });
+});
+
+test('tabs: a host page an older build stored as external opens inside again after a load', () => {
+  const dir = tmpDir('arigami-ext-tab-');
+  const file = path.join(dir, 'state.json');
+  const tab = (id, url) => ({ id, type: 'url', title: id, url, external: true });
+  fs.writeFileSync(file, JSON.stringify({
+    sessions: [{ id: 'sess_x', title: 'x', tabs: [
+      tab('in', '/__ext/some-ext/index.html?url=https%3A%2F%2Fwww.chromatic.com%2Fbuild'),
+      tab('out', 'https://www.chromatic.com/build'),
+    ] }],
+  }));
+  const r = Bun.spawnSync({
+    cmd: [process.execPath, '-e', "const s=await import('./server/state.ts');console.log('OUT'+JSON.stringify(s.getSession('sess_x').tabs.map(t=>!!t.external)));process.exit(0)"],
+    cwd: path.join(import.meta.dir, '..'),
+    env: { ...process.env, ARIGAMI_DIR: dir, ARIGAMI_STATE_FILE: file, ARIGAMI_CHAT_DIR: path.join(dir, 'chat') },
+  });
+  expect(r.stdout.toString() + r.stderr.toString()).toContain('OUT[false,true]');
+});

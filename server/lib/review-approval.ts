@@ -31,6 +31,7 @@ export interface PrFacts {
   mergeable: string | null;   // MERGEABLE | CONFLICTING | UNKNOWN
   base: string | null;        // PR base branch
   headSha: string | null;     // PR head commit
+  decision?: string | null;   // APPROVED | REVIEW_REQUIRED | CHANGES_REQUESTED | '' (no review is needed)
 }
 
 export type ApprovalMode = 'local' | 'pr-own' | 'pr-review' | 'unknown';
@@ -42,6 +43,12 @@ export function prRefOf(md: any): PrRef | null {
   const n = Number(md?.prNumber);
   if (r && Number.isInteger(n) && n > 0) return { owner: r[1], repo: r[2], number: n, url: `https://github.com/${r[1]}/${r[2]}/pull/${n}` };
   return null;
+}
+
+/** Exactly a GitHub pull request's address (its tabs and anchors dropped), or null. */
+export function parsePrUrl(url: unknown): PrRef | null {
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})\/pull\/([1-9]\d{0,8})(?:[/?#][^\s]*)?$/.exec(String(url || '').trim());
+  return m ? { owner: m[1], repo: m[2], number: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` } : null;
 }
 
 export type GhRunner = (args: string[]) => Promise<{ ok: boolean; out: string }>;
@@ -74,7 +81,7 @@ export async function fetchPrFacts(ref: PrRef, o: { run?: GhRunner; fresh?: bool
   const run = o.run || defaultRun;
   const repo = `${ref.owner}/${ref.repo}`;
   const [pr, me, rp] = await Promise.all([
-    run(['pr', 'view', String(ref.number), '--repo', repo, '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid']),
+    run(['pr', 'view', String(ref.number), '--repo', repo, '--json', 'author,state,isDraft,mergeable,baseRefName,headRefOid,reviewDecision']),
     run(['api', 'user', '--jq', '.login']),
     run(['repo', 'view', repo, '--json', 'viewerPermission', '--jq', '.viewerPermission']),
   ]);
@@ -95,11 +102,24 @@ export async function fetchPrFacts(ref: PrRef, o: { run?: GhRunner; fresh?: bool
       mergeable: j.mergeable || null,
       base: j.baseRefName || null,
       headSha: j.headRefOid || null,
+      decision: j.reviewDecision || null,
     };
   }
   // failures are not cached: the next look retries
   if (facts.ok) cache.set(ref.url, { at: Date.now(), facts });
   return facts;
+}
+
+/** What GitHub says about a pull request someone proposes to link: shown to the owner, so as plain single lines. */
+export async function fetchPrProposal(ref: PrRef, run: GhRunner = defaultRun): Promise<{ title: string; author: string; state: string; head: string; base: string; headSha: string } | { error: string }> {
+  const r = await run(['pr', 'view', String(ref.number), '--repo', `${ref.owner}/${ref.repo}`, '--json', 'title,author,state,headRefName,baseRefName,headRefOid']);
+  if (!r.ok) return { error: r.out || 'gh failed' };
+  let j: any = null;
+  try { j = JSON.parse(r.out); } catch {}
+  const line = (x: unknown, n: number) => String(x || '').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, n);
+  return j?.author?.login && j.headRefOid && j.baseRefName
+    ? { title: line(j.title, 160), author: line(j.author.login, 60), state: line(j.state, 20), head: line(j.headRefName, 200), base: line(j.baseRefName, 200), headSha: line(j.headRefOid, 64) }
+    : { error: 'unexpected gh output' };
 }
 
 export function approvalMode(md: any, facts: PrFacts | null): ApprovalMode {

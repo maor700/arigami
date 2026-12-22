@@ -22,6 +22,7 @@ import {
   faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { CronSubPanel } from './Launcher.jsx';
+import { NativeSelect } from './EngineToggle.jsx';
 import { ProposalsPane } from './SkillsView.jsx';
 import { fmtDateTime } from '../lib/time.js';
 import { Button } from './ui/button.jsx';
@@ -390,7 +391,63 @@ function MemoryTab({ onChanged }) {
         onAdd={(text) => api.post('/memory/write', { target: 'journal', action: 'add', content: text, source: 'ui' })}
       />
       <FileListPane scope="episode" title={t('brain.episodes')} emptyLabel={t('brain.episodesEmpty')} />
+      <PlacesPane onChanged={onChanged} />
       <LogPane onChanged={onChanged} />
+    </div>
+  );
+}
+
+/* ---------- what restricted sessions wrote, by their profile ------------------ */
+
+/** Their own places (server/memory.ts): nothing here reaches the shared memory until the owner moves it. */
+function PlacesPane({ onChanged }) {
+  const t = useT();
+  const [places, setPlaces] = useState([]);
+  const [id, setId] = useState('');
+  const [docs, setDocs] = useState([]); // [path, content]
+  const load = () => api.get('/memory/places').then((r) => setPlaces(r.places || [])).catch(() => setPlaces([]));
+  useEffect(() => { load(); }, []);
+  const place = places.find((p) => p.id === id) || places[0];
+  useEffect(() => {
+    if (!place) return;
+    Promise.all(place.files.map((f) => api.get(`/memory/get?path=${encodeURIComponent(f.path)}`).then((r) => [f.path, r.content || '']).catch(() => [f.path, '']))).then(setDocs);
+  }, [places, place?.id]);
+  if (!place) return null;
+  const move = async (body) => {
+    try {
+      await api.post('/memory/places/promote', { place: place.id, ...body });
+      if (body.to) toastSuccess(t('brain.places.moved'));
+      await load();
+      onChanged?.();
+    } catch (e) { toastError(String(e.message || e).replace(/^HTTP \d+ — /, '')); }
+  };
+  const row = (key, text, to, body) => (
+    <div key={key} className="flex flex-wrap items-center gap-2 rounded-md border border-hair px-2 py-1.5" data-place-entry>
+      <span className="min-w-[10rem] flex-1 break-words text-xs text-fg"><bdi>{text}</bdi></span>
+      <Button size="sm" variant="outline" onClick={() => move({ ...body, to })} data-promote>{t('brain.places.promote')}</Button>
+      <Button size="sm" variant="ghost" onClick={() => move(body)} data-place-remove>{t('brain.places.remove')}</Button>
+    </div>
+  );
+  return (
+    <div className="rounded-lg border border-hair p-3" data-memory-places>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="min-w-[10rem] flex-1 text-xs font-medium text-fgdim">{t('brain.places')}</span>
+        <NativeSelect value={place.id} onChange={(e) => setId(e.target.value)} aria-label={t('brain.places.profile')}>
+          {places.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </NativeSelect>
+      </div>
+      <div className="mb-2 text-xs text-fgdim">{t('brain.places.hint')}</div>
+      <div className="flex flex-col gap-1">
+        {docs.filter(([p]) => /\/(USER|MEMORY)\.md$/.test(p)).flatMap(([p, text]) => {
+          const from = p.endsWith('/USER.md') ? 'user' : 'memory';
+          return bulletLines(text).map((l, i) => row(p + i, l, from, { from, line: l }));
+        })}
+        {place.pending.map((f) => row(f.id, f.content, f.target, { pending: f.id }))}
+      </div>
+      {docs.filter(([p]) => !/\/(USER|MEMORY)\.md$/.test(p)).map(([p, text]) => (
+        <details key={p} className="mt-1 text-xs text-fgdim"><summary className="cursor-pointer font-mono" dir="ltr">{p.split('/').slice(2).join('/')}</summary>
+          <pre className="thin-scroll overflow-auto whitespace-pre-wrap break-words p-2 text-xs text-fg" dir="auto">{text}</pre></details>
+      ))}
     </div>
   );
 }

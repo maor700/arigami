@@ -126,6 +126,7 @@ export const he = {
   'instructions.warning': 'הטקסטים האלה קובעים איך כל סוכן מתנהג, בכל סשן. ברירות המחדל עובדות; שנה רק אם אתה יודע למה. מה שהכי חשוב (שליחה, התחברויות, הרשאות) נאכף בקוד בכל מקרה.',
   'instructions.firstTurn': 'בתחילת סשן',
   'instructions.everyTurn': 'בכל הודעה',
+  'instructions.background': 'ברקע',
   'instructions.everyTurnSimple': 'בכל הודעה (מוצג כשמצב פשוט פעיל)',
   'instructions.edited': 'נערך',
   'instructions.own': 'שלך',

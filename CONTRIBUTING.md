@@ -76,6 +76,12 @@ first-run setup.
    tested out of process (`test/_child.js`, or a self-spawning file like
    `test/bugs1-whatsapp.test.ts`). `test/_preload.ts` strips inherited
    `ARIGAMI_*` so a run started inside an Arigami session sees what CI sees.
+   `test/_preload.ts` also sets `ARIGAMI_BRIEF=0`: without it, the first message
+   of a session starts a background call to a small model, and a test could
+   reach the real model of whoever runs it. A test that builds the environment
+   of its host itself, without `...process.env`, must pass `ARIGAMI_BRIEF: '0'` too.
+   A stub `claude` tells a one-shot from a session by the missing
+   `--input-format`, and reads its prompt from stdin: it is not an argument.
 4. Open a PR against `master`. CI runs tests and the readiness check.
 5. Never commit secrets, hostnames, IPs, tokens or personal data. `.env*`
    files, `*-logs.txt` and anything under your data dir are ignored on

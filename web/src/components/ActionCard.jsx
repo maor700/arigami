@@ -5,7 +5,7 @@
 // rides along the answer (`autoApprove:true` → agent.json autoApprove). An
 // action the host answered itself shows up as an `action-auto` receipt line.
 // Kept DOM-free (no ScreenView/noVNC) so it renders in the bun test harness.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { Icon } from './ChatIcon.jsx';
 import { useT, dirOf } from '../lib/i18n.js';
@@ -30,6 +30,58 @@ function useReviewState(sessionId, action) {
 }
 const buttonLabel = (t, review, b) => (review && isApproveValue(b.value) ? (review.approved ? t('chat.approved') : t('chat.approve')) : b.label);
 
+// A pull request a restricted session says it opened: what GitHub says about it, as plain text (its title is its author's).
+function PrLinkFacts({ t, sessionId, pr }) {
+  const [f, setF] = useState(null);
+  useEffect(() => { let on = true; api.get(`/sessions/${sessionId}/pull-request`).then((r) => on && setF(r)).catch((e) => on && setF({ error: e.body?.error || e.message })); return () => { on = false; }; }, [sessionId, pr.url]);
+  return (
+    <div className="mt-2 flex flex-col gap-1 text-sm" data-pr-link={pr.ref}>
+      <span>{t('chat.prLinkAsk')}</span>
+      <a href={pr.url} target="_blank" rel="noreferrer" className="underline"><bdi dir="ltr" className="font-mono">{pr.ref}</bdi></a>
+      {f?.error && <ErrorNote label={t('chat.prLinkNoFacts')}>{f.error}</ErrorNote>}
+      {f && !f.error && (
+        <>
+          <bdi dir="auto" className="break-words" data-pr-title>{f.title}</bdi>
+          <span className={`text-xs ${ACCENT.dim}`}>{t('chat.prLinkBy', { author: f.author })} · <bdi dir="ltr" className="break-all">{f.head} → {f.base}</bdi></span>
+          {f.state !== 'OPEN' && <span className="text-xs text-destructive" data-pr-state={f.state}>{t('chat.prLinkNotOpen', { state: f.state })}</span>}
+          <span className={`text-xs ${ACCENT.dim}`} data-pr-matched={f.matched ? '1' : '0'}>{t(f.matched ? 'chat.prLinkMatched' : 'chat.prLinkUnmatched')}</span>
+        </>
+      )}
+      {pr.replaces && <span className={`text-xs ${ACCENT.dim}`}>{t('chat.prLinkReplaces', { ref: pr.replaces })}</span>}
+      <span className={`text-xs ${ACCENT.dim}`}>{t('chat.prLinkEffect')}</span>
+    </div>
+  );
+}
+
+// send_batch: every message verbatim in one scrollable list, each with its own tick.
+function BatchList({ items, off, setOff, busy }) {
+  const t = useT();
+  const toggle = (i) => setOff((o) => (o.includes(i) ? o.filter((x) => x !== i) : [...o, i]));
+  return (
+    <div className="mt-2">
+      <button type="button" disabled={busy} data-batch-all onClick={() => setOff(off.length ? [] : items.map((_, i) => i))} className={`cursor-pointer py-1 text-xs underline coarse:min-h-11 ${ACCENT.dim}`}>
+        {off.length ? t('chat.batchAll') : t('chat.batchNone')}
+      </button>
+      <ol data-batch-list className="max-h-[50dvh] divide-y divide-[var(--term-border)] overflow-y-auto rounded-md border border-[var(--term-border)]">
+        {items.map((it, i) => (
+          <li key={i} data-batch-item={i}>
+            <label className={`flex cursor-pointer items-start gap-2.5 px-2.5 py-2 coarse:min-h-11 ${off.includes(i) ? 'opacity-50' : ''}`}>
+              <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={!off.includes(i)} disabled={busy} onChange={() => toggle(i)} />
+              <span className="min-w-0 flex-1">
+                <span dir="auto" className={`block text-xs break-words [overflow-wrap:anywhere] ${ACCENT.dim}`}>{i + 1}. {it.channel}{it.to ? ` → ${it.to}` : ''}</span>
+                <span dir="auto" className={`block text-sm leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${ACCENT.fg}`}>{it.text ?? t('chat.batchNoText')}</span>
+                {Object.keys(it.rest || {}).length > 0 && (
+                  <span dir="ltr" className={`block font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${ACCENT.dim}`}>{JSON.stringify(it.rest)}</span>
+                )}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 // The transcript card — rendered inline (not pinned under the input). Buttons
 // are human-click-only; the answer is delivered as a message.
 // OPENUI phase 2: a host library component (define.js) built from the shared
@@ -37,6 +89,11 @@ const buttonLabel = (t, review, b) => (review && isApproveValue(b.value) ? (revi
 function ActionCardView({ props: { sessionId, action } }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
+  // Keyed by the card: a tick taken off one card never carries over to the next one.
+  const [offBy, setOffBy] = useState({ id: null, off: [] });
+  const off = offBy.id === action?.id ? offBy.off : [];
+  const setOff = (f) => setOffBy({ id: action.id, off: typeof f === 'function' ? f(off) : f });
+  const queued = useStore().sessions.find((s) => s.id === sessionId)?.actionQueued || 0;
   // A3: "auto-approve this kind from now on" — only meaningful for an action
   // raised by an agent session WITH a kind (stored in agent.json autoApprove).
   const [auto, setAuto] = useState(false);
@@ -46,11 +103,13 @@ function ActionCardView({ props: { sessionId, action } }) {
   const review = useReviewState(sessionId, action);
   if (!action || !Array.isArray(action.buttons)) return null;
   const canAuto = !!(action.agent && action.kind && action.kind !== 'review');
+  const batch = action.kind === 'outbound' && Array.isArray(action.outboundBatch) ? action.outboundBatch : null;
+  const ticked = batch ? batch.map((_, i) => i).filter((i) => !off.includes(i)) : null;
   const answer = async (value) => {
     setBusy(true);
     setErr(null);
     try {
-      await api.post(`/sessions/${sessionId}/action/answer`, { actionId: action.id, value, ...(canAuto && auto ? { autoApprove: true } : {}) });
+      await api.post(`/sessions/${sessionId}/action/answer`, { actionId: action.id, value, ...(batch && value === 'send' ? { items: ticked } : {}), ...(canAuto && auto ? { autoApprove: true } : {}) });
     } catch (e) {
       setErr(String(e?.message || e).replace(/^HTTP \d+ — /, ''));
       setBusy(false);
@@ -97,17 +156,28 @@ function ActionCardView({ props: { sessionId, action } }) {
         </button>
       }
     >
-      <Prose className="mt-2">{action.prompt}</Prose>
+      {action.prLink ? (
+        <PrLinkFacts t={t} sessionId={sessionId} pr={action.prLink} />
+      ) : batch ? (
+        <>
+          <Prose className="mt-2">{t('chat.batchTitle', { n: batch.length })}</Prose>
+          {action.why && <Prose dim className="mt-1">{action.why}</Prose>}
+          <BatchList items={batch} off={off} setOff={setOff} busy={busy} />
+        </>
+      ) : (
+        <Prose className="mt-2">{action.prompt}</Prose>
+      )}
       <div className="mt-2.5 flex flex-wrap gap-2">
         {action.buttons.map((b, i) => {
           const done = !!review?.approved && isApproveValue(b.value);
           return (
-            <Btn key={i} variant={variant(b.style)} disabled={busy || done} data-approve={review && isApproveValue(b.value) ? (done ? 'approved' : '') : undefined} onClick={() => answer(b.value)}>
-              {review && isApproveValue(b.value) && <Icon icon={faCheck} />} {buttonLabel(t, review, b)}
+            <Btn key={i} variant={variant(b.style)} disabled={busy || done || (batch && b.value === 'send' && !ticked.length)} data-approve={review && isApproveValue(b.value) ? (done ? 'approved' : '') : undefined} onClick={() => answer(b.value)}>
+              {review && isApproveValue(b.value) && <Icon icon={faCheck} />} {action.prLink ? t(b.value === 'link' ? 'chat.prLinkYes' : 'chat.prLinkNo') : batch && b.value === 'send' ? t('chat.batchSend', { n: ticked.length }) : buttonLabel(t, review, b)}
             </Btn>
           );
         })}
       </div>
+      {queued > 0 && <div data-action-queued dir="auto" className={`mt-1.5 text-xs ${ACCENT.dim}`}>{t('chat.actionQueued', { n: queued })}</div>}
       {review && <div data-approve-effect="" dir="auto" className={`mt-1.5 text-xs ${ACCENT.dim}`}>{t(...review.effect)}</div>}
       {canAuto && (
         <label data-action-auto className={`mt-2.5 flex cursor-pointer items-center gap-1.5 text-xs ${ACCENT.fg}`}>

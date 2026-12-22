@@ -33,7 +33,7 @@ export default function ConfirmHost() {
       >
         <AlertDialogHeader>
           <AlertDialogTitle>{req.title}</AlertDialogTitle>
-          {req.body ? <AlertDialogDescription>{req.body}</AlertDialogDescription> : null}
+          {req.body ? <AlertDialogDescription className="[overflow-wrap:anywhere]">{req.body}</AlertDialogDescription> : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel onClick={() => resolveConfirm(false)}>{req.cancelLabel}</AlertDialogCancel>

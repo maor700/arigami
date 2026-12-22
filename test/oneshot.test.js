@@ -90,8 +90,9 @@ test('passes --model (default sonnet, overridable) and the prompt through to the
   );
   if (!r.ok) throw new Error(r.error);
   const { a, b } = r.out[0];
-  expect(a.argv).toEqual(['-p', 'hello there', '--permission-mode', 'bypassPermissions', '--output-format', 'json', '--model', 'sonnet']);
-  expect(b.argv).toEqual(['-p', 'hi', '--permission-mode', 'bypassPermissions', '--output-format', 'json', '--model', 'opus']);
+  expect([a.prompt, b.prompt]).toEqual(['hello there', 'hi']);
+  expect(a.argv).toEqual(['-p', '--permission-mode', 'dontAsk', '--output-format', 'json', '--model', 'sonnet', '--strict-mcp-config', '--tools', '']);
+  expect(b.argv).toEqual(['-p', '--permission-mode', 'dontAsk', '--output-format', 'json', '--model', 'opus', '--strict-mcp-config', '--tools', '']);
 }, 15000);
 
 test('on a non-zero exit with stderr output, rejects with the exit code and a stderr snippet instead of hanging/silently failing', () => {
@@ -216,7 +217,7 @@ test('codex: exec --ephemeral with the prompt on stdin, -o result, active accoun
   const r = runInChild(
     "const acc=await import('./server/accounts.js');acc.initAccounts();" +
       "const {runOneShot}=await import('./server/lib/oneshot.ts');" +
-      "const out=await runOneShot('say pong',{engine:'codex',model:'sonnet',json:{type:'object'},cwd:process.env.ARIGAMI_DIR,tag:'t',env:{ARIGAMI_SESSION_ID:'s1'},mcpServers:{arigami:{command:'bun',args:['x.js'],env:{A:'1'}}}});" +
+      "const out=await runOneShot('say pong',{engine:'codex',tools:'all',model:'sonnet',json:{type:'object'},cwd:process.env.ARIGAMI_DIR,tag:'t',env:{ARIGAMI_SESSION_ID:'s1'},mcpServers:{arigami:{command:'bun',args:['x.js'],env:{A:'1'}}}});" +
       "emit({out,left:require('node:fs').readdirSync(process.env.ARIGAMI_DIR+'/oneshot-codex')});",
     { ARIGAMI_DIR: dir, ARIGAMI_PORT: '', ARIGAMI_CODEX_BIN: FAKE_CODEX, FAKE_CODEX_RECORD: rec, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-LEAK', ANTHROPIC_API_KEY: 'leak' }
   );
@@ -302,3 +303,22 @@ test('P4-5 voice router: anthropic provider with no Claude creds → Groq when k
   expect(run('gsk_x')).toMatchObject({ say: 'groq' });
   expect(run('')).toEqual({ say: 'codex', url: null });
 }, 20000);
+
+test('a prompt longer than one Linux argument (128 KB) reaches the CLI whole', () => {
+  const r = runInChild(
+    "const {runClaudeOneShot}=await import('./server/lib/oneshot.ts');const p='א'.repeat(240_000)+'END';" +
+      "emit(JSON.parse(await runClaudeOneShot(p)).prompt===p);",
+    { ARIGAMI_DIR: tmp(), ARIGAMI_PORT: '', ARIGAMI_CLAUDE_BIN: FAKE_CLAUDE }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toBe(true);
+}, 15000);
+
+test('a CLI that exits before it reads a long prompt still gives its own reason', () => {
+  const r = runInChild(
+    "const {runClaudeOneShot}=await import('./server/lib/oneshot.ts');await runClaudeOneShot('x'.repeat(2_000_000)).then(()=>emit('resolved'),(e)=>emit(e.message));",
+    { ARIGAMI_DIR: tmp(), ARIGAMI_PORT: '', ARIGAMI_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'fail', FAKE_CLAUDE_STDERR: 'no quota' }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toBe('claude exited 1: no quota');
+}, 15000);

@@ -8,6 +8,10 @@ export const strings = {
   'ext.reloading': 'טוען מחדש…',
   'ext.reloaded': 'ההרחבות נטענו מחדש',
   'ext.apiVersion': 'API v{n}',
+  'ext.bundled.title': 'מגיעות עם Arigami',
+  'ext.bundled.sub': 'הרחבות שמגיעות עם Arigami וכבויות עד שמדליקים אותן. כשהן כבויות הן לא משנות כלום.',
+  'ext.bundled.turnOn': 'הדלק',
+  'ext.bundled.on': '“{name}” פועלת',
 
   // מצב
   'ext.state.loaded': 'פעילה',
@@ -25,6 +29,7 @@ export const strings = {
   'ext.c.listeners': '{n} מאזינים',
   'ext.c.docs': '{n} סקילים',
   'ext.c.tabs': '{n} טאבים',
+  'ext.c.cards': '{n} כרטיסים ליד השיחה',
   'ext.c.hooks': '{n} hooks',
   'ext.c.gates': '{n} שערים',
   'ext.c.channels': '{n} ערוצים',

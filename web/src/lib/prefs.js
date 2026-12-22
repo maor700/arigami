@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import { logoDataUri, DEFAULT_ACCENT, DEFAULT_LOGO } from './logos.js';
 import { CHAT_TEXT, chatScale, migrateChatText } from './chatText.js';
+import { defaultLayout, sanitizeLayout } from './rowLayout.js';
 import { langDir, resolveLang, isLangId, isVoiceLangId, resolveVoiceLang } from './langs.js';
 
 const KEY = 'arigami-prefs';
@@ -41,6 +42,12 @@ const DEFAULTS = {
   autonomyWarningDismissed: false, // "don't show again" for the autonomous-trigger warning
   launcherPermissionMode: '', // the launcher's last-picked permission mode ('' = never picked → bypassPermissions)
   usageExpanded: false, // rail usage panel: collapsed = one 5h-session line, expanded = full session+week charts
+  changesDiffLayout: '', // Changes tab diff: '' (split on desktop, inline on a phone) | 'split' | 'inline'
+  changesView: 'guide', // Changes tab with an explanation: 'guide' (files grouped under features, one scroll) | 'files' (one file at a time)
+  searchChats: false, // the list's search also looks inside the conversations
+  rowLayout: defaultLayout(), // what a session row shows and where (lib/rowLayout.js, edited in RowLayoutDialog.jsx)
+  listOrder: 'manual', // the sessions list: 'manual' (sections, as the owner ordered them) | 'status' (grouped by session.status)
+  briefFields: { goal: true, done: true, decided: true, open: true, next: true }, // what the full summary shows; the short one always shows
   accent: '', // brand accent hex (#rrggbb); '' = built-in default (jade)
   logo: DEFAULT_LOGO, // origami logo preset: 'star' (brand) | 'crane' | 'fold' | 'plane' | 'boat'
   // 'auto' (browser language: Hebrew on a he browser, else English) | 'en' | 'he' —
@@ -97,7 +104,7 @@ function sanitizeSessionOptions(o) {
     // '' = claude (the default engine) — same "unset means claude" rule the
     // server's pickEngine() uses, so a preset saved before engines existed
     // keeps launching Claude sessions.
-    engine: p.engine === 'codex' ? 'codex' : '',
+    engine: p.engine === 'codex' || p.engine === 'gemini' ? p.engine : '',
     skill: typeof p.skill === 'string' ? p.skill : '',
     model: typeof p.model === 'string' ? p.model : '',
     effort: typeof p.effort === 'string' ? p.effort : '',
@@ -190,6 +197,12 @@ function sanitize(raw) {
     autonomyWarningDismissed: p.autonomyWarningDismissed === true,
     launcherPermissionMode: ['default', 'acceptEdits', 'plan', 'bypassPermissions'].includes(p.launcherPermissionMode) ? p.launcherPermissionMode : '',
     usageExpanded: p.usageExpanded === true,
+    changesDiffLayout: ['split', 'inline'].includes(p.changesDiffLayout) ? p.changesDiffLayout : '',
+    changesView: p.changesView === 'files' ? 'files' : 'guide',
+    searchChats: p.searchChats === true,
+    rowLayout: sanitizeLayout(p.rowLayout),
+    listOrder: p.listOrder === 'status' ? 'status' : 'manual',
+    briefFields: Object.fromEntries(Object.keys(DEFAULTS.briefFields).map((k) => [k, p.briefFields?.[k] !== false])),
     accent: /^#[0-9a-fA-F]{6}$/.test(p.accent) ? p.accent : '',
     // No UI exposes a logo picker (Appearance.jsx keeps it out — SETTINGS-IA
     // §1.1 #4), so a stored `logo` can only be a leftover from a browser that

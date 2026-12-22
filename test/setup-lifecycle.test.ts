@@ -139,7 +139,7 @@ test('(2) session restart keeps the card open (no "timeout — session restarted
   const sid = await newSession('restart');
   const pending = mcp('/__mcp/setup-request', { session_id: sid, capability: 'git', why: 'push a branch', mode: 'manual' });
   const card = await until(async () => (await setupEvents(sid)).find((e: any) => e.kind === 'setup'));
-  expect((await api('GET', `/__api/sessions/${sid}`)).json.claude.setupRequest).toEqual({ id: card.id, capability: 'git' });
+  expect((await api('GET', `/__api/sessions/${sid}`)).json.claude.setupRequest).toMatchObject({ id: card.id, capability: 'git' });
 
   // Restart the session's claude: the blocked tool call is released, the card is NOT closed.
   expect((await api('POST', `/__api/sessions/${sid}/restart`, {})).status).toBe(200);

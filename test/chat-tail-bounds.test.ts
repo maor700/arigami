@@ -1,7 +1,7 @@
 // MEM1 — the in-memory chat tail is a bounded cache of the jsonl, not a copy
 // of it. Per session it holds at most TAIL_MAX events and TAIL_MAX_BYTES of
 // rows; globally at most TAILS_MAX_BYTES, evicting the coldest sessions whole;
-// a deleted session's tail is forgotten. Reads fall back to disk whenever the
+// a deleted session's tail is forgotten (forgetChat). Reads fall back to disk whenever the
 // tail does not reach, so none of this is visible to a caller.
 // claude.js fixes CHAT_DIR at import time → each case runs out-of-process with
 // its own ARIGAMI_DIR (test/_child.js), like chatws-host.test.ts.
@@ -88,15 +88,14 @@ test('a session that just appended is never evicted by the global budget, and th
   expect(r.newest).toBe(600);
 });
 
-test('session-deleted on the bus forgets the tail; forgetTail is idempotent', () => {
+test('forgetChat (what api.ts calls on delete) forgets the tail; forgetTail is idempotent', () => {
   const { env } = tmpInstance();
   const out = runInChild(
     load +
-      "const bus=await import('./server/bus.js');" +
       fill('gone', 3, 10) +
       fill('stays', 3, 10) +
       "const before=c.tailStats().sessions;" +
-      "bus.broadcast({type:'session-deleted', id:'gone'});" +
+      "c.forgetChat('gone');" +
       "const after=c.tailStats();" +
       "emit({before, after:after.sessions, largest:after.largest.id, again:c.forgetTail('gone'), bytesPositive:after.bytes>0})",
     env,

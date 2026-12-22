@@ -13,6 +13,10 @@
 // turn) and coalesced (a burst becomes one wake).
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import path from 'node:path';
+import { HOME } from './lib/platform.js';
+import { isWritten, routeWritten } from './lib/written-tree.js';
+import { githubSlug } from './lib/worktree-reap.js';
 import {
   type Listener,
   listListeners,
@@ -1050,9 +1054,12 @@ function parsePrUrl(url: string): { owner: string; repo: string; number: number 
 
 // Resolve a PR target from explicit args, or infer it from the session worktree's
 // current branch (`gh pr view`) — the common "I just opened a PR" case.
-async function resolvePrTarget(
+// In a tree a restricted session works in or wrote, `gh` (it runs git there) never starts: branch and origin are asked in the
+// tree's sandbox, checked, and gh is asked by name from elsewhere. (Exported for its test.)
+export async function resolvePrTarget(
   cwd: string | undefined,
-  args: { url?: string; owner?: string; repo?: string; number?: number }
+  args: { url?: string; owner?: string; repo?: string; number?: number },
+  s?: { profile?: unknown } | null
 ): Promise<{ owner: string; repo: string; number: number }> {
   if (args.url) {
     const p = parsePrUrl(args.url);
@@ -1062,9 +1069,22 @@ async function resolvePrTarget(
   if (args.owner && args.repo && args.number)
     return { owner: args.owner, repo: args.repo, number: Number(args.number) };
   try {
-    const { stdout } = await execFileP('gh', ['pr', 'view', '--json', 'url'], { cwd, timeout: 15_000 });
-    const p = parsePrUrl(JSON.parse(stdout).url);
-    if (p) return p;
+    const dir = cwd ? (cwd.startsWith('~') ? path.join(HOME, cwd.slice(1)) : cwd) : '';
+    let argv: string[] | null = ['pr', 'view', '--json', 'url'], at = cwd;
+    if (dir && (s?.profile || isWritten(dir))) {
+      const git = async (...a: string[]) => {
+        const r = await routeWritten(dir, ['git', ...a], { timeoutMs: 15_000 });
+        return r ? (r.code === 0 ? r.out.trim() : '') : (await execFileP('git', ['-C', dir, ...a], { timeout: 15_000 })).stdout.trim();
+      };
+      const branch = await git('symbolic-ref', '--quiet', '--short', 'HEAD'), slug = githubSlug(await git('remote', 'get-url', 'origin'));
+      argv = slug && /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/.test(branch) ? ['pr', 'view', branch, '--repo', slug, '--json', 'url'] : null;
+      at = HOME;
+    }
+    if (argv) {
+      const { stdout } = await execFileP('gh', argv, { cwd: at, timeout: 15_000 });
+      const p = parsePrUrl(JSON.parse(stdout).url);
+      if (p) return p;
+    }
   } catch {}
   throw new Error('no PR specified and none found for the current branch — pass a url or owner/repo/number');
 }
@@ -1076,7 +1096,7 @@ export async function registerGithubPrListener(
   const s = getSession(sessionId);
   if (!s) throw new Error(`unknown session: ${sessionId}`);
   const cwd = (s.metadata?.worktree as string) || s.cwd;
-  const { owner, repo, number } = await resolvePrTarget(cwd, args);
+  const { owner, repo, number } = await resolvePrTarget(cwd, args, s);
 
   // Default includes the CI/conflict signals — a red PR is always worth a wake.
   const fireOn =
@@ -1177,7 +1197,7 @@ export async function registerLinearIssueListener(
 // Parse a Slack target from explicit args or a Slack archive URL:
 //   .../archives/C0123ABCD                 → { channelId }
 //   .../archives/C0123ABCD/p1699999999123  → { channelId, threadTs: 1699999999.123 }
-function parseSlackTarget(args: {
+export function parseSlackTarget(args: {
   channel_id?: string;
   channelId?: string;
   thread_ts?: string;

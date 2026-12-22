@@ -2,6 +2,7 @@ import { forwardRef } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useT } from '../lib/i18n.js';
 import { useModels } from '../lib/models.js';
+import { useBlockedEngines } from '../lib/profiles.js';
 import { cn } from '../lib/utils.js';
 import { engineOptions, coerceSessionOptions, modelOptionsFor, resolveEngine, DEFAULT_ENGINE } from '../lib/engines.js';
 import { Label } from './ui/label.jsx';
@@ -48,13 +49,13 @@ export const NativeSelect = forwardRef(function NativeSelect({ className, wrappe
 export const Segmented = forwardRef(function Segmented({ value, options, onChange, disabled, label, className = '', ...rest }, ref) {
   return (
     <span ref={ref} role="radiogroup" aria-label={label} {...rest} className={cn('inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5', className)}>
-      {options.map(([v, text, tip]) => (
+      {options.map(([v, text, tip, off]) => (
         <Hint key={v} label={tip}>
           <button
             type="button"
             role="radio"
             aria-checked={value === v}
-            disabled={disabled}
+            disabled={disabled || off}
             onClick={() => value !== v && onChange(v)}
             className="inline-flex h-6 cursor-pointer items-center rounded-sm px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 aria-checked:bg-card aria-checked:text-foreground aria-checked:shadow-[0_0_0_1px_var(--hb-hair)] coarse:h-9"
           >
@@ -86,8 +87,10 @@ export const Segmented = forwardRef(function Segmented({ value, options, onChang
 // Look: the kit's neutral segmented control (a muted track, the selected
 // segment a raised card with a hairline). It stays a radiogroup of <button
 // role="radio"> — not Radix Tabs — because it is a value picker, not navigation.
+// An engine that cannot run under the picked profile (`options.profile`) is not offered; the reason is said next to it.
 export function EngineToggle({ options, onChange, className = '', label, ...rest }) {
   const t = useT();
+  const blocked = useBlockedEngines(options.profile);
   const { models: claudeModels } = useModels();
   const current = resolveEngine(options.engine);
   const pick = (value) =>
@@ -95,7 +98,8 @@ export function EngineToggle({ options, onChange, className = '', label, ...rest
   return (
     <div className={cn('flex flex-wrap items-center gap-2', className)} {...rest}>
       <Label>{label ?? t('launcher.options.engine')}</Label>
-      <Segmented value={current} options={engineOptions().map((o) => [o.value, o.label, o.desc])} onChange={pick} label={t('launcher.options.engine')} />
+      <Segmented value={current} options={engineOptions().map((o) => [o.value, o.label, blocked[o.value] || o.desc, !!blocked[o.value]])} onChange={pick} label={t('launcher.options.engine')} />
+      {Object.values(blocked).length > 0 && <span data-engine-blocked className="text-xs text-muted-foreground">{Object.values(blocked).join(' ')}</span>}
     </div>
   );
 }

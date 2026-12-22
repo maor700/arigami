@@ -60,6 +60,15 @@ export function hostMcpServers(): Record<string, StdioServer> {
   return seeded;
 }
 
+/** Every stdio server the owner configured on the host (their own ~/.claude.json and the managed ones) that the gateway can
+ *  serve by name — a restricted session reaches them there, never by starting them itself. */
+export function ownerStdioServers(): Record<string, StdioServer> {
+  const out: Record<string, StdioServer> = {};
+  for (const [name, sv] of Object.entries({ ...(readJson(claudeJsonPath())?.mcpServers || {}), ...hostMcpServers() }))
+    if (isStdio(sv) && /^(?!arigami$|ext-)[a-z0-9][a-z0-9-]{0,80}$/.test(name)) out[name] = sv;
+  return out;
+}
+
 /** Set one env var on a managed server in both mcp-servers.json and ~/.claude.json; false when the server isn't configured. */
 export function setHostMcpEnv(name: string, key: string, value: string): boolean {
   const servers = hostMcpServers();

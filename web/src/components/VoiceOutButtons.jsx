@@ -13,7 +13,7 @@ const BOX = 'relative flex size-7 shrink-0 cursor-pointer items-center justify-c
 const IDLE = 'border-border text-muted-foreground hover:bg-muted hover:text-foreground';
 const LIVE = 'border-destructive bg-[var(--hb-err-bg)] text-destructive';
 
-export function ReadAloudButton({ sessionId, className = BOX }) {
+export function ReadAloudButton({ sessionId, className = BOX, liveOnly = false }) {
   const t = useT();
   const { config } = useStore();
   const prefs = usePrefs();
@@ -22,6 +22,7 @@ export function ReadAloudButton({ sessionId, className = BOX }) {
   if (!source) return null;
   const on = prefs.voiceReadAloud === true;
   const speakingHere = sp.active && (!sessionId || sp.sessionId === sessionId);
+  if (liveOnly && !speakingHere) return null;
   const label = speakingHere ? t('dialogs.readAloudStop') : on ? t('dialogs.readAloudOn') : t('dialogs.readAloudOff');
   const hint = source === 'browser' ? ` · ${t('dialogs.readAloudBrowser')}` : '';
   return (
@@ -42,13 +43,14 @@ export function ReadAloudButton({ sessionId, className = BOX }) {
   );
 }
 
-export function HandsFreeButton({ sessionId, className = BOX }) {
+export function HandsFreeButton({ sessionId, className = BOX, liveOnly = false }) {
   const t = useT();
   const { config } = useStore();
   const prefs = usePrefs();
   const hf = useHandsFree();
   if (!handsFreeAvailable(config, prefs)) return null;
   const active = hf.active && hf.sessionId === sessionId;
+  if (liveOnly && !active) return null;
   const label = active ? t('dialogs.handsFreeStop') : t('dialogs.handsFree');
   return (
     <TooltipProvider>
@@ -69,12 +71,13 @@ export function HandsFreeButton({ sessionId, className = BOX }) {
 }
 
 // Stage 1c: a call with the realtime clerk — only while a realtime provider is connected (nothing otherwise).
-export function CallButton({ sessionId, className = BOX }) {
+export function CallButton({ sessionId, className = BOX, liveOnly = false }) {
   const t = useT();
   const { config } = useStore();
   const call = useCall();
   if (!callAvailable(config)) return null;
   const active = call.active && call.sessionId === sessionId;
+  if (liveOnly && !active) return null;
   const label = active ? t('dialogs.call.hangUp') : t('dialogs.call');
   return (
     <TooltipProvider>
@@ -119,4 +122,34 @@ export function RailCallButton({ contextSessionId, className = BOX }) {
       </Tip>
     </TooltipProvider>
   );
+}
+
+// Phones: the same three toggles as menu items (the composer row keeps a button only while it is live).
+export function VoiceMenuItems({ sessionId, Item }) {
+  const t = useT();
+  const { config } = useStore();
+  const prefs = usePrefs();
+  const sp = useSpeak();
+  const hf = useHandsFree();
+  const call = useCall();
+  const source = ttsSource(config, prefs);
+  const items = [];
+  if (callAvailable(config)) {
+    const active = call.active && call.sessionId === sessionId;
+    items.push(<Item key="call" data-voice-call={active ? 'on' : 'off'} onSelect={() => { unlockAudio(); toggleCall(sessionId); }}><PhoneCallIcon /> {active ? t('dialogs.call.hangUp') : t('dialogs.call')}</Item>);
+  }
+  if (handsFreeAvailable(config, prefs)) {
+    const active = hf.active && hf.sessionId === sessionId;
+    items.push(<Item key="hf" data-hands-free={active ? 'on' : 'off'} onSelect={() => toggleHandsFree(sessionId)}><HeadphonesIcon /> {active ? t('dialogs.handsFreeStop') : t('dialogs.handsFree')}</Item>);
+  }
+  if (source) {
+    const on = prefs.voiceReadAloud === true;
+    const speakingHere = sp.active && (!sessionId || sp.sessionId === sessionId);
+    items.push(
+      <Item key="ra" data-read-aloud={speakingHere ? 'stop' : on ? 'on' : 'off'} onSelect={() => { unlockAudio(); if (speakingHere) bargeIn({ sessionId }); else setPrefs({ voiceReadAloud: !on }); }}>
+        {on ? <Volume2Icon /> : <VolumeXIcon />} {speakingHere ? t('dialogs.readAloudStop') : on ? t('dialogs.readAloudOn') : t('dialogs.readAloudOff')}
+      </Item>,
+    );
+  }
+  return items;
 }

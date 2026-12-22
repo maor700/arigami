@@ -37,7 +37,7 @@ export function envFor(sessionId: string): Record<string, string> {
   return process.platform === 'win32' ? { TMPDIR: d, TMP: d, TEMP: d } : { TMPDIR: d };
 }
 
-export function remove(sessionId: string): boolean {
+export async function remove(sessionId: string): Promise<boolean> {
   let d: string;
   try {
     d = dirFor(sessionId);
@@ -45,7 +45,7 @@ export function remove(sessionId: string): boolean {
     return false;
   }
   if (!fs.existsSync(d)) return false;
-  fs.rmSync(d, { recursive: true, force: true });
+  await fs.promises.rm(d, { recursive: true, force: true }); // async: how much is in there is its session's choice
   return true;
 }
 

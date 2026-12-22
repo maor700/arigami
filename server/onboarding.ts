@@ -14,6 +14,8 @@ import { isWin, which, shellArgs, toPosixPath, HOME, chromeCandidates } from './
 import { supervise } from './lib/children.js';
 import { gitAuthEnv, gitEnvFor } from './lib/git-auth.js';
 import { cfg, setEngineReadiness } from './lib/config.js';
+import { claudeBin } from './lib/claude-bin.js';
+import { geminiReady, findAgy, agyLoggedIn } from './lib/gemini-cli.js';
 import { syncComposioKey } from './lib/mcp-servers.js';
 import { hasCredentials, hasLocalCodexLogin } from './accounts.js';
 import * as funnel from './funnel.js';
@@ -757,12 +759,24 @@ const claudeAuthed = (): boolean =>
   !!process.env.ANTHROPIC_API_KEY ||
   claudeNativeLoggedIn();
 
+// The binary that sessions start (lib/claude-bin.js): a pinned one or ~/.local/bin counts too, whatever the host's PATH is.
+const claudeCliFound = (): boolean => {
+  const b = claudeBin();
+  return path.isAbsolute(b) && fs.existsSync(b);
+};
+
 const codexAuthed = (): boolean => hasCredentials('codex') || hasLocalCodexLogin();
 
 // ARIGAMI_CODEX_BIN (absolute) or `codex` on PATH.
 const codexOnPath = (): boolean => {
   const b = process.env.ARIGAMI_CODEX_BIN;
   return b && path.isAbsolute(b) ? fs.existsSync(b) : onPath(b || 'codex');
+};
+
+/** The Antigravity CLI (`agy`) is installed: ARIGAMI_AGY_BIN, ~/.local/bin, or PATH. */
+export const geminiCliFound = (): boolean => {
+  const b = findAgy();
+  return !!b && (!path.isAbsolute(b) || fs.existsSync(b));
 };
 
 const gitAuthed = (): boolean =>
@@ -806,13 +820,17 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
   //    INSIDE a claude session, so without the binary there is no session to open.
   //    Guided manual install (not auto): npm/bun global + PATH refresh + auth are
   //    too flaky to silently automate. In the container it's baked in → always ok.
-  const cliOk = onPath('claude');
+  const cliOk = claudeCliFound();
   const claudeOk = claudeAuthed();
   const codexCliOk = codexOnPath();
   const codexOk = codexCliOk && codexAuthed();
-  // One connected engine is enough; the other engine's rows turn optional.
-  const claudeReq = !codexOk || (cliOk && claudeOk);
-  const codexReq = !(cliOk && claudeOk);
+  const geminiCliOk = geminiCliFound();
+  const geminiOk = geminiCliOk && agyLoggedIn();
+  // One connected engine is enough: the first connected one stays required, the others' rows turn optional.
+  const claudeFull = cliOk && claudeOk;
+  const claudeReq = claudeFull || !(codexOk || geminiOk);
+  const codexReq = !claudeFull && (codexOk || !geminiOk);
+  const geminiReq = !claudeFull && !codexOk;
   steps.push({
     id: 'claude-cli',
     title: 'Claude Code CLI installed',
@@ -858,6 +876,26 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
     autoFixable: false,
     dependsOn: ['codex-cli'],
     detail: codexOk ? undefined : 'Sign in with ChatGPT or add an OpenAI API key in the Accounts view (or run `codex login`)',
+  });
+  steps.push({
+    id: 'gemini-cli',
+    title: 'Antigravity CLI (agy) installed',
+    scope: 'global',
+    status: geminiCliOk ? 'ok' : 'missing',
+    required: geminiReq,
+    autoFixable: false,
+    dependsOn: [],
+    detail: geminiCliOk ? undefined : 'Install the Antigravity CLI (agy), then Recheck',
+  });
+  steps.push({
+    id: 'gemini-auth',
+    title: 'Gemini authentication',
+    scope: 'global',
+    status: !geminiCliOk ? 'blocked' : geminiOk ? 'ok' : 'missing',
+    required: geminiReq,
+    autoFixable: false,
+    dependsOn: ['gemini-cli'],
+    detail: geminiOk ? undefined : 'Sign in with Google in the Accounts view (or run `agy` once on the host)',
   });
   const gitOk = gitAuthed() || ghCliAuthed() || !!process.env.ARIGAMI_GIT_TOKEN;
   steps.push({
@@ -971,7 +1009,7 @@ export function readyRepos(): string[] {
 // ===========================================================================
 // B3 / K5 — the first-run WIZARD state machine.
 //
-// One linear flow: pair → claude → codex → git → profile → integrations → repo → health.
+// One linear flow: pair → claude → codex → gemini → git → profile → integrations → repo → health.
 // Every step has a live PROBE (filesystem / env / config — never a network
 // call except the explicit health run) and a persisted RECORD in
 // $ARIGAMI_DIR/onboarding.json ({status:'complete'|'skipped', at, by}). The
@@ -986,7 +1024,7 @@ export function readyRepos(): string[] {
 // stored alongside the records so restarts don't re-emit.
 // ===========================================================================
 
-export const WIZARD_STEPS = ['pair', 'claude', 'codex', 'git', 'profile', 'integrations', 'repo', 'telemetry', 'health'] as const;
+export const WIZARD_STEPS = ['pair', 'claude', 'codex', 'gemini', 'git', 'profile', 'integrations', 'repo', 'telemetry', 'health'] as const;
 export type WizardStepId = (typeof WIZARD_STEPS)[number];
 export type WizardStatus = 'ok' | 'todo' | 'skipped' | 'blocked' | 'error' | 'running';
 
@@ -1018,11 +1056,11 @@ export interface WizardView {
 }
 
 export type OnboardingMode = 'minimal' | 'full';
-// claude/codex: whichever is not connected reads 'skipped' once the other is.
-export const MINIMAL_REQUIRED: readonly WizardStepId[] = ['pair', 'claude', 'codex'];
+// claude/codex/gemini: whichever is not connected reads 'skipped' once another is.
+export const MINIMAL_REQUIRED: readonly WizardStepId[] = ['pair', 'claude', 'codex', 'gemini'];
 
 export interface HealthCheck {
-  id: 'claude' | 'codex' | 'desktop' | 'chrome' | 'whatsapp';
+  id: 'claude' | 'codex' | 'gemini' | 'desktop' | 'chrome' | 'whatsapp';
   ok: boolean;
   required: boolean;
   detail: string;
@@ -1097,6 +1135,9 @@ export interface WizardProbes {
   claudeAuth: () => boolean;
   codexCli: () => boolean;
   codexAuth: () => boolean;
+  /** optional so probe sets written before the gemini engine keep working (absent = not installed) */
+  geminiCli?: () => boolean;
+  geminiAuth?: () => boolean;
   gitAuth: () => boolean;
   profileApplied: () => string | null; // applied bundle name
   pendingProfile: () => string | null;
@@ -1131,10 +1172,12 @@ export const defaultProbes: WizardProbes = {
       return false;
     }
   },
-  claudeCli: () => onPath('claude'),
+  claudeCli: () => claudeCliFound(),
   claudeAuth: () => claudeAuthed(),
   codexCli: () => codexOnPath(),
   codexAuth: () => codexAuthed(),
+  geminiCli: () => geminiCliFound(),
+  geminiAuth: () => agyLoggedIn(),
   gitAuth: () => gitAuthed() || ghCliAuthed() || !!process.env.ARIGAMI_GIT_TOKEN,
   profileApplied: () => {
     try {
@@ -1179,7 +1222,7 @@ export const defaultProbes: WizardProbes = {
  */
 export function registerEngineReadiness(probes: Pick<WizardProbes, 'claudeCli' | 'claudeAuth' | 'codexCli' | 'codexAuth'> = defaultProbes): void {
   if (process.env.ARIGAMI_ENGINE_AUTOPICK === '0') return; // opt-out (test hosts)
-  setEngineReadiness((e) => (e === 'codex' ? probes.codexCli() && probes.codexAuth() : probes.claudeCli() && probes.claudeAuth()));
+  setEngineReadiness((e) => (e === 'gemini' ? geminiReady() : e === 'codex' ? probes.codexCli() && probes.codexAuth() : probes.claudeCli() && probes.claudeAuth()));
 }
 
 // --- the machine ---------------------------------------------------------------
@@ -1188,6 +1231,7 @@ const TITLES: Record<WizardStepId, string> = {
   pair: 'Pair this device',
   claude: 'Connect Claude',
   codex: 'Connect Codex',
+  gemini: 'Connect Gemini',
   git: 'Git / GitHub access',
   profile: 'Profile bundle',
   integrations: 'Integrations',
@@ -1200,6 +1244,7 @@ const SKIPPABLE: Record<WizardStepId, boolean> = {
   pair: false,
   claude: false,
   codex: false,
+  gemini: false,
   git: true,
   profile: true,
   integrations: true,
@@ -1224,10 +1269,20 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
   const cauth = p.claudeAuth();
   const xcli = p.codexCli();
   const xauth = p.codexAuth();
+  const gcli = p.geminiCli ? p.geminiCli() : false;
+  const gmauth = p.geminiAuth ? p.geminiAuth() : false;
   const claudeOk = cli && cauth;
   const codexOk = xcli && xauth;
-  // An engine step not connected while the other engine is: skipped by the probe.
-  const engine = (id: 'claude' | 'codex', ok: boolean, otherOk: boolean, fallback: WizardStatus) =>
+  const geminiOk = gcli && gmauth;
+  const LABEL = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' } as const;
+  const okNow = { claude: claudeOk, codex: codexOk, gemini: geminiOk };
+  /** The connected engine other than `id` (the first one), or null. */
+  const other = (id: keyof typeof okNow): string | null => {
+    const hit = (Object.keys(okNow) as Array<keyof typeof okNow>).find((e) => e !== id && okNow[e]);
+    return hit ? LABEL[hit] : null;
+  };
+  // An engine step not connected while another engine is: skipped by the probe.
+  const engine = (id: 'claude' | 'codex' | 'gemini', ok: boolean, otherOk: boolean, fallback: WizardStatus) =>
     !ok && otherOk ? { status: 'skipped' as WizardStatus, by: 'auto' as const } : resolve(id, ok, fallback);
   const gauth = p.gitAuth();
   const applied = p.profileApplied();
@@ -1252,11 +1307,11 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
       title: TITLES.claude,
       fixable: cli,
       skippable: SKIPPABLE.claude,
-      ...engine('claude', claudeOk, codexOk, cli ? 'todo' : 'blocked'),
+      ...engine('claude', claudeOk, !!other('claude'), cli ? 'todo' : 'blocked'),
       detail: claudeOk
         ? 'signed in'
-        : codexOk
-          ? 'optional — Codex is connected'
+        : other('claude')
+          ? `optional — ${other('claude')} is connected`
           : !cli
             ? 'Claude Code CLI not found on PATH — install it first (npm i -g @anthropic-ai/claude-code)'
             : 'sign in with Claude (PKCE) or paste a token',
@@ -1267,15 +1322,30 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
       title: TITLES.codex,
       fixable: xcli,
       skippable: SKIPPABLE.codex,
-      ...engine('codex', codexOk, claudeOk, xcli ? 'todo' : 'blocked'),
+      ...engine('codex', codexOk, !!other('codex'), xcli ? 'todo' : 'blocked'),
       detail: codexOk
         ? 'signed in'
-        : claudeOk
-          ? 'optional — Claude is connected'
+        : other('codex')
+          ? `optional — ${other('codex')} is connected`
           : !xcli
             ? 'Codex CLI not found on PATH — install it first (npm i -g @openai/codex)'
             : 'sign in with ChatGPT or paste an OpenAI API key',
       data: { cli: xcli, authed: xauth },
+    },
+    {
+      id: 'gemini',
+      title: TITLES.gemini,
+      fixable: gcli,
+      skippable: SKIPPABLE.gemini,
+      ...engine('gemini', geminiOk, !!other('gemini'), gcli ? 'todo' : 'blocked'),
+      detail: geminiOk
+        ? 'signed in'
+        : other('gemini')
+          ? `optional — ${other('gemini')} is connected`
+          : !gcli
+            ? 'Antigravity CLI (agy) not found on PATH — install it first'
+            : 'sign in with Google',
+      data: { cli: gcli, authed: gmauth },
     },
     {
       id: 'git',
@@ -1466,7 +1536,7 @@ let healthRunning = false;
 export interface HealthDeps {
   claudePing?: () => Promise<string>;
   codexPing?: () => Promise<string>;
-  engine?: () => 'claude' | 'codex';
+  engine?: () => 'claude' | 'codex' | 'gemini';
   desktopDisplay?: () => string | null; // ':99' when a desktop is configured
   chromeVersion?: () => string | null;
   whatsapp?: () => string;
@@ -1508,10 +1578,12 @@ export function desktopUpSync(display: string): boolean {
 export const desktopUp = (display: string): boolean => desktopUpSync(display);
 
 /** The engine the health check pings: the default engine when connected, else claude, else codex. */
-export function healthEngine(p: Pick<WizardProbes, 'claudeCli' | 'claudeAuth' | 'codexCli' | 'codexAuth'> = defaultProbes): 'claude' | 'codex' {
+export function healthEngine(p: Pick<WizardProbes, 'claudeCli' | 'claudeAuth' | 'codexCli' | 'codexAuth'> = defaultProbes, gemini: () => boolean = geminiReady): 'claude' | 'codex' | 'gemini' {
   const ok = { claude: p.claudeCli() && p.claudeAuth(), codex: p.codexCli() && p.codexAuth() };
   const d = (cfg as any).defaultEngine;
+  if (d === 'gemini' && gemini()) return 'gemini';
   if ((d === 'claude' || d === 'codex') && ok[d as 'claude' | 'codex']) return d;
+  if (!ok.claude && !ok.codex && gemini()) return 'gemini'; // a gemini-only host
   return ok.claude || !ok.codex ? 'claude' : 'codex';
 }
 
@@ -1526,7 +1598,7 @@ export async function runHealth(deps: HealthDeps = {}): Promise<HealthResult> {
       const os = await import('./lib/oneshot.js');
       return os.runOneShot('Reply with exactly the single word: pong', { engine: eng, timeoutMs: 90_000, tag: 'wizard-health' });
     };
-    const ping = (eng === 'codex' ? deps.codexPing : deps.claudePing) ?? oneShot;
+    const ping = (eng === 'gemini' ? undefined : eng === 'codex' ? deps.codexPing : deps.claudePing) ?? oneShot;
     try {
       const out = (await ping()).trim();
       checks.push({ id: eng, ok: true, required: true, detail: out.slice(0, 80) || 'ok' });

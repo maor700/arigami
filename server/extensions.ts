@@ -32,6 +32,7 @@ import { linkDir } from './lib/platform.js';
 import { bunExec } from './lib/bun-exec.js';
 import { gitEnvFor } from './lib/git-auth.js';
 import { checkDeps, declaredDeps, installDeps, STAMP_FILE } from './lib/ext-deps.js';
+import { extRemoteUrl, remoteEndpoint } from './lib/ext-remote.js';
 import { createHash } from 'node:crypto';
 import { appendIncident } from './incidents.js';
 import { broadcast, emitLocal, subscribe } from './bus.js';
@@ -54,6 +55,14 @@ export const EXT_API_VERSION = 1;
 
 export const USER_DIR = path.join(ARIGAMI_DIR, 'user');
 export const EXT_DIR = path.join(USER_DIR, 'extensions');
+/**
+ * BUNDLED extensions: shipped inside the Arigami checkout (`<repo>/extensions/<name>/`), loaded IN PLACE and OFF by
+ * default. One is loaded only once an admin enabled it (`extensions.json` → `enabled[<name>] === true`); until then it
+ * is not in the registry at all, so a host that never turns one on lists, spawns and serves exactly what it did before.
+ * A user extension of the same name wins. Bundled code ships with the host, so a tab it marks `trusted` needs no
+ * separate grant (it is as trusted as the core UI it came with); it cannot be removed or `git pull`ed, only disabled.
+ */
+export const BUNDLED_EXT_DIR = process.env.ARIGAMI_BUNDLED_EXT_DIR || path.join(REPO_ROOT, 'extensions');
 // Where importFresh() stages a throwaway copy of an extension. Under user/ so
 // `@arigami/sdk` still resolves by walking up, and OUTSIDE extensions/ so a
 // staged copy is never mistaken for an installed extension.
@@ -97,7 +106,7 @@ const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 // process, with whatever permissionMode the caller asks for. It is the
 // strongest grant an extension can hold, so it reads differently in the
 // install dialog instead of hiding among its neighbours.
-const KNOWN_PERMISSIONS = ['session:message', 'session:prompts', 'session:tabs', 'session:artifacts', 'session:listeners', 'session:inbox', 'host:create-session', 'notify'];
+const KNOWN_PERMISSIONS = ['session:message', 'session:prompts', 'session:tabs', 'session:artifacts', 'session:listeners', 'session:inbox', 'session:origin', 'host:create-session', 'notify'];
 /** Surfaces a manifest tab may ask for. `slash:<name>` is matched separately. */
 const KNOWN_OPEN_FROM = ['tab-bar', 'launcher'];
 const GATE_NAMES = ['merge.before'];
@@ -413,7 +422,7 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
   // The trusted tier is a REQUEST here, nothing more — whether it is granted is
   // read from extensions.json by the loader (see loadOne).
   if (m.trusted !== undefined && typeof m.trusted !== 'boolean') errors.push('trusted must be true or false');
-  else if (m.trusted === true && !(m.tabs || []).length) warnings.push('trusted is only about tabs, and this manifest declares none');
+  else if (m.trusted === true && !(m.tabs || []).length && !(m.cards || []).length) warnings.push('trusted is only about tabs and cards, and this manifest declares none');
 
   const file = (rel: string, what: string) => {
     const full = rel ? insideDir(dir, rel) : null;
@@ -447,6 +456,14 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
       warnings.push(
         `tabs[${t.id}] opens from the launcher but the manifest does not request "host:create-session" — it will be able to list and pick, but not to start anything`
       );
+  }
+
+  for (const c of m.cards || []) {
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(str(c.id))) errors.push(`cards[]: id "${c.id}" must match ^[a-z0-9][a-z0-9-]*$, 40 characters at most`);
+    if (!str(c.title)) errors.push(`cards[${c.id}]: title is required`);
+    const full = file(str(c.entry), `cards[${c.id}].entry`);
+    if (full && !full.startsWith(path.join(dir, 'ui') + path.sep)) errors.push(`cards[${c.id}].entry must live under ui/`);
+    if (c.height !== undefined && !Number.isFinite(c.height)) errors.push(`cards[${c.id}].height must be a number of pixels`);
   }
 
   for (const rel of m.mods || []) {
@@ -674,7 +691,7 @@ export interface ExtEntry {
   mtime: number;
   /** the extension's own npm dependencies (package.json → node_modules) */
   deps: DepsStatus;
-  contributions: { tools: number; listeners: number; docs: number; tabs: number; hooks: number; gates: number; channels: number; webhooks: number };
+  contributions: { tools: number; listeners: number; docs: number; tabs: number; cards: number; hooks: number; gates: number; channels: number; webhooks: number };
   // live, not serialised
   unsubs: (() => void)[];
   gates: Record<string, (ev: any, ctx: HookCtx) => any>;
@@ -742,6 +759,7 @@ export function listExtensions() {
       secretKeys: Object.keys(st.secrets[e.name] || {}),
       contributions: e.contributions,
       tabs: (e.manifest?.tabs || []).map((t) => ({ id: t.id, title: t.title, icon: t.icon || null, entry: t.entry, openFrom: t.openFrom || [] })),
+      cards: (e.manifest?.cards || []).map((c) => ({ id: c.id, title: c.title, entry: c.entry, height: c.height ?? null })),
       listenerTypes: e.listenerTypes,
       docs: (e.manifest?.docs || []).map((d) => ({ skill: d.skill, description: d.description })),
       toolServers: e.state === 'loaded' ? Object.keys(serversFor(e)) : [],
@@ -754,6 +772,39 @@ function dirsIn(root: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** Is `name` served from the bundled dir (no user extension of that name)? */
+export function isBundled(name: string): boolean {
+  return !fs.existsSync(path.join(EXT_DIR, name, 'manifest.json')) && fs.existsSync(path.join(BUNDLED_EXT_DIR, name, 'manifest.json'));
+}
+
+/** Where extension `name` lives: the user's dir, else the bundled one. */
+export function extDirOf(name: string): string {
+  return isBundled(name) ? path.join(BUNDLED_EXT_DIR, name) : path.join(EXT_DIR, name);
+}
+
+/** The names to load: every user extension, plus the bundled ones an admin turned on. */
+function loadableNames(st: ExtState): string[] {
+  const user = dirsIn(EXT_DIR);
+  const bundled = path.resolve(BUNDLED_EXT_DIR) === path.resolve(EXT_DIR) ? [] : dirsIn(BUNDLED_EXT_DIR).filter((n) => !user.includes(n) && st.enabled[n] === true);
+  return [...user, ...bundled].sort();
+}
+
+/** GET /__api/extensions/bundled — what ships with this host and whether it is on. Never settings or secrets. */
+export function listBundled(): { name: string; title: string; description: string; version: string | null; enabled: boolean; shadowed: boolean }[] {
+  const st = readState();
+  return dirsIn(BUNDLED_EXT_DIR).map((name) => {
+    const m = parseManifest(path.join(BUNDLED_EXT_DIR, name)).manifest;
+    return {
+      name,
+      title: m?.title || name,
+      description: m?.description || '',
+      version: m?.version || null,
+      enabled: st.enabled[name] === true,
+      shadowed: fs.existsSync(path.join(EXT_DIR, name, 'manifest.json')),
+    };
+  });
 }
 
 function watchedFiles(dir: string, m: Manifest | null): string[] {
@@ -780,19 +831,21 @@ function shaOf(dir: string): string | undefined {
 
 /** Load one extension into the registry. Never throws — a failure is an `error` entry. */
 async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
-  const dir = path.join(EXT_DIR, name);
+  const bundled = isBundled(name);
+  const dir = extDirOf(name);
   const entry: ExtEntry = {
     name,
     dir,
     manifest: null,
-    enabled: st.enabled[name] !== false,
+    // A bundled extension is OFF unless an admin turned it on; a user one is on unless turned off.
+    enabled: bundled ? st.enabled[name] === true : st.enabled[name] !== false,
     state: 'error',
     trustRequested: false,
     trusted: false,
     warnings: [],
     mtime: 0,
     deps: NO_DEPS,
-    contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
+    contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
     unsubs: [],
     gates: {},
     channels: {},
@@ -821,7 +874,8 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
   // changes nothing on its own — the tab stays sandboxed and the extension
   // carries a warning until a human grants it.
   entry.trustRequested = manifest.trusted === true;
-  entry.trusted = entry.trustRequested && st.trusted[name] === true;
+  // Bundled: the code shipped with the host itself, so its tab is as trusted as the core UI — no second grant.
+  entry.trusted = entry.trustRequested && (bundled || st.trusted[name] === true);
   if (entry.trustRequested && !entry.trusted)
     entry.warnings.push(
       'this extension asks for the TRUSTED tier (its tab would run without the sandbox, with your full cockpit session) and this host has not granted it — the tab stays sandboxed. Grant it in Settings › Extensions, or reinstall with `bin/host ext add --trust`.'
@@ -873,6 +927,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
   entry.contributions.tools = (manifest.tools || []).length;
   entry.contributions.docs = (manifest.docs || []).length;
   entry.contributions.tabs = (manifest.tabs || []).length;
+  entry.contributions.cards = (manifest.cards || []).length;
   entry.contributions.webhooks = (manifest.webhooks || []).length;
   entry.state = 'loaded';
   void settings;
@@ -932,7 +987,7 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
   try {
     ensureUserRepo();
     const st = readState();
-    const names = dirsIn(EXT_DIR);
+    const names = loadableNames(st);
     const only = opts.only?.length ? new Set(opts.only) : null;
     autoInstall = [];
 
@@ -948,10 +1003,10 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
         entry = await loadOne(name, st);
       } catch (e) {
         entry = {
-          name, dir: path.join(EXT_DIR, name), manifest: prev?.manifest || null, enabled: st.enabled[name] !== false,
-          state: 'error', trustRequested: false, trusted: false, error: (e as Error).message, warnings: [], mtime: newestMtime(watchedFiles(path.join(EXT_DIR, name), prev?.manifest || null)),
-          deps: depsStatus(name, path.join(EXT_DIR, name), st),
-          contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
+          name, dir: extDirOf(name), manifest: prev?.manifest || null, enabled: isBundled(name) ? st.enabled[name] === true : st.enabled[name] !== false,
+          state: 'error', trustRequested: false, trusted: false, error: (e as Error).message, warnings: [], mtime: newestMtime(watchedFiles(extDirOf(name), prev?.manifest || null)),
+          deps: depsStatus(name, extDirOf(name), st),
+          contributions: { tools: 0, listeners: 0, docs: 0, tabs: 0, cards: 0, hooks: 0, gates: 0, channels: 0, webhooks: 0 },
           unsubs: [], gates: {}, channels: {}, listenerTypes: [],
         };
       }
@@ -1114,13 +1169,13 @@ export function stop(): void {
 export async function pollMtimes(): Promise<string[]> {
   const changed: string[] = [];
   try {
-    for (const name of dirsIn(EXT_DIR)) {
+    for (const name of loadableNames(readState())) {
       const e = extensions.get(name);
-      const dir = path.join(EXT_DIR, name);
+      const dir = extDirOf(name);
       const mt = newestMtime(watchedFiles(dir, e?.manifest || parseManifest(dir).manifest || null));
       if (!e || mt > e.mtime) changed.push(name);
     }
-    for (const [name] of extensions) if (!fs.existsSync(path.join(EXT_DIR, name, 'manifest.json'))) changed.push(name);
+    for (const [name] of extensions) if (!fs.existsSync(path.join(extDirOf(name), 'manifest.json'))) changed.push(name);
     if (changed.length) {
       hostLog(`change detected in ${changed.join(', ')} — reloading`);
       await reload({ only: changed, reason: 'mtime' });
@@ -1210,7 +1265,7 @@ function serversFor(e: ExtEntry, hostAuth = false): Record<string, { command: st
       ...(e.deps.needed ? { EXT_DEPS_STAMP: e.deps.stamp } : {}),
       ...(e.deps.error ? { EXT_DEPS_ERROR: e.deps.error } : {}),
     };
-    for (const [k, v] of Object.entries(t.env || {})) env[k] = String(v).replaceAll('${EXT_DIR}', e.dir);
+    for (const [k, v] of Object.entries(t.env || {})) env[k] = String(v).replaceAll('${EXT_DIR}', e.dir).replaceAll('${ARIGAMI_DIR}', ARIGAMI_DIR);
     // Secrets ride as env and are NEVER logged or returned by the REST view.
     for (const [k, v] of Object.entries(secrets)) env[k] = String(v);
     out[key] =
@@ -1221,14 +1276,24 @@ function serversFor(e: ExtEntry, hostAuth = false): Record<string, { command: st
   return out;
 }
 
+/** Does this extension serve its tools only to restricted (profiled) sessions? (manifest `audience: "restricted"`) */
+export const restrictedAudience = (e: ExtEntry): boolean => (e.manifest as any)?.audience === 'restricted';
+
 /**
  * The `--mcp-config` contribution of every ENABLED extension, for one owner.
  * (Owner-scoped extensions are a later step; A3's allowlist already controls
  * which of these tools an agent may call, through the `ext:<name>` family.)
+ *
+ * `session`: an extension with `audience: "restricted"` is listed only for a session that runs under a session
+ * profile, and only when the MCP gateway serves it (its tools then run in the host's process, never as a child of the
+ * session). Without a session — or for a Full one — it is left out, so a Full session's spawn is unchanged.
  */
-export function extServersFor(_owner: string = 'global'): Record<string, unknown> {
+export function extServersFor(_owner: string = 'global', session?: { profile?: unknown } | null): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const e of enabledExtensions()) Object.assign(out, serversFor(e));
+  for (const e of enabledExtensions()) {
+    if (restrictedAudience(e) && !(session?.profile && process.env.ARIGAMI_MCP_GATEWAY !== '0')) continue;
+    Object.assign(out, serversFor(e));
+  }
   return out;
 }
 
@@ -1360,6 +1425,8 @@ export function extPluginHasSkills(): boolean {
 function buildSummaryLine(): string {
   const parts: string[] = [];
   for (const e of enabledExtensions()) {
+    // A restricted-audience extension is not something a Full session can use — the line stays what it was for them.
+    if (restrictedAudience(e)) continue;
     const bits: string[] = [];
     const skills = (e.manifest?.docs || []).map((d) => `/arigami-ext:${d.skill}`);
     if (skills.length) bits.push(`skill${skills.length > 1 ? 's' : ''} ${skills.join(', ')}`);
@@ -1428,6 +1495,7 @@ function hostHas(feature: string): boolean {
     case 'listeners':
     case 'gates':
     case 'tabs':
+    case 'cards':
       return true;
     case 'daemons':
       return false;
@@ -1908,6 +1976,12 @@ export function proxySites(): ProxySite[] {
   return out;
 }
 
+/** Is `tool` one the manifest reserves for an admin PERSON (`adminTools`)? A session token never runs it over REST. */
+export function isAdminTool(ext: string, tool: string): boolean {
+  const list = (extensions.get(ext)?.manifest as any)?.adminTools;
+  return Array.isArray(list) && list.map(String).includes(tool);
+}
+
 export function toolPermitted(ext: string, tool: string): boolean {
   const e = extensions.get(ext);
   if (!e || e.state !== 'loaded') return false;
@@ -1938,8 +2012,12 @@ export async function callExtTool(ext: string, tool: string, args: Record<string
       // Never let a host call pass for a session call (the host process may itself
       // have been started from a session's shell and carry its marker).
       const { ARIGAMI_SESSION_ID: _sid, ...hostEnv } = process.env as Record<string, string>;
-      const transport = new StdioClientTransport({ command: s.command, args: s.args, cwd: s.cwd, env: { ...hostEnv, ...s.env } });
-      const client = new Client({ name: 'arigami-ext-caller', version: '0.1.0' }, { capabilities: {} });
+      // Served by a sidecar (lib/ext-remote.ts): its host-call endpoint, nothing spawned here.
+      const remote = extRemoteUrl(e.name);
+      const transport = remote
+        ? new (await import('@modelcontextprotocol/sdk/client/streamableHttp.js')).StreamableHTTPClientTransport(remoteEndpoint(remote, 'host'))
+        : new StdioClientTransport({ command: s.command, args: s.args, cwd: s.cwd, env: { ...hostEnv, ...s.env } });
+      const client = new Client({ name: 'arigami-ext-caller', version: '0.1.0' }, (await import('./lib/mcp-validator.js')).mcpClientOptions());
       try {
         await client.connect(transport);
         const list = (await client.listTools()) as { tools?: { name: string }[] };
@@ -1967,7 +2045,20 @@ export async function callExtTool(ext: string, tool: string, args: Record<string
 // ---------------------------------------------------------------------------
 // user mcp-catalog.json — extra remote-MCP rows without a PR to the core
 // ---------------------------------------------------------------------------
-export interface UserMcpRow { slug: string; title: string; url: string; auth: 'oauth' | 'bearer'; domains: string[]; docs?: string; note?: string }
+export interface UserMcpRow {
+  slug: string;
+  title: string;
+  url: string;
+  auth: 'oauth' | 'bearer';
+  domains: string[];
+  docs?: string;
+  note?: string;
+  oauthClientMetadata?: boolean;
+  oauthScope?: string;
+}
+
+// RFC 6749 scope-token excludes spaces, double quotes, and backslashes.
+const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: +[\x21\x23-\x5B\x5D-\x7E]+)*$/;
 
 /** Validated rows from $ARIGAMI_DIR/user/mcp-catalog.json (invalid rows are dropped). */
 export function readUserMcpCatalog(): UserMcpRow[] {
@@ -1982,9 +2073,19 @@ export function readUserMcpCatalog(): UserMcpRow[] {
     if (!/^https?:\/\//.test(url)) continue;
     const auth = r?.auth === 'bearer' ? 'bearer' : r?.auth === 'oauth' ? 'oauth' : null;
     if (!auth) continue;
+    const oauthClientMetadata = r?.oauthClientMetadata;
+    if (oauthClientMetadata !== undefined && (auth !== 'oauth' || typeof oauthClientMetadata !== 'boolean')) continue;
+    const oauthScope = r?.oauthScope;
+    if (oauthScope !== undefined && (auth !== 'oauth' || typeof oauthScope !== 'string' || !OAUTH_SCOPE.test(oauthScope))) continue;
     const domains = Array.isArray(r?.domains) ? r.domains.filter((d: unknown) => typeof d === 'string') : [];
     if (!domains.length) { try { domains.push(new URL(url).hostname); } catch {} }
-    out.push({ slug, title: str(r?.title) || slug, url, auth, domains, docs: str(r?.docs) || undefined, note: str(r?.note) || undefined });
+    out.push({
+      slug, title: str(r?.title) || slug, url, auth, domains,
+      docs: str(r?.docs) || undefined,
+      note: str(r?.note) || undefined,
+      ...(oauthClientMetadata !== undefined ? { oauthClientMetadata } : {}),
+      ...(oauthScope !== undefined ? { oauthScope: oauthScope.replace(/ +/g, ' ') } : {}),
+    });
   }
   return out;
 }

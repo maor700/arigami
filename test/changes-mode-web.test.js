@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { defaultChangesMode, explanationSwitchOffer, newestExplanation } = await import(
+const { defaultChangesMode, explanationSwitchOffer, newestExplanation, guideGroups } = await import(
   path.join(ROOT, 'web/src/lib/changesMode.js')
 );
 
@@ -112,4 +112,26 @@ test('saved base never leaks across sessions or from the legacy global preferenc
   saveDefaultBase('release', storage, 'one');
   expect(loadDefaultBase(storage, 'one')).toBe('release');
   expect(loadDefaultBase(storage, 'two')).toBe('');
+});
+
+// ---- guideGroups: the guide layout's grouping ---------------------------------
+
+test('guideGroups: files go under their feature in its order, a shared file renders once, the rest stay in diff order', () => {
+  const files = [{ path: 'a.js' }, { path: 'b.js' }, { path: 'c.js' }, { path: 'd.js' }];
+  const features = [
+    { title: 'One', files: ['b.js', 'a.js', 'gone.js'] },
+    { title: 'Two', files: ['a.js', 'd.js', 'd.js'] },
+    { title: 'Three' },
+  ];
+  const { groups, rest } = guideGroups(features, files);
+  expect(groups.map((g) => g.files.map((f) => f.path))).toEqual([['b.js', 'a.js'], ['d.js'], []]);
+  expect(groups.map((g) => g.refs)).toEqual([[], [{ path: 'a.js', owner: 0 }], []]);
+  expect(groups.map((g) => g.idx)).toEqual([0, 1, 2]);
+  expect(rest.map((f) => f.path)).toEqual(['c.js']);
+});
+
+test('guideGroups: no features → every file is in rest', () => {
+  const files = [{ path: 'a.js' }];
+  expect(guideGroups([], files)).toEqual({ groups: [], rest: files });
+  expect(guideGroups(undefined, undefined)).toEqual({ groups: [], rest: [] });
 });

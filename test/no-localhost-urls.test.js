@@ -41,6 +41,8 @@ const ALLOW = [
   ['mcp/policy-hook.js', "const HOST = process.env.ARIGAMI_URL"], // A3 hook: internal fetch base
   ['mcp/ext-mcp.js', "const HOST = process.env.ARIGAMI_URL"], // EXT tool wrapper: internal fetch base
   ['server/codex-account.ts', "const LOOPBACK = 'http://127.0.0.1:1455/auth/callback'"], // Codex's own OAuth callback — host-internal loopback
+  ['server/codex-account.ts', '`http://127.0.0.1:${u.port}${u.pathname}`'], // the same callback on the port codex listens on — the host fetches it, no person gets it
+  ['server/lib/sandbox.ts', "const NOWHERE = 'http://127.0.0.1:9'"], // own browser's Google service URLs → a closed local port (a dead end, never a link)
   ['mcp/host-mcp.js', 'url:"http://localhost:<port>"'], // allocate_port guidance → open_tab
   ['mcp/host-mcp.js', 'pass its http://localhost:<port> URL here'], // open_tab guidance
   ['mcp/host-mcp.js', 'never prefix it with http://localhost'],

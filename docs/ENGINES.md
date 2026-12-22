@@ -1,13 +1,13 @@
 # Agent Engines (engines)
 
 **Engine** is the CLI that actually runs the session's turn. Until now there was only one — `claude`.
-Today there are two: `claude` and `codex` (OpenAI's CLI). The choice is made once,
-at session creation, and is stored in `session.engine`.
+Today there are three: `claude`, `codex` (OpenAI's CLI) and `gemini` (Google's Antigravity CLI, `agy`). The choice is made
+at session creation and is stored in `session.engine`. The owner can change it later: see "Switching the engine of a session".
 
 - The seam: `server/lib/engine-driver.ts` (`EngineDriver`, `registerEngine`, `pickEngine`)
-- The implementations: `server/claude.js`, `server/codex-app.ts` (codex over `codex app-server`, default) and `server/codex.ts` (codex over `codex exec`, fallback)
+- The implementations: `server/claude.js`, `server/codex-app.ts` (codex over `codex app-server`, default), `server/codex.ts` (codex over `codex exec`, fallback) and `server/gemini-acp.ts` (gemini over `agy acp`; pure helpers in `server/lib/gemini-cli.ts`)
 - Cockpit side: `web/src/lib/engines.js`
-- Tests: `test/codex-app.test.ts`, `test/codex-engine.test.ts`, `test/engine-ui-wiring.test.js`, `test/engine-ui-web.test.js`
+- Tests: `test/codex-app.test.ts`, `test/codex-engine.test.ts`, `test/gemini-acp.test.ts`, `test/gemini-parity.test.ts`, `test/engine-ui-wiring.test.js`, `test/engine-ui-web.test.js`; one contract for all three: `test/engine-contract.test.ts` and `test/rewind-contract.test.ts`
 
 ## How it's chosen
 
@@ -20,13 +20,78 @@ of the others: the model list and the effort levels are per-engine, not a shared
   login, 5-min cache; its `models_cache.json` only while that call is in flight; no hardcoded rows). Effort isn't a flag but a config
   key, `model_reasoning_effort`, and the scale is a property of the **model**:
   gpt-5.6-terra adds `ultra` above `max`, and gpt-5.5 stops at `xhigh`.
+- **gemini** — the list is what Antigravity offers the signed-in account (`session/new` → `availableModels`,
+  cached in `$ARIGAMI_DIR/gemini-models.json`; `GET /__api/models` → `gemini`, same row shape as codex). Effort is the
+  tail of the model id (`gemini-4-neon-high`), so the model is a family (`gemini-4-neon`) and the levels are the
+  family's own.
 
 Resolution (`agents.engineForSpawn` + `state.createSession`): explicit `engine` → the agent's engine →
 the parent's engine (children spawned with a master) → `cfg.defaultEngine` (Settings › Host, `POST
 /__api/config/default-engine`) → `claude`. An unknown `defaultEngine` reads as claude. Cron, the Brain,
 the PM controller and agent homes without an engine all land on the default; the launcher's toggle starts on it.
+When the default engine is not signed in, the first one that is (claude, codex, gemini) is used instead.
 
 An engine with no registered driver fails loudly at spawn, and does not silently fall back to claude.
+
+## Switching the engine of a session
+
+The owner picks another engine in the composer's menu. The session continues the same conversation there (`server/engine-switch.ts`, pure half `server/lib/engine-switch.ts`, `GET` / `POST /__api/sessions/:id/engine`).
+
+**What each driver declares** (`EngineDriver.conversation`, and `sandbox` for the profile; `engineCan(id)` returns the four together):
+
+| | resume | fork at a point | start from replayed history | enforce a restricted profile |
+|---|---|---|---|---|
+| claude | yes | `message-uuid`: `--resume <id> --resume-session-at <uuid> --fork-session` | yes | yes |
+| codex, app-server | yes | `turn-id`: `thread/fork` with `lastTurnId` | yes | yes |
+| codex, exec | yes | no | yes | yes |
+| gemini | yes | no: `session/fork` copies a whole conversation only | yes | no |
+
+`--resume-session-at` is not in `claude --help`, so it may change. The Codex fork was run on codex-cli 0.174.0: the copy did not know the later turn and the source stayed whole. The Gemini fork was run on agy 1.5.25.
+
+**When.** Only when the session is idle (or its process died) and no card waits for the owner. Only a person can ask for it, not a session.
+
+**What the new engine gets.** A summary of the older part and the last `supervisor.ladderTailTurns` messages (6) with their answers, in front of its first message. The target engine writes the summary, because the former one may be out of quota. If it cannot, the owner's own messages go over instead and the chat says so. Tool output is shortened first, then dropped, before any message is. If the owner wrote nothing meanwhile, the engine then answers one short request: what is open now.
+
+**Going back.** `session.engineThreads[engine] = {conversationId, uptoSeq}` keeps the conversation of each engine that was left. An engine that returns resumes it and gets only what came after `uptoSeq`. It starts from a summary instead when the conversation is gone or is larger than the window of the picked model. Its former model and effort come back too.
+
+**What stays.** The folder, worktree, branch, tabs, listeners, queue, vault and permission rules, project and metadata are the session's, so the switch does not touch them. Messages that arrive while the summary is written wait and run on the new engine.
+
+**What does not.** Old images (placeholders), the former engine's hidden reasoning, its background processes, its model and its effort. Codex has no accept-edits and no plan mode, so such a session asks before each action there.
+
+**Refused**, with a `code`: `working`, `waiting`, `switching`, `not-connected`, `restricted` (the engine cannot enforce the session's profile), `asks-first` (the session asks before it acts and the engine cannot ask: codex exec), `same-engine`, `unknown-engine`. An engine whose quota is used up is shown with its reset time and can still be picked. An engine that does not start leaves the session on the one it had.
+
+## Editing a message
+
+The owner edits a message that they sent, and the session continues from it as if what came after was not said (`server/rewind.ts`). What came after stays as a version, and the owner flips between the versions under the message ("2/2"). A fork opens a new session from a message instead, and the source does not change.
+
+**The log** only grows. An edit, and a flip to another version, adds `{kind:'rewind', toSeq, of, version, left}`. What follows it in the file follows the event `toSeq` in the conversation. So the log is a tree, and the live chat is the path to its newest event (`server/lib/chat-versions.ts`). `of` is the message of the first version, `version` is the version that goes on from here, and `left` is what the former version needs to go on later (its conversation, kept engine conversations, approval, progress, declared outcome and summary). `claude.getChat()` and `getChatPage()` return the live chat only, so every reader respects an edit. `stillSaid(id, seq)` tells whether something that covers the chat up to `seq`, a summary for example, is still true.
+
+**Back in the engine's own conversation.** Each user message keeps `at: {engine, conversation, point}`, the point right before it (`notePoint`).
+
+| | how | the point |
+|---|---|---|
+| claude | `--resume <conversation> --resume-session-at <point> --fork-session --session-id <new>` | uuid of the last message |
+| codex, app-server | `thread/fork` with `lastTurnId` | id of the last turn |
+| codex exec, gemini | a new conversation with the history in front of the first message | none |
+
+The source conversation stays whole, so a flip resumes it. `session.claude.startsFrom` holds the start that is due until the engine answers on it, so a restart in between loses nothing.
+
+**The history is used instead** (`server/lib/chat-history.ts`: the live chat, long tool output cut, attachments by path, within 15% of the model's window) when:
+
+- the engine cannot copy a conversation up to a point,
+- the message has no `at`: it was sent before the host kept these points, into a running codex turn, or with something from the host in front of it,
+- the message went to an engine that the session has left. The session stays on the engine it runs on now,
+- the CLI refuses. `--resume-session-at` is not in `claude --help`. A CLI without it exits with "unknown option", and a point or a conversation that is gone also ends the process. The host then starts over with the history, and the attachments of the message go with it.
+
+**What stays.** An edit does not touch files, commits, messages that were sent, sessions and helpers that were started, or processes. `GET /__api/sessions/:id/edit?seq=N` lists what really happened since the message (`server/aftermath.ts`), from the chat, git and the process list. When files changed, the agent is told to read a file again before it changes it. Background commands of the agent's own process stop, and the list says so.
+
+**A fork** has the chat up to the message, that message included and not answered, in the same folder or project, on the same worktree, engine, model and permission mode. Nothing runs until the owner writes. Codex keeps its threads per session, so the host copies the thread file.
+
+**Refused**, with a `code`: `working`, `waiting`, `switching` (as for an engine switch; a fork is not refused for these), `not-live` (the message is in another version), `not-yours` (the host, a trigger or another session wrote it), `files-gone` (an attachment is no longer on disk). Only a person edits or forks, never a session's token.
+
+**Restricted sessions.** An edit keeps the profile. A fork is born under its source, so it gets the same profile or a narrower one, a repo of its own made from the source's, and the history: never the stored conversation of another session.
+
+Run on 2026-12-14 with Claude Code 2.1.346, codex-cli 0.174.0 (both transports) and agy 1.5.30: after an edit the agent did not know what was said after that point, and after a flip back it did.
 
 ## What works on Codex
 
@@ -41,7 +106,54 @@ Verified live: the session comes up in the cockpit, receives a message, calls Ar
 
 The thread id is observed, not assigned, on both transports.
 
-## Limitations — what doesn't work, explicitly
+## What works on Gemini
+
+The `gemini` engine is Google's Antigravity CLI (`agy`) in ACP mode: one long-lived `agy acp` per session, newline-delimited JSON-RPC over stdio (`server/gemini-acp.ts`, pure helpers in `server/lib/gemini-cli.ts`). It uses agy's own Google login (`~/.gemini/antigravity-cli/`; `ARIGAMI_GEMINI_HOME` — or the older `ARIGAMI_GEMINI_DIR` — points agy at another home via `agy acp --gemini-dir`) — the driver injects no token. Missing CLI or missing login fails the spawn with a sentence that says which.
+
+Verified live 2026-11-22 (agy 1.5.14, gemini-3.8-flash), through the real driver against a real `agy acp`: a turn with a shell command and a file write, an approval card answered deny, kill + resume of the same conversation, interrupt, a restricted agent refused by the pre-tool hook with the reason read back by the model, an edit put on a card in ask mode, a skill run by `/arigami-user:<name>`; and by direct ACP runs: thinking, MCP tools through the gateway, image input, `/compact`, model switching, the question tool, the 3-minute tool timeout. Fixtures: `test/fixtures/gemini-acp/`. **Not yet run inside the cockpit** — that needs a host restart.
+
+- **Handshake.** `initialize` → `session/new` (or `session/resume` with the stored id; the id is observed) → `session/set_model` → `session/set_mode`. A conversation agy no longer has starts over and says so in the chat.
+- **MCP.** The same set a claude session gets (arigami, extensions, Composio, host-held grants), recorded for `/mcp` as usual. Measured on `agy 1.5.15`: `agy acp` packs MCP tool schemas smallest-first into an internal ~44–58 KB eager budget and silently drops every tool above it without exposing `call_mcp_tool`. With the MCP gateway on (unless `ARIGAMI_GEMINI_MCP_BRIDGE=0`), `session/new` therefore hands `agy acp` only `/__mcp/s/arigami` (plus any non-gateway stdio/external servers) carrying core everyday host tools (~24 KB) plus two bridge tools (`mcp_tools` and `mcp_call`) and appends the bridged tool catalog to the system prompt (`server/lib/gemini-mcp-bridge.ts`). `mcp_call` routes through the same gateway, outbound cards, mods and A3 allowlist; `geminiToolCheck`, permission cards and chat cards unwrap `mcp_arigami_mcp_call` onto the real `mcp__<server>__<tool>`. Tool names arrive as `mcp_<server>_<tool>` and are shown and policy-checked as `mcp__<server>__<tool>`.
+- **System prompt.** The first-turn blocks, the persona and the memory snapshot go as `_meta.antigravity.systemPrompt.append` instead of a prefix on the first message. agy keeps it with the conversation (measured), so a resume sends none.
+- **The session's own dir.** `$ARIGAMI_DIR/gemini/<session>/.agents/`, handed to agy as `--add-dir` (measured: agy reads hooks and skills from an added directory). Rewritten on every spawn, removed with the session. It holds the two things below.
+- **Pre-tool hook** (`.agents/hooks.json` → `mcp/policy-hook.js --agy` → `POST /__api/sessions/:id/gemini/tool-check`). Before every tool call the host answers one of agy's four decisions: `deny` + reason when the agent's allowlist (A3) or a mod refuses — the model reads the reason and the turn goes on (measured); `allow` under `bypassPermissions`, for an edit under `acceptEdits`, and for reading Arigami's own skill packs and docs; `force_ask` for an edit in ask mode, because agy never asks about a workspace edit by itself (measured); `ask` (agy's own default) otherwise. An unreachable host means `ask`, or `deny` for a restricted agent. The hook is also what makes file edits visible to the allowlist.
+- **Skills.** Every Arigami skill (shipped, user, extension) gets a stub `SKILL.md` in the session dir, so agy lists it as its own skill and slash command; the stub sends the agent to the real file (agy follows no symlinks and ignores `skills.json` there — measured). `/arigami:<skill> …` from the host or the composer is rewritten to "read `<pack>/<skill>/SKILL.md` and follow it". Verified live.
+- **Messages.** `session/prompt` per message. A message sent mid-turn waits and becomes the next turn: a second `session/prompt` makes agy end the running one at once and leaves its command without a final status (measured, `second-prompt-flash.jsonl`).
+- **Stream.** Text deltas stream as partial assistant text; thinking shows as thinking; `tool_call` / `tool_call_update` become tool cards under Claude's names (`run_command` → Bash, `write_file` → Write, `read_file` → Read, …); a finished edit stamps `turnDiff` so an open Changes tab reloads; Arigami's own tools stay out of the transcript, as on the other engines.
+- **Commands.** `available_commands_update` is stored as `session.claude.capabilities.commands` (`{name, description, argumentHint}`) — agy's own commands and the Arigami skill stubs — so the Commands tab and the slash palette fill.
+- **Questions.** agy's `ask_question` shows as the "Question for you" card. agy ends the turn on a question and takes the next message as the answer (measured), so the card answers with a message.
+- **Context.** `usage_update` gives used tokens and the window (1,048,576) — the context meter is exact.
+- **Approvals.** `permissions.kind === 'rpc-request'`. Under `bypassPermissions` every `session/request_permission` is answered allow; in ask mode it is the chat permission card (allow / deny, no answer in 30 minutes → cancelled), for commands, MCP tools and — through the hook — edits. `acceptEdits` and `plan` are agy's own `accept-edits` and `plan` modes. A mode change applies to the next call with no respawn.
+- **Stop.** Interrupt is `session/cancel`; open cards are closed; queued messages are dropped.
+- **Model and effort.** The session's model is a family (`gemini-4-neon`, `-argon`, `-hydrogen`, `gemini-3.8-flash`; none = Neon) and the effort a level (none = high); the ACP model id is `<family>-<effort>`, checked against `availableModels`. Neon and Hydrogen go low…xhigh, Argon and Flash low…high. A model or level the account is not offered is an error line in the chat and the session keeps running on what it had. A change applies live, with no respawn. The picker's list (`GET /__api/models` → `gemini`) is those families only — the Orchestrator and Claude/GPT-through-Google ids agy also lists are left out.
+- **Model ladder and quota** (`server/gemini-recovery.ts`, pure half `server/lib/gemini-quota.ts`). Chain: `cfg.geminiModelChain` (`ARIGAMI_GEMINI_MODEL_CHAIN`, default Neon → Argon → Flash), the picked family on top, filtered to what the account is offered; a session or a gemini agent may override it. A failed turn that looks like a limit is checked against the account's quota: an unavailable / overloaded model steps one rung down, live, and replays the message; the supervisor climbs back at the backoff. A **spent quota does not step down** — every `gemini-*` model draws on one 5-hour bucket (measured: identical `remainingFraction` on all of them) — the chat says when it resets and the account is marked limited until then; only a rung outside the bucket (a Claude/GPT id agy serves, if someone puts one in the chain) is used. The error patterns are guesses: no quota wall or overload was reproduced.
+- **`/compact`** is agy's own command, sent as a prompt; the chat shows "compacting" / "compacted". **Auto-compact** (`POST /autocompact`, no respawn): when `usage_update` passes the chosen % of the window agy reports, the same `/compact` runs once the turn ends — once per crossing, so a compaction that does not bring the context back under the line is not repeated. The threshold logic is unit-tested; a real crossing (≥ 50% of 1M tokens) was not reproduced.
+- **Tools that wait for a human.** agy abandons an MCP tool call after exactly 3 minutes (measured: "timed out after 3m0s"). `request_screen`, `request_setup`, `sign_in`, `vault_collect` and `vault_fill` therefore answer a gemini session `{still_waiting, wait_key}` after 150 seconds, and the agent calls the tool again with the key — the same card, the same request; the host keeps a landed answer for 5 minutes.
+- **Images** go as ACP image blocks; other attachments are listed by path.
+- **Sign-in from the cockpit.** Capability `gemini`, its setup card, the wizard step and playbook `connect-gemini` — see "Gemini accounts and quota" below. That flow runs `agy acp --login`: no terminal needed, and `--gemini-dir` signs in an overridden gemini home.
+- **Deleting a session** removes its dir and the conversations agy kept for it (`conversations/<id>.db`, `brain/<id>/`, `annotations/<id>.pbtxt`, `presence/<id>.lock` — measured: nothing of them remains in `session/list`).
+- **One-shots.** `agy -p --output-format json` (`runOneShot`, engine `gemini`); a run that needs MCP servers (explain / review / summary), or any run under an overridden gemini home, goes over ACP like a session. Both verified live. With no gemini model named they run on the flash family at its lowest effort (from the cached list), else agy's default.
+
+### Gemini limitations
+
+1. **No sandbox.** agy runs with the session's env and the host's files. `agy acp --sandbox` was tried: a command still wrote a file outside the workspace (measured), so it is not used.
+2. **Steering is not possible.** A mid-turn message is queued, not merged into the running turn (see Messages).
+3. **A denial at the approval card ends the turn.** agy stops instead of letting the model answer (measured). A denial by the hook (allowlist, mod) does not: the model gets the reason and goes on.
+4. **MCP tool results are not in the stream.** ACP reports that an MCP call finished, not what it returned — the card shows the call with an empty result.
+5. **Mods see a tool call before it runs, not its result.** agy's PostToolUse carries no output and accepts no replacement (measured), so a mod can block a call or change an MCP tool's arguments, and nothing more. Changed arguments ride agy's `overwrite`; that path was not run.
+6. **Any other MCP tool call longer than 3 minutes fails.** Only the wait-for-a-human tools got the resume key. No setting for the timeout is documented.
+7. **A spent quota has no way around it** (one bucket for every Gemini model, one account). One-shots — the automatic status summary included — draw on the same bucket; they default to Flash at low effort.
+8. **Compaction is agy's summary, not Arigami's.** What `/compact` keeps is agy's decision; nothing is parked for a climb back.
+9. **Remote MCP grants need the gateway.** Host-held grants work; with `ARIGAMI_MCP_GATEWAY=0` a gemini session gets stdio servers only, a remote service's capability says so, and that path was not run. Grants made with `claude mcp login` and claude.ai connectors are Claude's.
+10. **agy keeps one host-wide cache of MCP tool schemas per server name** (`~/.gemini/antigravity-cli/mcp/<server>/`). No secrets, but two sessions with different tool visibility write the same files; calls are still refused by the host.
+11. **One login for every session.** agy has one Google account per home; there is no account pool and no per-session account.
+12. **A command agy moves to the background is lost to the transcript.** Its card closes at the end of the turn with no output, and it is not in the session's background-shell list.
+13. **Sub-agent sessions are ignored.** Updates for another ACP session id are dropped, so `/swarm`, `/teamwork` and the like show nothing of their workers.
+14. **Cost is `null`**, tokens only.
+15. **Not in the Docker image**, no auto-install, no CLI updater.
+16. **The hook costs one short process per tool call** (bun start + a loopback request), on every gemini session.
+
+## Limitations — what doesn't work on Codex, explicitly
 
 This list is the reason this document exists. Do not soften it.
 
@@ -93,7 +205,7 @@ Claude-only grants get one chat note per session. Bearer rows (GitHub) are not w
 
 ### 4b. External MCP servers: composio-mcp yes, claude.ai connectors no
 
-Composio is served by the host over the MCP gateway (`/__mcp/s/composio-mcp`, `server/lib/composio-mcp.ts`) as soon as the host holds a Composio key: both engines get the same server, with the tools of the toolkits connected for the session's owner (the agent's own connected account first, else the shared one; another agent's account never). Tool names stay `mcp__composio-mcp__<SLUG>`. A tool that sends to a person (`GMAIL_SEND_EMAIL`, a calendar invite, a Drive share) files an outbound card and runs only after the owner's Send.
+Composio is served by the host over the MCP gateway (`/__mcp/s/composio-mcp`, `server/lib/composio-mcp.ts`) as soon as the host holds a Composio key: both engines get the same server, with the tools of the toolkits connected for the session's owner (the agent's own connected account first, else the shared one; another agent's account never). Tool names stay `mcp__composio-mcp__<SLUG>`. A tool that sends to a person (`GMAIL_SEND_EMAIL`, a calendar invite, a Drive share) files an outbound card and runs only after the owner's Send; for a restricted session it follows its profile, as every connection does: it runs with the owner's "don't ask again" on composio-mcp in a named profile, and is refused at once without it (docs/SECURITY.md).
 A hand-installed stdio `composio-mcp` (`$ARIGAMI_DIR/mcp-servers.json`, `server/lib/mcp-servers.ts`) is still honored for codex when the gateway is off (`ARIGAMI_MCP_GATEWAY=0`) or no key is set; with the gateway on, the gateway entry replaces it.
 Codex's `enabled_tools` takes exact names, so A3 drops an untouched server whole and the policy hook gates partial families (`gmail` → `GMAIL_*`).
 claude.ai connectors (`mcp__claude_ai_*`) are claude.ai-account features with no codex equivalent — a codex session never has them.
@@ -169,12 +281,20 @@ nothing.
 
 ## Host utilities (one-shots)
 
-`runOneShot(prompt, {engine})` in `server/lib/oneshot.ts`: claude = `claude -p`, codex = `codex exec --ephemeral -o` in a scratch `$ARIGAMI_DIR/oneshot-codex/` home.
-Explain/review/summary run on the session's engine; memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()`: the default engine (`defaultEngine()`, claude unless set) when it has a connected account, else the engine that has one — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
+`runOneShot(prompt, {engine})` in `server/lib/oneshot.ts`: claude = `claude -p`, codex = `codex exec --ephemeral -o` in a scratch `$ARIGAMI_DIR/oneshot-codex/` home, gemini = `agy -p --output-format json` (ACP when the run needs MCP servers).
+
+**Rights.** No one-shot gets the host token. Explain, review and inbox drafts are a session's own runs (`tools: 'all'`): the session's token, MCP and tools. The rest get no token and no Arigami MCP:
+
+- **Text jobs** (name and summary, memory episode and learning, LADDER1 digest, voice, health ping, token verify), in an empty cwd. claude: no tools. codex: shell, web, apps and the other tool features off, `-s read-only`, an untrusted cwd; `apply_patch` stays listed and its writes are refused. **gemini is open:** agy has no proven way to run without its tools, so it keeps them, its commands and the host's files included. The name and summary job closes this for itself: `denyTools` runs it over ACP with a hook that refuses every call, reads included (measured on agy 1.5.25).
+- **skills analyze** (`tools: 'read'`). claude: `Read,Grep,Glob` in the host checkout and the user skills (a user's own `Read` allow rule widens it). **codex is open:** it reads only through its shell, which is sandboxed where codex's sandbox starts (`codex-sandbox.json`) and unsandboxed elsewhere. **gemini is open**, as above.
+
+**A restricted session's one-shots** keep these rights and run in its sandbox ([SANDBOX.md](SANDBOX.md)), in its own folder (the empty cwd is the host's, and a sandbox does not have it), with its profile's policy arguments and hook. Its text jobs (episode, digest) run there too, not on the host: claude without the account's connectors; codex with the tool features off and the policy hook on. An episode uses the session's own engine; the digest is claude's. A sandbox that cannot run them leaves the mechanical digest, and no episode.
+
+Explain, review and the name and summary job run on the session's engine (that job: or on the one engine the owner chose, never for a restricted session); memory episodes, LEARN1, skills analyze, the wizard health ping and the voice fallback run on `hostEngine()` (a restricted session's episode: above): the default engine (`defaultEngine()`, claude unless set) when it is signed in, else the first engine that is — by design, so a codex-only host with no default set runs them on codex. The LADDER1 digest and token verify stay claude-only.
 
 ## Accounts are per provider
 
-An account (`server/accounts.js`) carries a `provider` — `claude` or `codex` (`server/lib/providers.ts`,
+An account (`server/accounts.js`) carries a `provider` — `claude`, `codex` or `gemini` (`server/lib/providers.ts`,
 client mirror `web/src/lib/providers.js`). A provider is bound to the engine that consumes its
 credential, and nothing crosses the line: `pickSessionAccount(provider)` pins a new session to an
 account of its engine's provider, `nextAvailable()` never rotates a claude session onto a codex login
@@ -220,6 +340,47 @@ REST (generic, provider in the body): `GET /__api/accounts/providers`, `POST /__
 `GET …/login/status?id=`, `POST …/login/code`, `POST …/login/cancel`. The flow id prefix says which
 module owns it (`oauth_` claude PKCE, `cdx_` codex device-auth, `auth_` the legacy setup-token
 scrape); the older `/__api/accounts/oauth/*` routes are unchanged for the `connect-claude` playbook.
+
+### Gemini accounts and quota
+
+Provider `gemini` feeds the `gemini` engine (Google's Antigravity CLI, `agy`). One account type:
+
+- **`gemini-home`** — the machine's own `agy` Google login in `~/.gemini` (`ARIGAMI_GEMINI_HOME` overrides; `ARIGAMI_GEMINI_DIR` is an alias), seeded like
+  `codex-home`: a live pointer, not removable from the cockpit, `gemini-home-stale` in a backup. A login made after boot is
+  adopted on the next `GET /__api/accounts`.
+
+Signing in from the cockpit (`server/gemini-login.ts`, flow ids `agy_…` on the generic `/__api/accounts/login/*` routes): the
+host runs `agy acp --login` (plain pipes, no terminal; `--gemini-dir` when `ARIGAMI_GEMINI_HOME` is set) and hands out the
+authorize link agy prints (Google redirects to `antigravity.google/oauth-callback`, which shows a code). The pasted code —
+or the callback address, the host takes `code=` out of it — goes to agy's stdin, only code characters ever do, and the flow
+is done when agy has written its token file. A refused code ends at once with agy's own line. agy offers a link even when it
+is already signed in and keeps the old login until the new one lands, so the same flow is "sign in again". It is also the
+`gemini` setup capability (`POST /__api/setup/gemini`, playbook `connect-gemini`), the third card of the engine step in the
+wizard / Setup / the chat's setup card, and Add account › Gemini. Measured against the real agy in scratch homes: the link,
+an existing login left untouched on cancel, a refused code. An accepted code needs a real Google consent — only run against
+a scripted stand-in.
+
+The token file (`antigravity-cli/antigravity-oauth-token`) is agy's. The host reads the access token from it for the calls
+below and nothing else: it is never written, copied into `accounts.json`, logged, or passed to a session.
+
+Quota (`server/gemini-account.ts`, 5-minute cache whatever the 60-second usage poll asks): `POST
+https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary` and `:fetchAvailableModels`. Every Gemini
+model reports one shared 5-hour bucket (`remainingFraction`, `resetTime`); it becomes the `session` window (`windowMins`
+300) of the usual `{session, week}` shape, so the account card and the rail meter draw it unchanged. `week` is null. The
+summary's `3p-5h` / `3p-weekly` buckets (Claude and GPT through Google) ride along as `thirdParty` and are not drawn.
+The plan tier is `loadCodeAssist` → `paidTier.name` (else `currentTier.name`), cached an hour, shown on the card and in
+Settings › Host › Gemini CLI (`GET /__api/host/gemini`); the email is the token file's `id_token_email`.
+
+The access token lives about an hour and only agy renews it. When it has lapsed the last reading stays (with none, the
+card says usage shows up after the next run). The host runs `agy models` to let agy renew it only while someone is
+looking (Accounts or Settings › Host opened in the last 15 minutes), at most once an hour; the usage poll alone never runs agy.
+Measured 2026-11-22 (agy 1.5.14): one `agy models` run on a lapsed token rewrote the file with a fresh hour.
+An exhausted bucket is inferred from a missing `remainingFraction` (proto3 drops zeros) — not reproduced here.
+
+Cockpit: the model picker lists the families `GET /__api/models` carries as `gemini` (`GEMINI_MODELS` in
+`web/src/lib/engines.js` until it lands) and sends the family as `model` and the rung as `effort` (default Neon, high);
+Claude/GPT-through-Google and the Orchestrator ids are not offered. All four permission modes; "compact now" and the
+auto-compact threshold both work. `/usage`, the CLI-update badge and "refresh model list" are hidden in a gemini session.
 
 ## The rule for text in the UI
 

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
-import { useT } from '../lib/i18n.js';
+import { fieldDir, useT } from '../lib/i18n.js';
+import { toast } from '../lib/toast.js';
+import { isUnnamed } from './session-state/look.js';
 import { sessionLabel, Dot } from './ui.jsx';
 import { Icon } from '../lib/icons.js';
 import { faFolder } from '@fortawesome/free-solid-svg-icons';
@@ -29,6 +31,8 @@ export function Overlay({ onClose, children, size = 'sm', className = '' }) {
 }
 
 const ERR = 'text-xs text-err';
+// Full-width stacked actions wrap their label instead of widening the dialog into a horizontal scroll.
+const STACKED = 'h-auto min-h-8 w-full py-1.5 whitespace-normal';
 
 // What a delete/archive will actually do, as the host computed it (GET
 // /sessions/:id/cleanup → preview, server/reap.ts). This used to list the
@@ -142,7 +146,8 @@ const STATUS_SUGGESTIONS = ['In Progress', 'In Review', 'Blocked', 'Verified', '
 
 export function EditSessionDialog({ session, onClose }) {
   const t = useT();
-  const [title, setTitle] = useState(session.title || '');
+  const first = isUnnamed(session) ? '' : session.title || '';
+  const [title, setTitle] = useState(first);
   const [status, setStatus] = useState(session.status || '');
   const [description, setDescription] = useState(session.metadata?.description || '');
   const [prompts, setPrompts] = useState(session.metadata?.prompts || null);
@@ -154,7 +159,8 @@ export function EditSessionDialog({ session, onClose }) {
     setError(null);
     try {
       await api.patch(`/sessions/${session.id}`, {
-        title: title.trim() || session.title,
+        // Only a name that changed: one that the owner sends is locked.
+        ...(title.trim() && title.trim() !== first ? { title: title.trim() } : {}),
         status: status.trim(),
         metadata: { description: description.trim(), prompts },
       });
@@ -234,7 +240,7 @@ function suggestFolderName(a, b) {
   return (pa && pa === pre(b) && pa.toUpperCase()) || 'New folder';
 }
 
-function FolderNameShell({ title, children, name, setName, busy, error, submitLabel, onSubmit, onClose }) {
+function NameShell({ title, label, children, name, setName, busy, error, submitLabel, onSubmit, onClose }) {
   const t = useT();
   return (
     <Overlay onClose={onClose}>
@@ -243,11 +249,13 @@ function FolderNameShell({ title, children, name, setName, busy, error, submitLa
         {children}
       </DialogHeader>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="folder-name">{t('dialogs.folderName')}</Label>
+        <Label htmlFor="folder-name">{label || t('dialogs.folderName')}</Label>
         <Input
           id="folder-name"
           value={name}
           onChange={(e) => setName(e.target.value)}
+          dir={fieldDir(name)}
+          maxLength={200}
           onKeyDown={(e) => e.key === 'Enter' && onSubmit()}
           onFocus={(e) => e.currentTarget.select()}
           autoFocus
@@ -280,6 +288,7 @@ export function CreateFolderDialog({ target, dragged, onClose }) {
         name: name.trim() || 'New folder',
         // Inherit the target's root position; its old sortOrder becomes free.
         ...(target.sortOrder != null ? { sortOrder: target.sortOrder } : {}),
+        sectionId: target.sectionId,
       });
       await api.post('/rail/reorder', {
         moves: [
@@ -296,7 +305,7 @@ export function CreateFolderDialog({ target, dragged, onClose }) {
   };
 
   return (
-    <FolderNameShell
+    <NameShell
       title={t('dialogs.createFolderTitle')}
       name={name}
       setName={setName}
@@ -314,12 +323,13 @@ export function CreateFolderDialog({ target, dragged, onClose }) {
           </span>
         ))}
       </div>
-    </FolderNameShell>
+    </NameShell>
   );
 }
 
-// Manual creation (the + folder button) and rename share the name shell.
-export function FolderNameDialog({ folder, onClose }) {
+// Manual creation and rename share the name shell. `session`: the new folder takes it in, at its place in the list, in the
+// section `sectionId`.
+export function FolderNameDialog({ folder, session, sectionId, onClose }) {
   const t = useT();
   const renaming = !!folder;
   const [name, setName] = useState(folder?.name || 'New folder');
@@ -331,7 +341,10 @@ export function FolderNameDialog({ folder, onClose }) {
     setError(null);
     try {
       if (renaming) await api.patch(`/folders/${folder.id}`, { name: name.trim() || folder.name });
-      else await api.post('/folders', { name: name.trim() || 'New folder', sortOrder: -1 }); // top of the rail
+      else {
+        const made = await api.post('/folders', { name: name.trim() || 'New folder', sortOrder: session && !session.folderId ? session.sortOrder : -1, sectionId }); // -1: top of the rail
+        if (session) await api.post('/rail/reorder', { moves: [{ sessionId: session.id, folderId: made.id }], folders: { [made.id]: [session.id] } });
+      }
       onClose();
     } catch (e) {
       setError(String(e.message || e));
@@ -340,7 +353,7 @@ export function FolderNameDialog({ folder, onClose }) {
   };
 
   return (
-    <FolderNameShell
+    <NameShell
       title={renaming ? t('dialogs.renameFolder') : t('dialogs.newFolder')}
       name={name}
       setName={setName}
@@ -348,6 +361,57 @@ export function FolderNameDialog({ folder, onClose }) {
       error={error}
       submitLabel={renaming ? t('dialogs.rename') : t('dialogs.create')}
       onSubmit={submit}
+      onClose={onClose}
+    />
+  );
+}
+
+// A name for something that exists, or for something new: `save` gets it trimmed.
+function NameDialog({ title, label, value = '', submitLabel, save, onClose }) {
+  const [name, setName] = useState(value);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const submit = async () => {
+    const v = name.trim();
+    if (!v || v === value) return v && onClose();
+    setBusy(true);
+    setError(null);
+    try {
+      await save(v);
+      onClose();
+    } catch (e) {
+      setError(String(e.message || e));
+      setBusy(false);
+    }
+  };
+  return <NameShell title={title} label={label} name={name} setName={setName} busy={busy || !name.trim()} error={error} submitLabel={submitLabel} onSubmit={submit} onClose={onClose} />;
+}
+
+/** `items`: what the new section takes with it. */
+export function SectionNameDialog({ section, currentName, items, onClose }) {
+  const t = useT();
+  return (
+    <NameDialog
+      title={section ? t('dialogs.renameSection') : t('rail.newSection')}
+      label={t('dialogs.sectionName')}
+      value={section ? currentName : ''}
+      submitLabel={section ? t('dialogs.rename') : t('dialogs.create')}
+      save={(name) => (section ? api.patch(`/sections/${section.id}`, { name }) : api.post('/sections', { name, ...(items ? { items } : {}) }))}
+      onClose={onClose}
+    />
+  );
+}
+
+/** A name the owner writes is locked: nothing changes it until they ask for an automatic one. */
+export function SessionNameDialog({ session, onClose }) {
+  const t = useT();
+  return (
+    <NameDialog
+      title={t('dialogs.renameSession')}
+      label={t('dialogs.title')}
+      value={isUnnamed(session) ? '' : session.title}
+      submitLabel={t('dialogs.rename')}
+      save={async (title) => { await api.patch(`/sessions/${session.id}`, { title }); toast(t('dialogs.nameLocked')); }}
       onClose={onClose}
     />
   );
@@ -506,17 +570,17 @@ export function DeleteFolderDialog({ folder, children: kids, onClose }) {
       </DialogHeader>
       {error && <div className={ERR}>{error}</div>}
       <div className="flex flex-col gap-2">
-        <Button variant="primary" onClick={() => run('ungroup')} disabled={!!busy} className="w-full">
+        <Button variant="primary" onClick={() => run('ungroup')} disabled={!!busy} className={STACKED}>
           {busy === 'ungroup' ? t('dialogs.deleting') : t('dialogs.deleteFolderOnly')}
         </Button>
-        <Button variant="destructive" onClick={() => run('purge')} disabled={!!busy} className="w-full whitespace-normal">
+        <Button variant="destructive" onClick={() => run('purge')} disabled={!!busy} className={STACKED}>
           {busy === 'purge'
             ? t('dialogs.deleting')
             : kids.length === 1
               ? t('dialogs.deleteFolderAndSessionsOne', { count: kids.length })
               : t('dialogs.deleteFolderAndSessionsOther', { count: kids.length })}
         </Button>
-        <Button onClick={onClose} className="w-full">{t('dialogs.cancel')}</Button>
+        <Button onClick={onClose} className={STACKED}>{t('dialogs.cancel')}</Button>
       </div>
     </Overlay>
   );

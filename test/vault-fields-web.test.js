@@ -305,17 +305,18 @@ test('a grant is a names-only snapshot: every field saved on the exact origin in
   expect(auto).toContain('const entryId = isRoleField(field) ? null : bindingFor(s.id, r);');
   expect(auto).toContain('matchVaultField(r.origin, field, undefined)');
   expect(auto).toContain('x.id === entryId && x.origin === r.origin');
-  // the rail: an open vault card needs the human — unless this tab's grant is about to fill it; a failed automatic fill needs the human AGAIN (G-3)
+  // what rings: an open vault card needs the human — unless this tab's grant is about to fill it; a failed automatic fill needs the human AGAIN (G-3)
   grants.grantAutoFill({ ...g, minutes: 10 });
-  expect(store.needsAttention({ id: 's2', credentialRequest: { requestId: 'c', ...field } })).toBe(true);
-  expect(store.needsAttention({ id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(false);
-  expect(store.needsAttention({ id: 's1', credentialRequest: { requestId: 'c', ...field, fields: ['phone'] } })).toBe(true); // ambiguous → the owner
-  expect(store.needsAttention({ id: 's1', credentialRequest: { requestId: 'c', ...field, kind: undefined } })).toBe(true);
+  const VAULT = { sessionState: { state: 'approve', reason: 'vault', since: 't' } };
+  expect(store.interruptsOwner({ ...VAULT, id: 's2', credentialRequest: { requestId: 'c', ...field } })).toBe(true);
+  expect(store.interruptsOwner({ ...VAULT, id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(false);
+  expect(store.interruptsOwner({ ...VAULT, id: 's1', credentialRequest: { requestId: 'c', ...field, fields: ['phone'] } })).toBe(true); // ambiguous → the owner
+  expect(store.interruptsOwner({ ...VAULT, id: 's1', credentialRequest: { requestId: 'c', ...field, kind: undefined } })).toBe(true);
   grants.noteAuto('c', 'the entry approved for id_number no longer holds it');
-  expect(store.needsAttention({ id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(true);
+  expect(store.interruptsOwner({ ...VAULT, id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(true);
   grants.noteAuto('c', null);
-  expect(store.needsAttention({ id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(false);
-  expect(store.needsAttention({ id: 's1' })).toBe(false);
+  expect(store.interruptsOwner({ ...VAULT, id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(false);
+  expect(store.interruptsOwner({ id: 's1' })).toBe(false);
   // the card shows the grant (entries and names) and offers to stop it; an automatic miss is shown on the card
   vaultLib._setVaultStatus({ exists: true, unlocked: true, count: 1 });
   grants.noteAuto('cred_x', 'no saved id_number for this exact address');
@@ -335,7 +336,7 @@ test('a grant is a names-only snapshot: every field saved on the exact origin in
   expect(grants.grantFor('s1', 'https://bank.example')).not.toBeNull();
   vaultLib._setVaultStatus({ unlocked: false });
   expect(grants.grantCount()).toBe(0);
-  expect(store.needsAttention({ id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(true);
+  expect(store.interruptsOwner({ ...VAULT, id: 's1', credentialRequest: { requestId: 'c', ...field } })).toBe(true);
   vaultLib._setVaultStatus({ exists: false, unlocked: false, error: null });
 });
 

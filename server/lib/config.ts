@@ -7,6 +7,12 @@ import { HOME } from './platform.js';
 import { ARIGAMI_DIR, AT_DEFAULT_DIR, DEFAULT_ARIGAMI_DIR, IS_DEFAULT_INSTANCE, PORT_SHIFT } from './instance.js';
 import { migrateFile, stamp, SchemaVersionError } from './schema-version.js';
 import { CONFIG_SCHEMA } from './state-schemas.js';
+import { ENGINE_IDS, isEngineId } from './engine-driver.js';
+import type { EngineId } from './engine-driver.js';
+
+type EngineName = EngineId;
+const ENGINE_NAMES = ENGINE_IDS;
+const asEngine = (v: unknown): EngineName => (isEngineId(v) ? v : 'claude');
 export const tilde = (p: string | undefined): string => {
   return p && p.startsWith('~')
     ? path.join(HOME, p.slice(1))
@@ -88,6 +94,16 @@ export interface ScreenConfig {
 // 5s timeout, and did that again on the next try (see lib/desktops.ts).
 // `platform` is injectable so this is unit-testable without mocking the real
 // process.platform; ARIGAMI_SCREEN_ENABLED still overrides either default.
+/**
+ * A usable `sandbox.sessionUsers` range: whole numbers, at least 10000 (clear of system ids and the host's own user),
+ * at most 65536 of them, below 2^31 - 1. Anything else turns the feature off rather than guessing.
+ */
+export function validSessionUsers(r: unknown): r is [number, number] {
+  if (!Array.isArray(r) || r.length !== 2) return false;
+  const [lo, hi] = r;
+  return Number.isInteger(lo) && Number.isInteger(hi) && lo >= 10_000 && hi >= lo && hi - lo < 65_536 && hi < 2 ** 31 - 1;
+}
+
 export function defaultScreenEnabled(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'linux';
 }
@@ -237,9 +253,88 @@ export interface TelephonyConfig {
   outbound?: Record<string, unknown>; // stage 4a: calls/SMS to others — see OUTBOUND_DEFAULTS in server/voice-outbound.ts
 }
 
+/** The background call for session names and summaries (session-brief.ts). No engine = each session's own, on its small model. */
+export interface BriefConfig {
+  enabled?: boolean;
+  engine?: EngineId | null;
+  model?: string | null;
+}
+
 export interface NotifyConfig {
   /** WhatsApp JID (…@s.whatsapp.net / …@lid / …@g.us) the host may message. */
   whatsappJid?: string;
+}
+
+/**
+ * Restricted sessions in a sandbox (server/lib/sandbox.ts, docs/SANDBOX.md). `mode:'off'` (the default) = every
+ * session runs on the host as before. `mode:'docker'` = a RESTRICTED session's engine runs in its own container on an
+ * internal network whose only way out is the egress proxy; Full sessions are never touched.
+ */
+export interface SandboxConfig {
+  /**
+   * `sidecar` = the host runs in a pod next to a sandbox container that shares the pod's loopback (Helm chart
+   * `isolation.sandbox`): restricted engines are started there by its agent (docker/sandbox/sidecar-agent.ts), and its
+   * only way out is the egress proxy on the pod's loopback.
+   */
+  mode: 'off' | 'docker' | 'sidecar';
+  /** sidecar: the sandbox agent's address on the pod's loopback (default 127.0.0.1:3299). */
+  agent?: string;
+  /** sidecar: the egress proxy as the sandbox reaches it (default 127.0.0.1:3128). */
+  egress?: string;
+  /**
+   * sidecar: the only directories the sandbox container shares with the host (absolute). A restricted session's
+   * folder must be inside one of them; nothing else of the host's disk is visible to it.
+   */
+  workRoots?: string[];
+  /**
+   * sidecar: the ports a sandboxed session's own servers get (allocate_port), [lo, hi]. The pod's packet filter lets the
+   * sandbox reach the pod's own addresses on these ports and no other — so its dev server works on localhost and on
+   * the pod IP, while the host's own loopback services stay out of reach. Keep it clear of every port the host uses.
+   */
+  serverPorts?: [number, number];
+  /**
+   * sidecar: let restricted sessions start although they all SHARE ONE sandbox container — its user and its folders: each
+   * can read and change the others' files. Default off: none starts in sidecar mode until each has its own sandbox. Only a
+   * literal `true` counts; ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER (exactly `1` = yes) has the last word.
+   * No API writes this block.
+   */
+  restrictedSessionsShareFilesAndUser?: boolean;
+  /**
+   * sidecar: a uid (and a group of the same number) per restricted session, [base, base + count - 1] (docs/SANDBOX.md
+   * § A user per session in the sidecar). The pod must be set up for it (Helm `isolation.sandbox.sessionUsers`: the agent
+   * may switch users, the packet filter matches these uids, the host is a member of these groups). With it on, sessions
+   * no longer share a user, and restrictedSessionsShareFilesAndUser is not needed. Env ARIGAMI_SANDBOX_SESSION_USERS=base-last.
+   */
+  sessionUsers?: [number, number];
+  /** The docker CLI (default `docker` on PATH). DOCKER_HOST in the host env picks the daemon (e.g. a docker gate). */
+  docker?: string;
+  /** Image with the engines (docker/sandbox/Dockerfile). Default `arigami-sandbox:latest`. */
+  image?: string;
+  /**
+   * The host's sandbox listener — the only address the egress relay forwards to. Default: the outside network's
+   * gateway IP on Linux, 127.0.0.1 on Docker Desktop (macOS/Windows); port 0 = any free port.
+   */
+  hostListen?: string;
+  /** Where the egress container reaches that listener (default: derived from hostListen / host.docker.internal). */
+  hostTarget?: string;
+  /** Join this existing network for the way out instead of creating `<prefix>-out` (a host that itself runs in a container). */
+  outsideNetwork?: string;
+  /** Internal network subnet (optional; docker picks one when absent). */
+  subnet?: string;
+  /** Bind-mount sources as the docker daemon sees them, when the host runs in a container: [{from, to}] path prefixes. */
+  pathMap?: { from: string; to: string }[];
+  /** Extra named egress groups (merged over the built-in ones: npm, pypi, github…). */
+  egressGroups?: Record<string, string[]>;
+  /** Hosts every sandbox may reach (default: the model APIs of the engines). */
+  egressBase?: string[];
+  /** Engine binaries inside the image (default `claude` / `codex` on its PATH). */
+  engines?: Record<string, string>;
+  /** Resolvers for the egress container (when the outside network cannot use the daemon's). */
+  dns?: string[];
+  /** Per-container limits. */
+  memory?: string;
+  cpus?: string;
+  pids?: number;
 }
 
 export interface Config {
@@ -298,7 +393,7 @@ export interface Config {
   // null/'' = 'high'; 'default' = the CLI's own default.
   defaultEffort: string | null;
   // Engine a new session runs on when neither the caller, its agent nor its parent names one; unknown = claude.
-  defaultEngine: 'claude' | 'codex';
+  defaultEngine: EngineName;
   // RES1 — the host-wide model ladder. When every pooled account has hit its
   // limit, the supervisor drops one rung of this chain instead of stopping, and
   // climbs back once the top rung's quota resets. An agent or a session may
@@ -306,6 +401,8 @@ export interface Config {
   modelChain: string[];
   // P2-6 — codex sessions' ladder (codex model ids), used only when the codex account pool is exhausted.
   codexModelChain: string[];
+  // gemini sessions' ladder (model families) — a model that is unavailable steps down it; a spent quota only reaches a rung outside Gemini's shared bucket.
+  geminiModelChain: string[];
   // P3-1 — codex driver: long-lived `codex app-server` (default) or the one-process-per-turn `codex exec` fallback; read at boot.
   codexTransport: 'app-server' | 'exec';
   // P3-1 — app-server approvalPolicy for sessions with no explicit permission mode.
@@ -324,6 +421,8 @@ export interface Config {
   // `deliver.whatsapp: true` and any extension notify() with no explicit JID
   // land there. Empty/absent = the channel is simply skipped.
   notify?: NotifyConfig;
+  brief?: BriefConfig;
+  sandbox: SandboxConfig;
   configDir?: string;
   configFile?: string;
   imgDir?: string;
@@ -335,6 +434,7 @@ export interface Config {
 }
 
 export const DEFAULTS: Config = {
+  sandbox: { mode: 'off' },
   port: 3099 + PORT_SHIFT,
   bind: '127.0.0.1',
   publicUrl: '',
@@ -419,6 +519,7 @@ export const DEFAULTS: Config = {
     updateCheck: true,
     autoUpgrade: false,
   },
+  brief: { enabled: true, engine: null, model: null },
   notify: {
     whatsappJid: '',
   },
@@ -437,6 +538,7 @@ export const DEFAULTS: Config = {
   defaultEngine: 'claude',
   modelChain: ['fable', 'sonnet', 'haiku'],
   codexModelChain: ['gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'],
+  geminiModelChain: ['gemini-4-neon', 'gemini-4-argon', 'gemini-3.8-flash'],
   codexTransport: 'app-server',
   codexApprovals: 'never',
   ctxWindowOverrides: {},
@@ -563,9 +665,12 @@ function envOverrides(): Partial<Config> {
     o.modelChain = E.ARIGAMI_MODEL_CHAIN.split(',').map((m) => m.trim()).filter(Boolean);
   if (E.ARIGAMI_CODEX_MODEL_CHAIN != null && E.ARIGAMI_CODEX_MODEL_CHAIN !== '')
     o.codexModelChain = E.ARIGAMI_CODEX_MODEL_CHAIN.split(',').map((m) => m.trim()).filter(Boolean);
+  if (E.ARIGAMI_GEMINI_MODEL_CHAIN != null && E.ARIGAMI_GEMINI_MODEL_CHAIN !== '')
+    o.geminiModelChain = E.ARIGAMI_GEMINI_MODEL_CHAIN.split(',').map((m) => m.trim()).filter(Boolean);
   if (E.ARIGAMI_CODEX_TRANSPORT) o.codexTransport = E.ARIGAMI_CODEX_TRANSPORT as Config['codexTransport'];
   if (E.ARIGAMI_CODEX_APPROVALS) o.codexApprovals = E.ARIGAMI_CODEX_APPROVALS as Config['codexApprovals'];
   const sup: Partial<SupervisorConfig> = {};
+  if (E.ARIGAMI_BRIEF) o.brief = { ...(o.brief || DEFAULTS.brief), enabled: /^(1|true|yes|on)$/i.test(E.ARIGAMI_BRIEF) };
   if (E.ARIGAMI_SUPERVISOR != null && E.ARIGAMI_SUPERVISOR !== '')
     sup.enabled = /^(1|true|yes|on)$/i.test(E.ARIGAMI_SUPERVISOR);
   if (num(E.ARIGAMI_SUPERVISOR_TICK_SEC)) sup.tickSec = num(E.ARIGAMI_SUPERVISOR_TICK_SEC)!;
@@ -577,6 +682,35 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_LADDER_TAIL_TURNS != null && E.ARIGAMI_LADDER_TAIL_TURNS !== '' && Number.isFinite(Number(E.ARIGAMI_LADDER_TAIL_TURNS)))
     sup.ladderTailTurns = Number(E.ARIGAMI_LADDER_TAIL_TURNS);
   if (Object.keys(sup).length) o.supervisor = { ...DEFAULTS.supervisor, ...sup };
+  // Sandbox for restricted sessions (docs/SANDBOX.md). Each knob alone materializes o.sandbox; deepMerge fills the rest.
+  const sbx: Partial<SandboxConfig> = {};
+  if (E.ARIGAMI_SANDBOX === 'docker' || E.ARIGAMI_SANDBOX === 'off' || E.ARIGAMI_SANDBOX === 'sidecar') sbx.mode = E.ARIGAMI_SANDBOX;
+  if (E.ARIGAMI_SANDBOX_AGENT) sbx.agent = E.ARIGAMI_SANDBOX_AGENT;
+  if (E.ARIGAMI_SANDBOX_EGRESS) sbx.egress = E.ARIGAMI_SANDBOX_EGRESS;
+  if (E.ARIGAMI_SANDBOX_SERVER_PORTS && /^\d+-\d+$/.test(E.ARIGAMI_SANDBOX_SERVER_PORTS)) {
+    const [lo, hi] = E.ARIGAMI_SANDBOX_SERVER_PORTS.split('-').map(Number);
+    if (lo > 1024 && hi >= lo && hi < 65536) sbx.serverPorts = [lo, hi];
+  }
+  if (E.ARIGAMI_SANDBOX_SESSION_USERS && /^\d+-\d+$/.test(E.ARIGAMI_SANDBOX_SESSION_USERS)) {
+    const [lo, hi] = E.ARIGAMI_SANDBOX_SESSION_USERS.split('-').map(Number);
+    if (validSessionUsers([lo, hi])) sbx.sessionUsers = [lo, hi];
+  }
+  if (E.ARIGAMI_SANDBOX_WORK_ROOTS) sbx.workRoots = E.ARIGAMI_SANDBOX_WORK_ROOTS.split(',').map((d) => d.trim()).filter((d) => d.startsWith('/'));
+  if (E.ARIGAMI_SANDBOX_DOCKER) sbx.docker = E.ARIGAMI_SANDBOX_DOCKER;
+  if (E.ARIGAMI_SANDBOX_IMAGE) sbx.image = E.ARIGAMI_SANDBOX_IMAGE;
+  if (E.ARIGAMI_SANDBOX_HOST_LISTEN) sbx.hostListen = E.ARIGAMI_SANDBOX_HOST_LISTEN;
+  if (E.ARIGAMI_SANDBOX_HOST_TARGET) sbx.hostTarget = E.ARIGAMI_SANDBOX_HOST_TARGET;
+  if (E.ARIGAMI_SANDBOX_OUTSIDE_NETWORK) sbx.outsideNetwork = E.ARIGAMI_SANDBOX_OUTSIDE_NETWORK;
+  if (E.ARIGAMI_SANDBOX_SUBNET) sbx.subnet = E.ARIGAMI_SANDBOX_SUBNET;
+  if (E.ARIGAMI_SANDBOX_DNS) sbx.dns = E.ARIGAMI_SANDBOX_DNS.split(',').map((d) => d.trim()).filter(Boolean);
+  if (E.ARIGAMI_SANDBOX_PATH_MAP) {
+    // "from=to,from=to"
+    sbx.pathMap = E.ARIGAMI_SANDBOX_PATH_MAP.split(',').map((p) => p.split('=')).filter((p) => p.length === 2 && p[0] && p[1]).map(([from, to]) => ({ from, to }));
+  }
+  if (Object.keys(sbx).length) o.sandbox = sbx as SandboxConfig;
+  // on its own it changes nothing else of the block (no `mode` default over the file's)
+  const share = E.ARIGAMI_SANDBOX_RESTRICTED_SESSIONS_SHARE_FILES_AND_USER;
+  if (share !== undefined) o.sandbox = { ...(o.sandbox || {}), restrictedSessionsShareFilesAndUser: share === '1' } as SandboxConfig;
   return o;
 }
 
@@ -653,7 +787,7 @@ export const cfg: Config = {
   publicUrl: String(merged.publicUrl || '').replace(/\/+$/, ''),
   defaultModel: merged.defaultModel || DEFAULTS.defaultModel,
   defaultEffort: merged.defaultEffort === 'default' ? null : merged.defaultEffort || DEFAULTS.defaultEffort,
-  defaultEngine: merged.defaultEngine === 'codex' ? 'codex' : 'claude',
+  defaultEngine: asEngine(merged.defaultEngine),
   codexTransport: merged.codexTransport === 'exec' ? 'exec' : 'app-server',
   codexApprovals: merged.codexApprovals === 'on-request' || merged.codexApprovals === 'untrusted' ? merged.codexApprovals : 'never',
   trustProxy: resolveTrustProxy(merged),
@@ -664,6 +798,12 @@ export const cfg: Config = {
 // else the relative path unchanged (the client prepends its own origin).
 export function publicUrl(p: string): string {
   return cfg.publicUrl ? cfg.publicUrl + (p.startsWith('/') ? p : '/' + p) : p;
+}
+
+export function updateBriefConfig(next: BriefConfig): BriefConfig {
+  ensureConfigFile();
+  writeConfigFile({ ...(loadFile() as Partial<Config>), brief: next } as any);
+  return (cfg.brief = next);
 }
 
 // Persist a partial auth config (Settings → Users; `bin/host` CLI). Same
@@ -752,32 +892,41 @@ export function updateHostConfig(patch: Partial<HostConfig>): HostConfig {
 }
 
 // Whether an engine is signed in on this host (registered by onboarding.ts, which owns the probes).
-let engineReady: ((e: 'claude' | 'codex') => boolean) | null = null;
-export function setEngineReadiness(fn: ((e: 'claude' | 'codex') => boolean) | null): void {
+let engineReady: ((e: EngineName) => boolean) | null = null;
+export function setEngineReadiness(fn: ((e: EngineName) => boolean) | null): void {
   engineReady = fn;
 }
 
-/**
- * The host default engine; anything but 'codex' reads as claude. A user who
- * connected only ONE engine must not get sessions on the other (a Codex-only
- * host would otherwise spawn `claude` and hit "Not logged in"): when the
- * configured default is not connected but the other engine is, the other wins.
- */
-export function defaultEngine(): 'claude' | 'codex' {
-  const want = cfg.defaultEngine === 'codex' ? 'codex' : 'claude';
-  if (!engineReady) return want;
-  const other = want === 'codex' ? 'claude' : 'codex';
+/** Is this engine installed and signed in here? Before onboarding.ts registers its probes every engine counts as connected. */
+export function engineConnected(e: EngineName): boolean {
   try {
-    return !engineReady(want) && engineReady(other) ? other : want;
+    return engineReady ? engineReady(e) : true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The host default engine; an unknown value reads as claude. A user who
+ * connected only ONE engine must not get sessions on another (a Codex-only
+ * host would otherwise spawn `claude` and hit "Not logged in"): when the
+ * configured default is not connected, the first connected engine wins.
+ */
+export function defaultEngine(): EngineName {
+  const want = asEngine(cfg.defaultEngine);
+  if (!engineReady) return want;
+  try {
+    if (engineReady(want)) return want;
+    return ENGINE_NAMES.find((e) => e !== want && engineReady!(e)) || want;
   } catch {
     return want;
   }
 }
 
 // Persist cfg.defaultEngine (Settings › Host); an unknown value falls back to claude.
-export function updateDefaultEngine(engine: unknown): 'claude' | 'codex' {
+export function updateDefaultEngine(engine: unknown): EngineName {
   ensureConfigFile();
-  const next = engine === 'codex' ? 'codex' : 'claude';
+  const next = asEngine(engine);
   writeConfigFile({ ...(loadFile() as Record<string, unknown>), defaultEngine: next });
   cfg.defaultEngine = next;
   return next;

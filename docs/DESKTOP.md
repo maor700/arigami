@@ -460,7 +460,7 @@ one jar, so a switch is a navigation, not a re-login (verified — see below).
   apart, so a permanent coloured line across the window is just chrome.
 - **The switcher itself is the cockpit's, not the shell's.** It used to be a
   filled brand-coloured pill the shell injected at bottom-left, which is
-  exactly where `web/src/components/Rail.jsx` keeps the rail footer's
+  exactly where `web/src/components/rail/RailFooter.jsx` keeps the rail footer's
   buttons — it hid them. It now renders inside the cockpit's own brand row,
   end-justified against the wordmark, as a quiet bordered chip: a dot in the
   machine's colour and the name in `text-fgdim`. The strip is the loud

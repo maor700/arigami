@@ -58,13 +58,14 @@ const chatText = async (sid: string): Promise<string> =>
 const spawns = (sid: string): string[][] => {
   const f = path.join(argvDir, `${sid}.jsonl`);
   if (!fs.existsSync(f)) return [];
-  return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // Polled while it is written: what comes after the last separator is not whole yet.
+  return fs.readFileSync(f, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l));
 };
 /** Every user message text the stub received for a session (stdin), oldest first. */
 const received = (sid: string): string[] => {
   const f = path.join(argvDir, `${sid}.msgs`);
   if (!fs.existsSync(f)) return [];
-  return fs.readFileSync(f, 'utf8').split('\n\x1e\n').filter(Boolean);
+  return fs.readFileSync(f, 'utf8').split('\n\x1e\n').slice(0, -1).filter(Boolean);
 };
 const flag = (argv: string[], name: string): string | null => {
   const i = argv.indexOf(name);
@@ -97,8 +98,8 @@ beforeAll(async () => {
 const fs=require('node:fs');
 const AD=${JSON.stringify(argvDir)};
 const argv=process.argv.slice(2);
-if(argv[0]==='-p'&&argv[1]&&!argv[1].startsWith('--')){
-  fs.appendFileSync(AD+'/oneshot.jsonl',JSON.stringify({argv,prompt:argv[1]})+'\\n');
+if(argv[0]==='-p'&&!argv.includes('--input-format')){
+  fs.appendFileSync(AD+'/oneshot.jsonl',JSON.stringify({argv,prompt:fs.readFileSync(0,'utf8')})+'\\n');
   process.stdout.write(JSON.stringify({type:'result',is_error:false,result:'DIGEST-FROM-STUB: the older turns, summarized on the target rung.'})+'\\n');
   process.exit(0);
 }

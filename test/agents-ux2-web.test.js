@@ -101,7 +101,7 @@ test('{kind:"agent-adopt"} receipt: says what changed and offers "החזר לר�
 
 test('Rail source: "+ סוכן חדש" opens the agent surface in create mode — no session is created', () => {
   const src = fs.readFileSync(web('components/Rail.jsx'), 'utf8');
-  const m = /onNewAgent=\{([^\n]*)\}\s*\n/.exec(src);
+  const m = /const onNewAgent = ([^\n]*);\n/.exec(src);
   expect(m).toBeTruthy();
   const snippet = m[1];
   expect(snippet).toMatch(/openAgent\(\s*'__new__'/);

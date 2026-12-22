@@ -46,13 +46,13 @@ export const TMP_DIR = path.join(ARIGAMI_DIR, 'tmp');
 /**
  * Top-level entries of $ARIGAMI_DIR that a full backup leaves out: host-bound
  * (run/ = pid + lock of THIS process), regenerable (user-plugin/ is a symlink
- * shim, chrome-base/ is rebuilt from the saved logins), huge caches
+ * shim, chrome-base/ is rebuilt from the saved logins, chat-index/ from chat/), huge caches
  * (chrome-sessions/), logs, our own scratch space and previous restores.
  */
 // EXT: `ext-plugin/` joins the list for the same reason as `user-plugin/` — it
 // is GENERATED from the installed extensions' docs on every load, so restoring
 // a stale copy would only shadow the real thing.
-export const EXCLUDES = ['run', 'chrome-sessions', 'chrome-base', 'logs', 'user-plugin', 'ext-plugin', 'tmp', 'backups', 'node_modules'];
+export const EXCLUDES = ['run', 'chrome-sessions', 'chrome-base', 'chat-index', 'logs', 'user-plugin', 'ext-plugin', 'tmp', 'backups', 'node_modules'];
 // A2: an agent's persistent Chrome profile is a cache like chrome-base (cookies, huge) — never exported.
 // M1 (RESEARCH-ARIGAMI-NATIVE-MCP §4.5): Claude Code's `.credentials.json` holds
 // the `mcpOAuth` grants in PLAINTEXT and they are bound to this machine's
@@ -192,10 +192,10 @@ function packageVersion(): string {
  * CLI-invokable module has no business paying for. The two are asserted
  * identical in test/backup.test.ts.
  */
-const LOCAL_TYPES = new Set(['keychain', 'codex-home']);
-export function sanitizeAccountsForExport(raw: { activeId?: string | null; activeIds?: Record<string, string | null>; accounts?: any[] } | null): any {
+const LOCAL_TYPES = new Set(['keychain', 'codex-home', 'gemini-home']);
+export function sanitizeAccountsForExport(raw: { activeId?: string | null; activeIds?: Record<string, string | null>; accounts?: any[]; dismissedLocal?: Record<string, number> } | null): any {
   if (!raw || !Array.isArray(raw.accounts)) return raw;
-  if (!raw.accounts.some((a) => a && LOCAL_TYPES.has(a.type))) return raw; // nothing to rewrite — same reference, byte-identical on re-serialize
+  if (!raw.dismissedLocal && !raw.accounts.some((a) => a && LOCAL_TYPES.has(a.type))) return raw; // nothing to rewrite — same reference, byte-identical on re-serialize
   let activeId = raw.activeId ?? null;
   const activeIds: Record<string, string | null> = { ...(raw.activeIds || {}) };
   const accounts = raw.accounts.map((a) => {
@@ -205,7 +205,8 @@ export function sanitizeAccountsForExport(raw: { activeId?: string | null; activ
     const { type, pool, ...rest } = a;
     return { ...rest, type: `${type}-stale`, pool: false, needsReauth: true };
   });
-  return { ...raw, activeId, ...(raw.activeIds ? { activeIds } : {}), accounts };
+  const { dismissedLocal, ...kept } = raw; // removed local logins are this machine's, like the local accounts themselves
+  return { ...kept, activeId, ...(raw.activeIds ? { activeIds } : {}), accounts };
 }
 
 function gitCommit(): string | null {
@@ -302,6 +303,8 @@ export function localizeSessionsForImport(
       claude.sessionId = null;
       conversations++;
     }
+    delete s.engineThreads;
+    if (claude?.startsFrom) claude.startsFrom = { uptoSeq: 0 }; // from the chat log, which did travel
     const meta = (s.metadata && typeof s.metadata === 'object' ? s.metadata : null) as Record<string, unknown> | null;
     for (const [obj, key] of [[s, 'cwd'], [meta, 'worktree']] as [Record<string, unknown> | null, string][]) {
       if (!obj) continue;

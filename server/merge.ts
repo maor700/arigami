@@ -4,11 +4,24 @@
 // human approves, then the human (one click) or the master (one tool call)
 // merges through here.
 import path from 'node:path';
+import { hostArgs, routeWritten } from './lib/written-tree.js';
 
-interface GitResult { out: string; code: number }
+interface GitResult { out: string; code: number; unavailable?: string }
+
+// A merge into a RESTRICTED session's repo must run in its sandbox, not on the host (the base repo's config/hooks
+// would otherwise execute as the host). Wired at boot (server/index.ts);
+// null for a Full/unsandboxed repo → the host runs it unchanged.
+type SandboxRun = (cwd: string, argv: string[], opts?: { timeoutMs?: number; extraRw?: string[]; needsNet?: boolean }) => Promise<{ code: number; out: string; err: string; unavailable?: string } | null>;
+// Not wired (or wired to nothing): lib/written-tree.ts decides — refused in a tree a restricted session wrote.
+let sandboxRun: SandboxRun = routeWritten;
+export const setSandboxRun = (fn: SandboxRun | null): void => { sandboxRun = fn || routeWritten; };
 
 async function git(cwd: string, args: string[]): Promise<GitResult> {
-  const proc = Bun.spawn(['git', '-C', cwd, ...args], { stdout: 'pipe', stderr: 'pipe' });
+  {
+    const r = await sandboxRun(cwd, ['git', ...args]);
+    if (r) return { out: r.code === 0 ? r.out : (r.err || r.out), code: r.code, ...(r.unavailable ? { unavailable: r.unavailable } : {}) };
+  }
+  const proc = Bun.spawn(['git', '-C', cwd, ...(await hostArgs(cwd, args))], { stdout: 'pipe', stderr: 'pipe' });
   const [out, err] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -28,28 +41,35 @@ export interface BaseStatus {
   dirtyFiles: string[];
   branchExists: boolean;
   ahead: number | null;       // commits on branch not in base
+  /** git could not be run there (a written repo with no sandbox…), and why */
+  unavailable?: string;
 }
 
 // What the UI/route need to decide "can merge?" and to explain a disabled
 // button: is `base` the checkout in repoRoot, is it dirty, does `branch` exist.
-export async function baseStatus(repoRoot: string, base: string, branch: string): Promise<BaseStatus> {
+export async function baseStatus(repoRoot: string, base: string, branch: string, ref = `refs/heads/${branch}`): Promise<BaseStatus> {
   const empty: BaseStatus = { repo: false, head: null, checkedOut: false, dirty: false, dirtyFiles: [], branchExists: false, ahead: null };
-  if ((await git(repoRoot, ['rev-parse', '--is-inside-work-tree'])).code !== 0) return empty;
-  const head = (await git(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).out.trim() || null;
-  const st = await git(repoRoot, ['status', '--porcelain', '--untracked-files=no']);
+  let why: string | undefined; // one call that could not be run: what the others say is not the repo's state
+  const ask = async (args: string[]) => { const r = await git(repoRoot, args); why ??= r.unavailable; return r; };
+  const inside = await ask(['rev-parse', '--is-inside-work-tree']);
+  if (inside.code !== 0) return { ...empty, ...(why ? { unavailable: why } : {}) };
+  const head = (await ask(['rev-parse', '--abbrev-ref', 'HEAD'])).out.trim() || null;
+  const st = await ask(['status', '--porcelain', '--untracked-files=no']);
   const dirtyFiles = st.out.split('\n').filter(Boolean).map((l) => l.slice(3).trim());
-  const branchExists = (await git(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
+  const branchExists = (await ask(['rev-parse', '--verify', '--quiet', ref])).code === 0;
   let ahead: number | null = null;
   if (branchExists) {
-    const c = await git(repoRoot, ['rev-list', '--count', `${base}..${branch}`]);
+    const c = await ask(['rev-list', '--count', `${base}..${ref}`]);
     if (c.code === 0) ahead = Number(c.out.trim()) || 0;
   }
-  return { repo: true, head, checkedOut: head === base, dirty: dirtyFiles.length > 0, dirtyFiles, branchExists, ahead };
+  return { repo: true, head, checkedOut: head === base, dirty: dirtyFiles.length > 0, dirtyFiles, branchExists, ahead, ...(why ? { unavailable: why } : {}) };
 }
 
 export interface MergeOpts {
   repoRoot: string;       // the checkout where `base` is checked out (master's repo)
   branch: string;
+  /** the full ref to merge (default refs/heads/<branch>); a restricted session's: refs/remotes/restricted/<sid>/<branch> */
+  ref?: string;
   approvedSha?: string; // immutable reviewed commit, rechecked immediately before git merge
   base: string;
   strategy?: MergeStrategy;
@@ -66,15 +86,17 @@ export type MergeResult =
 // conflict the merge is aborted and the conflicting paths returned.
 export async function mergeBranch(o: MergeOpts): Promise<MergeResult> {
   const strategy: MergeStrategy = o.strategy === 'squash' ? 'squash' : 'no-ff';
-  const st = await baseStatus(o.repoRoot, o.base, o.branch);
-  if (!st.repo) return { ok: false, reason: 'not-a-repo', error: `not a git repository: ${o.repoRoot}` };
+  const ref = o.ref || `refs/heads/${o.branch}`;
+  const st = await baseStatus(o.repoRoot, o.base, o.branch, ref);
+  if (!st.repo) return { ok: false, reason: 'not-a-repo', error: st.unavailable || `not a git repository: ${o.repoRoot}` };
+  if (st.unavailable) return { ok: false, reason: 'git', error: st.unavailable };
   if (!st.branchExists) return { ok: false, reason: 'no-branch', error: `branch not found: ${o.branch}` };
   if (!st.checkedOut)
     return { ok: false, reason: 'base-not-checked-out', error: `${path.basename(o.repoRoot)} has ${st.head || 'nothing'} checked out, not ${o.base}` };
   if (st.dirty) return { ok: false, reason: 'dirty', error: `base worktree has uncommitted changes (${st.dirtyFiles.length} file${st.dirtyFiles.length === 1 ? '' : 's'})`, files: st.dirtyFiles };
   if (st.ahead === 0) return { ok: false, reason: 'nothing-to-merge', error: `${o.branch} has no commits on top of ${o.base}` };
 
-  const tip = await git(o.repoRoot, ['rev-parse', '--verify', `refs/heads/${o.branch}^{commit}`]);
+  const tip = await git(o.repoRoot, ['rev-parse', '--verify', `${ref}^{commit}`]);
   if (o.approvedSha && (tip.code !== 0 || tip.out.trim() !== o.approvedSha))
     return { ok: false, reason: 'approval-stale', error: 'branch changed since approval; request a new review' };
   const target = o.approvedSha || tip.out.trim();

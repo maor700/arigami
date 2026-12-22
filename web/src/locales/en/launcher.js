@@ -141,6 +141,7 @@ export const strings = {
   'launcher.options.engine': 'Engine',
   'launcher.options.engineClaudeDesc': 'Anthropic Claude Code — the default engine',
   'launcher.options.engineCodexDesc': 'OpenAI Codex CLI',
+  'launcher.options.engineGeminiDesc': 'Google Gemini, through the Antigravity CLI (agy)',
   'launcher.options.codexModelDefaultDesc': "Use Codex's own default model",
   'launcher.options.noSkill': 'No skill — blank chat',
 
@@ -355,6 +356,9 @@ export const strings = {
   'launcher.account.typeCodexHome': 'this machine’s codex login',
   'launcher.account.typeChatgpt': 'ChatGPT login',
   'launcher.account.typeApiKey': 'API key',
+  'launcher.account.usageAfterRun': 'Usage shows up after {provider} next runs.',
+  'launcher.account.typeGeminiHome': 'this machine’s agy login',
+  'launcher.account.localOnlyBody': '{provider} runs on this machine’s own sign-in. Sign in once with its CLI on the host (`agy`) and the account appears here by itself.',
   // providers (the add-account chooser + the card badge)
   'launcher.account.providerLabel': 'Provider',
   'launcher.account.providerHint':
@@ -369,13 +373,28 @@ export const strings = {
   'launcher.account.codexStep1': 'Open the sign-in page',
   'launcher.account.codexStep1b': ' and sign in as the ChatGPT account you want to add.',
   'launcher.account.codexStep2':
-    'After signing in, the browser lands on a page that cannot load (its address starts with http://localhost:1455/…). Copy that address and paste it here:',
-  'launcher.account.codexCallbackPlaceholder': 'http://localhost:1455/auth/callback?code=…&state=…',
+    'After signing in, the browser lands on a page that may not load (its address starts with http://127.0.0.1 or http://localhost). Copy the whole address from the address bar and paste it here:',
+  'launcher.account.codexCallbackPlaceholder': 'Paste the page address here',
   'launcher.account.codexCallbackHint':
     'If the browser is on this same machine, the sign-in completes by itself — nothing to paste. The link is valid for about 15 minutes.',
   'launcher.account.codexVerifying': 'Signed in — reading the account…',
   'launcher.account.codexStarting': 'Starting codex login…',
   'launcher.account.codexDone': 'Codex account added',
+  'launcher.account.geminiBrowser': '🔓 Sign in with Google',
+  'launcher.account.geminiAddBody': 'Gemini runs on this machine’s Antigravity CLI (agy) and its one Google login. Sign in with Google here — the CLI keeps the login, nothing is stored in Arigami.',
+  'launcher.account.geminiStep1': 'Open the sign-in page',
+  'launcher.account.geminiStep1b': ' and approve with the Google account you want Gemini to run on.',
+  'launcher.account.geminiStep2': 'Google then shows an authorization code. Copy it and paste it below.',
+  'launcher.account.geminiCodePlaceholder': 'Authorization code (4/0A…)',
+  'launcher.account.geminiStarting': 'Starting the Antigravity CLI sign-in…',
+  'launcher.account.geminiVerifying': 'Code sent — waiting for the CLI to finish signing in…',
+  'launcher.account.geminiDone': 'Gemini is signed in',
+  'launcher.account.signInAgain': 'Sign in again',
+  'launcher.account.renewedToast': 'Signed in again — the account keeps its place',
+  'launcher.account.makeActiveTitle': 'Make "{name}" the active {provider} account?',
+  'launcher.account.makeActiveBody': 'Sessions that follow the active account move to it, and running ones restart.',
+  'launcher.account.makeActiveConfirm': 'Make active',
+  'launcher.account.notNow': 'Not now',
   'launcher.account.codexPasteTitle': 'Paste an OpenAI API key',
   'launcher.account.codexPasteBody':
     'An API key from platform.openai.com. It is checked against the API before it is stored, and usage is billed per request to that key — not to a ChatGPT plan.',
@@ -385,7 +404,7 @@ export const strings = {
   'launcher.account.windowDays': '{n}-day window',
   'launcher.account.coolingDown': 'cooling down · resets in {time}',
   'launcher.account.atSessionLimit': 'at session limit',
-  'launcher.account.tokenInvalid': 'token invalid — re-add',
+  'launcher.account.tokenInvalid': 'token invalid — sign in again',
   'launcher.account.usageNeedsRelogin': 'usage needs re-login (old token scope)',
   'launcher.account.notSignedIn': 'not signed in',
   'launcher.account.unavailable': 'unavailable',
@@ -395,7 +414,7 @@ export const strings = {
   'launcher.account.usageSession': 'Session (5h)',
   'launcher.account.usageWeek': 'Week (all models)',
   'launcher.account.usageHidden':
-    'usage hidden for this token — remove & re-add the account to grant the new login scope',
+    'usage hidden for this token — sign in again to grant the new login scope',
   'launcher.account.checkingUsage': 'checking usage…',
   'launcher.account.setActive': 'Set active',
   'launcher.account.inPool': 'In auto-switch pool',
@@ -437,6 +456,8 @@ export const strings = {
   'launcher.account.thisAccount': 'this account',
   'launcher.account.removeConfirmBody':
     'Sessions on it fall back to the active account on their next restart.',
+  'launcher.account.removeLocalBody':
+    'This hides the machine’s own login from Arigami without signing it out. It comes back when this machine signs in again.',
   'launcher.account.removeConfirm': 'Remove account',
   'launcher.account.removedToast': 'Account removed',
   'launcher.account.startAuthError': 'could not start authentication',
@@ -459,7 +480,7 @@ export const strings = {
   'launcher.mcp.checkNow': 'Check now',
   'launcher.mcp.statusHint':
     'The servers this session’s {engine} was started with, each checked where it is really served: by Arigami, by the engine’s own config, or by a live tool call. Reconnect restarts the session’s {engine} process, which also picks up services connected since it started.',
-  'launcher.firstRun.needEngineTitle': 'Connect Claude or Codex first',
-  'launcher.firstRun.needEngineBody': 'Arigami answers through Claude or Codex — connect whichever you have (one is enough). It takes about a minute.',
-  'launcher.firstRun.needEngineBtn': 'Connect Claude or Codex',
+  'launcher.firstRun.needEngineTitle': 'Connect Claude, Codex or Gemini first',
+  'launcher.firstRun.needEngineBody': 'Arigami answers through Claude, Codex or Gemini — connect whichever you have (one is enough). It takes about a minute.',
+  'launcher.firstRun.needEngineBtn': 'Connect an AI engine',
 };

@@ -24,6 +24,10 @@
 //   session's $CODEX_HOME symlinks its auth.json to it (server/codex.ts) —
 //   exactly the way a keychain account is a live pointer, not a copy.
 //
+// Gemini account types:
+//   - gemini-home  : the machine's own `agy` login (~/.gemini), a live pointer like
+//                    `codex-home`; agy owns its token file, the host only reads it.
+//
 // Claude tokens are kept portably in accounts.json under the state dir (macOS
 // ~/.arigami, Linux/K8s /data — same code path), the file is chmod 600, and
 // oauth-token secrets are encrypted at rest with a key derived from
@@ -43,6 +47,7 @@ import { HOME } from './lib/platform.js';
 import { cfg } from './lib/config.js';
 import { broadcast } from './bus.js';
 import { PROVIDERS, DEFAULT_PROVIDER, normalizeProvider, isProviderId } from './lib/providers.js';
+import { hasLocalGeminiLogin, geminiTokenFile } from './lib/gemini-home.js';
 
 const STATE_DIR = cfg.stateDir || cfg.configDir;
 const FILE = path.join(STATE_DIR, 'accounts.json');
@@ -87,7 +92,7 @@ function open(box) {
 // `activeIds` is the active account PER PROVIDER. `activeId` is kept in the
 // file as the claude one for anything (older hosts, backups, scripts) that
 // still reads the pre-provider shape — load() and save() keep the two in sync.
-/** @type {{ activeId: string|null, activeIds: Record<string, string|null>, accounts: any[] }} */
+/** @type {{ activeId: string|null, activeIds: Record<string, string|null>, accounts: any[], dismissedLocal?: Record<string, number> }} */
 let store = { activeId: null, activeIds: {}, accounts: [] };
 
 function load() {
@@ -215,6 +220,36 @@ export function codexAuthPathFor(accountId) {
   return fs.existsSync(local) ? local : null;
 }
 
+// ---- removed local logins ---------------------------------------------------
+// A removed local login stays gone (`dismissedLocal[type]` = its login's mtime) until the machine signs in again.
+function localLoginMtime(type) {
+  if (type === 'keychain' && process.platform === 'darwin') return keychainMtime();
+  const file = type === 'keychain' ? CREDENTIALS_FILE : type === 'codex-home' ? path.join(codexRealHome(), 'auth.json') : geminiTokenFile();
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+// The keychain item has no file to stat, so read its modification date ("mdat", UTC YYYYMMDDhhmmss) from `security`.
+function keychainMtime() {
+  let user = '';
+  try { user = os.userInfo().username; } catch { user = process.env.USER || ''; }
+  const r = spawnSync('security', ['find-generic-password', '-s', KEYCHAIN_ITEM, ...(user ? ['-a', user] : [])], { encoding: 'utf8', timeout: 4000 });
+  const m = /"mdat"<timedate>=\S+\s+"(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z/.exec(r.stdout || '');
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
+}
+
+function adoptable(type) {
+  if (store.accounts.some((a) => a.type === type)) return false;
+  const dismissed = store.dismissedLocal?.[type];
+  if (dismissed === undefined) return true;
+  if (localLoginMtime(type) <= dismissed) return false;
+  delete store.dismissedLocal[type];
+  return true;
+}
+
 // ---- seed -------------------------------------------------------------------
 // First run: adopt whatever the host is already using so behaviour is
 // unchanged until the user reorganizes. The macOS login becomes the "keychain"
@@ -225,7 +260,7 @@ export function codexAuthPathFor(accountId) {
 function seed() {
   let dirty = false;
   const hasKeychain = hasLocalLogin();
-  if (hasKeychain && !store.accounts.some((a) => a.type === 'keychain')) {
+  if (hasKeychain && adoptable('keychain')) {
     store.accounts.push({
       id: uid(),
       label: process.platform === 'darwin' ? 'Default (macOS login)' : 'Default (Claude Code login)',
@@ -236,12 +271,23 @@ function seed() {
     });
     dirty = true;
   }
-  if (hasLocalCodexLogin() && !store.accounts.some((a) => a.type === 'codex-home')) {
+  if (hasLocalCodexLogin() && adoptable('codex-home')) {
     store.accounts.push({
       id: uid(),
       label: 'Default (Codex login)',
       provider: 'codex',
       type: 'codex-home',
+      pool: true,
+      addedAt: new Date().toISOString(),
+    });
+    dirty = true;
+  }
+  if (hasLocalGeminiLogin() && adoptable('gemini-home')) {
+    store.accounts.push({
+      id: uid(),
+      label: 'Default (Gemini login)',
+      provider: 'gemini',
+      type: 'gemini-home',
       pool: true,
       addedAt: new Date().toISOString(),
     });
@@ -291,10 +337,20 @@ export function initAccounts() {
   return listAccounts();
 }
 
+/** Adopt a local login made after boot (`agy`, `codex login`, `claude`) — idempotent; true when an account was added. */
+export function adoptLocalLogins() {
+  const n = store.accounts.length;
+  seed();
+  if (store.accounts.length === n) return false;
+  broadcast({ type: 'accounts-updated', accounts: listAccounts() });
+  return true;
+}
+
 // ---- B4 backup portability (#2) ----------------------------------------------
 // A `keychain` account is a live pointer into THIS machine's OS credential
 // store (macOS Keychain, or ~/.claude/.credentials.json) — it cannot travel;
-// a `codex-home` account is the same kind of pointer into ~/.codex. Shipping
+// a `codex-home` account is the same kind of pointer into ~/.codex, and a
+// `gemini-home` account into ~/.gemini. Shipping
 // either as-is in a backup is a dead reference that only fails once a session
 // on the new machine tries to authenticate. exportFull() (backup.ts) calls this
 // to rewrite accounts.json before it goes into the archive: the record is KEPT
@@ -304,10 +360,10 @@ export function initAccounts() {
 // `pool: false` so auto-pick never round-robins into it. `oauth-token`,
 // `chatgpt` and `api-key` accounts are untouched — their credential travels
 // (the codex-accounts/ directory rides in the same archive).
-const LOCAL_TYPES = new Set(['keychain', 'codex-home']);
+const LOCAL_TYPES = new Set(['keychain', 'codex-home', 'gemini-home']);
 export function sanitizeAccountsForExport(raw) {
   if (!raw || !Array.isArray(raw.accounts)) return raw;
-  if (!raw.accounts.some((a) => a && LOCAL_TYPES.has(a.type))) return raw; // nothing to rewrite — same reference, byte-identical on re-serialize
+  if (!raw.dismissedLocal && !raw.accounts.some((a) => a && LOCAL_TYPES.has(a.type))) return raw; // nothing to rewrite — same reference, byte-identical on re-serialize
   let activeId = raw.activeId ?? null;
   const activeIds = { ...(raw.activeIds || {}) };
   const accounts = raw.accounts.map((a) => {
@@ -317,8 +373,13 @@ export function sanitizeAccountsForExport(raw) {
     const { type, pool, ...rest } = a;
     return { ...rest, type: `${type}-stale`, pool: false, needsReauth: true };
   });
-  return { ...raw, activeId, ...(raw.activeIds ? { activeIds } : {}), accounts };
+  const { dismissedLocal, ...kept } = raw; // removed local logins are this machine's, like the local accounts themselves
+  return { ...kept, activeId, ...(raw.activeIds ? { activeIds } : {}), accounts };
 }
+
+/** Types whose login a fresh browser sign-in can replace on the same record (gemini-home renews through agy's own login). */
+const RENEWABLE_TYPES = new Set(['oauth-token', 'chatgpt', 'codex-home']);
+export const canRenew = (a) => !!a && RENEWABLE_TYPES.has(a.type);
 
 // ---- queries ----------------------------------------------------------------
 /** The active account of a provider (claude when unspecified — the pre-provider meaning). */
@@ -338,6 +399,7 @@ function redact(a) {
     provider: a.provider,
     type: a.type,
     pool: !!a.pool,
+    renewable: canRenew(a),
     addedAt: a.addedAt,
     active: a.id === store.activeIds[a.provider],
     quarantineUntil: a.quarantineUntil || null,
@@ -355,7 +417,8 @@ export function listAccounts() {
 
 // Resolve the raw bearer token for a CLAUDE account (keychain read is live).
 // Codex accounts have no bearer token to hand out — their credential is the
-// auth.json codex reads itself (codexAuthPathFor).
+// auth.json codex reads itself (codexAuthPathFor); a gemini account's is the
+// token file agy reads itself.
 export function resolveToken(idOrAccount) {
   const a = typeof idOrAccount === 'string' ? getAccount(idOrAccount) : idOrAccount;
   if (!a || a.provider !== 'claude') return null;
@@ -397,12 +460,13 @@ export function claudeAuthEnv(accountId) {
 
 // True if the host can resolve at least one usable credential for a provider —
 // claude: a live macOS keychain login OR a stored oauth-token; codex: any codex
-// account whose auth.json exists. On macOS the keychain login is NOT a file/env
+// account whose auth.json exists; gemini: the machine's agy login. On macOS the keychain login is NOT a file/env
 // var, so onboarding's auth gate must ask here instead of just probing
 // ~/.claude/.credentials.json (which would falsely report "unauthed" for a
 // subscription login that lives only in the keychain).
 export function hasCredentials(provider = DEFAULT_PROVIDER) {
   if (!store.accounts.length) load();
+  if (normalizeProvider(provider) === 'gemini') return hasLocalGeminiLogin();
   if (normalizeProvider(provider) === 'codex') {
     return store.accounts.some((a) => a.provider === 'codex' && fs.existsSync(path.join(codexHomeOfAccount(a), 'auth.json')));
   }
@@ -514,6 +578,26 @@ export function addCodexAccount({ label, type, pendingDir, email = null, plan = 
   return pushAccount(acc);
 }
 
+/** Replace a codex account's auth.json in place (same id, label, pool, active) with a fresh sign-in's. @param {{ id: string, pendingDir: string, email?: string|null, plan?: string|null }} opts */
+export function renewCodexAccount({ id, pendingDir, email = null, plan = null }) {
+  const a = getAccount(id);
+  if (!a || a.provider !== 'codex' || !canRenew(a)) throw new Error('that Codex account cannot be signed in again');
+  const src = path.join(pendingDir, 'auth.json');
+  if (!fs.existsSync(src)) throw new Error('no auth.json to adopt');
+  const home = codexHomeOfAccount(a);
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  // Copy, not rename: ~/.codex may sit on another filesystem or hold auth.json as a symlink that must keep pointing where it does.
+  fs.copyFileSync(src, path.join(home, 'auth.json'));
+  try { fs.chmodSync(path.join(home, 'auth.json'), 0o600); } catch {}
+  fs.rmSync(pendingDir, { recursive: true, force: true });
+  if (email) a.email = email;
+  if (plan) a.plan = plan;
+  a.quarantineUntil = null; // a fresh login ends any cooldown the dead one earned
+  save();
+  broadcast({ type: 'accounts-updated', accounts: listAccounts() });
+  return redact(a);
+}
+
 // Resolve an account's refresh token (decrypted), or null.
 export function resolveRefreshToken(id) {
   const a = getAccount(id);
@@ -521,13 +605,15 @@ export function resolveRefreshToken(id) {
 }
 
 // Store a freshly-refreshed access/refresh token pair + new expiry for an
-// oauth-token account. Called by the token refresher.
-export function updateOAuthTokens(id, { access, refresh, expiresAt }) {
+// oauth-token account. Called by the token refresher and by a browser re-sign-in.
+export function updateOAuthTokens(id, { access, refresh, expiresAt, email = null, org = null }) {
   const a = getAccount(id);
   if (!a) return null;
   if (access) a.token = seal(access);
   if (refresh) a.refreshToken = seal(refresh);
   if (expiresAt !== undefined) a.expiresAt = expiresAt;
+  if (email) a.email = email;
+  if (org) a.org = org;
   save();
   return redact(a);
 }
@@ -575,6 +661,7 @@ export function removeAccount(id) {
   const i = store.accounts.findIndex((a) => a.id === id);
   if (i < 0) return false;
   const [a] = store.accounts.splice(i, 1);
+  if (LOCAL_TYPES.has(a.type)) store.dismissedLocal = { ...store.dismissedLocal, [a.type]: localLoginMtime(a.type) };
   // A codex account owns its auth.json directory — take it along. codex-home
   // is the machine's own login and is never deleted from here.
   if (a.provider === 'codex' && a.type !== 'codex-home') {

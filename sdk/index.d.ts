@@ -41,6 +41,17 @@ export interface ManifestTab {
   openFrom?: string[];
 }
 
+/** A small page in the side of every session, next to the summary. The same sandbox and the same `window.arigami` as a tab. */
+export interface ManifestCard {
+  /** unique among the extension's cards: a-z, 0-9 and "-" */
+  id: string;
+  title: string;
+  /** path inside the extension dir, must live under ui/ */
+  entry: string;
+  /** pixels, 60 to 480 (default 160). The side is about 300 px wide */
+  height?: number;
+}
+
 export interface ManifestListener {
   /** globally unique listener type (prefix with the extension name when in doubt) */
   type: string;
@@ -128,6 +139,7 @@ export interface Manifest {
    */
   trusted?: boolean;
   tabs?: ManifestTab[];
+  cards?: ManifestCard[];
   listeners?: ManifestListener[];
   tools?: ManifestTool[];
   docs?: ManifestDoc[];
@@ -153,6 +165,17 @@ export interface Manifest {
   settings?: { schema?: Record<string, { type?: string; default?: unknown; title?: string; description?: string }> };
   /** parsed but NOT run in wave 1 */
   daemons?: ManifestDaemon[];
+  /**
+   * Who gets this extension's tools[] in their MCP config. Absent / "all" = every session (the default).
+   * "restricted" = only sessions that run under a session profile (the restricted run mode), and only through the
+   * host's MCP gateway; a Full session's spawn never lists them, and the summary line does not name them.
+   */
+  audience?: 'all' | 'restricted';
+  /**
+   * Tools only a signed-in ADMIN PERSON may run through POST /__api/ext/<name>/tool/<tool> (a trusted tab of the
+   * owner). A session token — Full or restricted — gets 403 for these.
+   */
+  adminTools?: string[];
 }
 
 // ---------------------------------------------------------------------------

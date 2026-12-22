@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ARIGAMI_DIR } from './instance.js';
+import { mcpOAuthClientMetadata } from './mcp-oauth-client.js';
 
 export interface Grant {
   name: string;
@@ -34,6 +35,8 @@ export interface Grant {
   at: string;
   /** OAuth: the redirect the client was registered with. */
   redirect?: string;
+  clientMetadataUrl?: string;
+  scope?: string;
   client?: Record<string, unknown>;
   tokens?: Record<string, unknown>;
   verifier?: string;
@@ -170,13 +173,10 @@ class HostProvider {
     return this.redirect;
   }
   get clientMetadata() {
-    return {
-      client_name: 'Arigami',
-      redirect_uris: [this.redirect],
-      grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'],
-      token_endpoint_auth_method: 'none',
-    } as any;
+    return mcpOAuthClientMetadata(this.redirect) as any;
+  }
+  get clientMetadataUrl() {
+    return getGrant(this.name)?.clientMetadataUrl;
   }
   state() {
     return this.flow?.state || randomBytes(16).toString('hex');
@@ -195,6 +195,14 @@ class HostProvider {
     return getGrant(this.name)?.tokens as any;
   }
   saveTokens(tokens: any) {
+    const scope = getGrant(this.name)?.scope;
+    if (scope && tokens.scope !== undefined) {
+      const allowed = new Set(scope.split(' '));
+      const returned = tokens.scope.trim().split(/\s+/).filter(Boolean);
+      if (returned.some((permission: string) => !allowed.has(permission))) {
+        throw new Error('The vendor returned OAuth permissions outside the requested scopes');
+      }
+    }
     patch(this.name, (g) => ({ ...g, tokens, needsLogin: false, verifier: undefined, at: new Date().toISOString() }));
   }
   redirectToAuthorization(url: URL) {
@@ -251,29 +259,41 @@ export type FetchFn = (url: string | URL, init?: RequestInit) => Promise<Respons
 export async function startLogin(
   g: { name: string; slug: string; owner: string; url: string },
   redirect: string,
-  opts: { fetchFn?: FetchFn } = {}
+  opts: { fetchFn?: FetchFn; clientMetadataUrl?: string; scope?: string } = {}
 ): Promise<{ status: Flow['status']; url: string | null; error: string | null }> {
   sweepFlows();
+  if (opts.clientMetadataUrl && new URL(opts.clientMetadataUrl).protocol !== 'https:') {
+    return { status: 'error', url: null, error: 'Open the cockpit on its public HTTPS address to connect this server' };
+  }
   const all = readAll();
   const prev = all[g.name];
   // A sign-in that is started but never finished must not cost the grant it
-  // replaces: the current tokens stay until finishLogin saves new ones. A client
+  // replaces unless it changes the permitted scopes. A client
   // registered for this same redirect is kept (re-registering every time would
   // litter the vendor); a different redirect means a new registration.
-  const keepClient = prev?.redirect === redirect && prev?.client;
+  const keepClient = prev?.redirect === redirect && prev?.clientMetadataUrl === opts.clientMetadataUrl && prev?.client;
+  const keepTokens = prev?.scope === opts.scope;
   all[g.name] = {
     ...(prev || {}),
     ...g,
     auth: 'oauth',
+    clientMetadataUrl: opts.clientMetadataUrl,
+    scope: opts.scope,
+    ...(keepTokens ? {} : { tokens: undefined }),
     ...(keepClient ? { client: prev!.client, redirect } : { client: undefined, redirect }),
   };
   writeAll(all);
+  if (!keepTokens) dropClient(g.name);
   for (const [k, f] of flows) if (f.name === g.name) flows.delete(k);
   const flow: Flow = { name: g.name, state: randomBytes(24).toString('hex'), status: 'awaiting', url: null, error: null, at: Date.now() };
   flows.set(flow.state, flow);
   const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js');
   try {
-    const r = await auth(new HostProvider(g.name, redirect, flow) as any, { serverUrl: g.url, ...(opts.fetchFn ? { fetchFn: opts.fetchFn as any } : {}) });
+    const r = await auth(new HostProvider(g.name, redirect, flow) as any, {
+      serverUrl: g.url,
+      scope: opts.scope,
+      ...(opts.fetchFn ? { fetchFn: opts.fetchFn as any } : {}),
+    });
     if (r === 'AUTHORIZED') flow.status = 'done';
   } catch (e) {
     flow.status = 'error';
@@ -292,7 +312,12 @@ export async function finishLogin(state: string, code: string, opts: { fetchFn?:
   if (!g?.redirect) return { ok: false, name: flow.name, error: 'no sign-in in progress' };
   const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js');
   try {
-    const r = await auth(new HostProvider(flow.name, g.redirect, flow) as any, { serverUrl: g.url, authorizationCode: code, ...(opts.fetchFn ? { fetchFn: opts.fetchFn as any } : {}) });
+    const r = await auth(new HostProvider(flow.name, g.redirect, flow) as any, {
+      serverUrl: g.url,
+      authorizationCode: code,
+      scope: g.scope,
+      ...(opts.fetchFn ? { fetchFn: opts.fetchFn as any } : {}),
+    });
     if (r !== 'AUTHORIZED') throw new Error('the vendor did not issue a token');
     flow.status = 'done';
     dropClient(flow.name);
@@ -362,7 +387,7 @@ export async function clientFor(name: string): Promise<McpClient> {
       ...(g.auth === 'oauth' ? { authProvider: new HostProvider(name, g.redirect || '') as any } : {}),
       ...(g.auth === 'bearer' && g.header ? { requestInit: { headers: { [g.header.name]: g.header.value } } } : {}),
     });
-    const client = new Client({ name: 'arigami', version: '0.1.0' }, { capabilities: {} });
+    const client = new Client({ name: 'arigami', version: '0.1.0' }, (await import('./mcp-validator.js')).mcpClientOptions());
     transport.onclose = () => clients.delete(name);
     await client.connect(transport);
     return client;
@@ -381,6 +406,12 @@ export async function callTool(name: string, tool: string, args: Record<string, 
     dropClient(name);
     return await (await clientFor(name)).callTool({ name: tool, arguments: args || {} });
   }
+}
+
+/** An approved send: the connection is checked first, then the call is made exactly ONCE — a retry after a timeout could send twice. */
+export async function callToolOnce(name: string, tool: string, args: Record<string, unknown>): Promise<any> {
+  await (await clientFor(name)).ping({ timeout: 10_000 }).catch(() => dropClient(name));
+  return await (await clientFor(name)).callTool({ name: tool, arguments: args || {} });
 }
 
 /** Close every client (host shutdown, tests). */

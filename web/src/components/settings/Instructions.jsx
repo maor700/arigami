@@ -6,12 +6,14 @@ import { api } from '../../lib/api.js';
 import { useT } from '../../lib/i18n.js';
 import { confirmDialog } from '../../lib/confirm.js';
 import { toast, toastError } from '../../lib/toast.js';
+import { engineOptions } from '../../lib/engines.js';
 import { Section, Toggle, BTN_SM, BTN_PRIMARY, BTN_DANGER, INPUT, Segmented } from './shared.jsx';
 
 const TEXTAREA = 'thin-scroll w-full min-h-[160px] rounded-md border border-input bg-background p-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring';
 const errText = (e) => e?.body?.error || e?.message || String(e);
 
-function BlockEditor({ block, onSaved }) {
+/** `extra`: gets the text as it stands in the editor, saved or not, and adds to the row of buttons. */
+export function BlockEditor({ block, onSaved, extra }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(block.text);
@@ -62,10 +64,10 @@ function BlockEditor({ block, onSaved }) {
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start coarse:min-h-11">
           <span className="truncate font-medium text-fg">{block.title}</span>
           {block.edited && <span className="rounded border border-hair px-1 text-[10px] text-fgdim">{block.builtin ? t('instructions.edited') : t('instructions.own')}</span>}
-          <span className="text-[10px] text-fgdim">{block.when === 'every-turn' ? t('instructions.everyTurn') : t('instructions.firstTurn')}</span>
+          <span className="text-[10px] text-fgdim max-sm:hidden">{t(block.when === 'every-turn' ? 'instructions.everyTurn' : block.when === 'background' ? 'instructions.background' : 'instructions.firstTurn')}</span>
         </button>
         {block.builtin && (
-          <button type="button" disabled={busy || !block.edited} onClick={reset} title={block.edited ? undefined : t('instructions.isDefault')} className={`${BTN_SM} disabled:opacity-40`}>
+          <button type="button" disabled={busy || !block.edited} onClick={reset} title={block.edited ? undefined : t('instructions.isDefault')} className={`${BTN_SM} disabled:opacity-40 ${block.edited ? '' : 'max-sm:hidden'}`}>
             {t('instructions.reset')}
           </button>
         )}
@@ -83,6 +85,7 @@ function BlockEditor({ block, onSaved }) {
               <button type="button" disabled={busy} onClick={() => setText(block.defaultText)} className={BTN_SM}>{t('instructions.showDefault')}</button>
             )}
             {!block.builtin && <button type="button" disabled={busy} onClick={reset} className={BTN_DANGER}>{t('instructions.delete')}</button>}
+            {extra?.(text)}
           </div>
         </div>
       )}
@@ -133,7 +136,7 @@ function Preview() {
     <div className="mt-3 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => load()} className={BTN_SM}>{t('instructions.preview')}</button>
-        <Segmented value={engine} onChange={(v) => { setEngine(v); if (out) load(v); }} label={t('instructions.engine')} options={[{ value: 'claude', label: 'Claude' }, { value: 'codex', label: 'Codex' }]} />
+        <Segmented value={engine} onChange={(v) => { setEngine(v); if (out) load(v); }} label={t('instructions.engine')} options={engineOptions().map((o) => ({ value: o.value, label: o.label }))} />
       </div>
       {out && (
         <pre dir="ltr" className="thin-scroll max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg border border-hair bg-bg p-2 font-mono text-[11px] leading-snug text-fg">
@@ -145,7 +148,8 @@ function Preview() {
   );
 }
 
-export default function Instructions() {
+/** `without`: the blocks that another part of the page edits. */
+export default function Instructions({ without = [] }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [blocks, setBlocks] = useState(null);
@@ -159,7 +163,7 @@ export default function Instructions() {
         </summary>
         <div className="border-t border-hair px-3 pb-3">
           <p className="mt-2 text-xs text-warn">{t('instructions.warning')}</p>
-          {!blocks ? <p className="mt-2 text-xs text-fgdim">…</p> : blocks.map((b) => <BlockEditor key={b.id} block={b} onSaved={load} />)}
+          {!blocks ? <p className="mt-2 text-xs text-fgdim">…</p> : blocks.filter((b) => !without.includes(b.id)).map((b) => <BlockEditor key={b.id} block={b} onSaved={load} />)}
           {blocks && <NewBlock onSaved={load} />}
           {blocks && <Preview />}
         </div>

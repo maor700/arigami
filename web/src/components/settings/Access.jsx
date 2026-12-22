@@ -4,7 +4,7 @@
 // VNC-auth password every per-session x11vnc is started with —
 // server/lib/desktops.ts — and the embedded viewer sends on
 // `credentialsrequired`) and `DangerZone` (reset local prefs) are in the
-// Advanced drawer. Sign-out moved to the rail's profile menu (Rail.jsx).
+// Advanced drawer. Sign-out moved to the rail's profile menu (rail/RailFooter.jsx).
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { useStore } from '../../lib/store.js';
@@ -168,7 +168,7 @@ export function ScreenShare() {
   );
 }
 
-// Reset local prefs only — sign-out is the profile menu's job now (Rail.jsx).
+// Reset local prefs only — sign-out is the profile menu's job now (rail/RailFooter.jsx).
 export function DangerZone() {
   const t = useT();
   const resetPrefs = async () => {

@@ -1,7 +1,7 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
-import { useStore, loadChat, setOpenSession, setAttentionHandler, needsAttention, hasOpenScreenRequest, interruptSession, restartSession, getState, screenPanelOpen, closeScreenTakeover } from './lib/store.js';
+import { useStore, loadChat, setOpenSession, setAttentionHandler, interruptsOwner, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
 import { usePrefs, setPrefs, getPrefs, setTermOverride } from './lib/prefs.js';
 import { useIsDesktop } from './lib/useMedia.js';
 import { isVncInputTarget } from './lib/useScreenConnection.js';
@@ -13,8 +13,11 @@ import { toast, dismissToast } from './lib/toast.js';
 import { ESC_INTERRUPT_MS, escInterruptStep, overlayOpen } from './lib/esc-interrupt.js';
 import { Icon } from './lib/icons.js';
 import Rail from './components/Rail.jsx';
+import { useRowLookOpen } from './lib/rowLook.js';
+import { useSeen } from './lib/useSeen.js';
+import { nextWaiting } from './components/rail/layout.js';
 import SessionView, { resolveTabs, CHANGES_TAB_ID } from './components/SessionView.jsx';
-import ScreenSidePanel from './components/ScreenSidePanel.jsx';
+import { setSide } from './lib/side.js';
 import FirstRun from './components/FirstRun.jsx';
 import { EngineToggle } from './components/EngineToggle.jsx';
 import { parseHash, parseLocation, routeFromState, sessionFromSearch } from './lib/route.js';
@@ -45,6 +48,7 @@ const Wizard = lazy(() => import('./components/Wizard.jsx'));
 const Launcher = lazy(() => import('./components/Launcher.jsx'));
 const SessionOptionsPicker = lazyNamed(() => import('./components/Launcher.jsx'), 'SessionOptionsPicker');
 const QuickSwitcher = lazy(() => import('./components/QuickSwitcher.jsx'));
+const RowLayoutDialog = lazy(() => import('./components/RowLayoutDialog.jsx'));
 const ShortcutsHelp = lazy(() => import('./components/ShortcutsHelp.jsx'));
 const ScreenModal = lazy(() => import('./components/ScreenModal.jsx'));
 const ArchiveDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'ArchiveDialog');
@@ -322,7 +326,7 @@ function Cockpit() {
     setOpenSession(id); // RESUME: known before the first replay lands (deep link)
     return id;
   });
-  useEffect(() => { setOpenSession(selectedId); }, [selectedId]);
+  useEffect(() => { setOpenSession(selectedId); setSide({ sheet: false, asked: null }); }, [selectedId]);
   const [launcher, setLauncher] = useState(initial.view === 'launcher' ? { mode: initial.mode } : null); // null | {mode:'ticket'|'empty'|'trigger'}
   const [previewTicket, setPreviewTicket] = useState(initial.view === 'ticket' ? initial.id : null); // ticket id shown full-pane (pending preview)
   const [settingsOpen, setSettingsOpen] = useState(initial.view === 'settings');
@@ -368,6 +372,7 @@ function Cockpit() {
   // Take control / close.
   const screenModalOpen = !!storeState.screen.modal;
   useEffect(() => { if (screenModalOpen) setRailOpen(false); }, [screenModalOpen]);
+  const rowLookOpen = useRowLookOpen();
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchRef = useRef(null);
@@ -424,7 +429,8 @@ function Cockpit() {
   //   to state. Our own pushState/replaceState never fire hashchange, so no loop.
   const firstSync = useRef(true);
   const lastRoute = useRef(routeFromState({ settingsOpen, settingsCat, settingsSection, skillsOpen, brainOpen, agentOpen, agentTab, setupOpen, launcher, previewTicket, selectedId }));
-  useEffect(() => {
+  // A layout effect: the session adds its open tab to this URL in an effect of its own, and a child's effects run first.
+  useLayoutEffect(() => {
     const want = routeFromState({ settingsOpen, settingsCat, settingsSection, skillsOpen, brainOpen, agentOpen, agentTab, setupOpen, launcher, previewTicket, selectedId });
     const cur = '#' + (window.location.hash.replace(/^#/, '') || '/');
     // `#/session/<id>/tab/<tabId>` is SessionView's refinement of our
@@ -470,14 +476,16 @@ function Cockpit() {
     if (selected?.id) loadChat(selected.id);
   }, [selected?.id]);
 
+  // An agent's page has its own chat on the screen, and marks it by itself (AgentView.jsx).
+  useSeen(settingsOpen || skillsOpen || brainOpen || agentOpen || setupOpen || launcher || previewTicket ? null : selected);
+
   // keep the dialog's session object fresh (WS may patch it)
   const dialogSession = dialog
     ? sessions.find((s) => s.id === dialog.session.id) || dialog.session
     : null;
 
-  // Question beep + title badge: beep ONCE per (clean→attention) transition when
-  // the session is unfocused/unselected or the page is hidden. Store fires the
-  // handler exactly once per transition, so no double-beeping here.
+  // Beep when a session starts to wait for the owner and is not in front of them.
+  // The store calls the handler once for each new request (lib/attention.js), so no double-beeping here.
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   useEffect(() => {
@@ -488,9 +496,9 @@ function Cockpit() {
     return () => setAttentionHandler(null);
   }, []);
 
-  // Title badge: show "(?)" while any UNSELECTED session needs attention.
+  // Title badge: show "(?)" while any UNSELECTED session waits for the owner.
   const anyOtherNeedsAttention = sessions.some(
-    (s) => needsAttention(s) && s.id !== selectedId,
+    (s) => interruptsOwner(s) && s.id !== selectedId,
   );
   useEffect(() => {
     const base = 'Arigami';
@@ -637,31 +645,20 @@ function Cockpit() {
     return () => setCommandHandlers({});
   }, []);
 
-  // D13: jump to the next session (after the current one, wrapping) that is
-  // waiting on the human — a question, a permission, a take-over request.
+  // D13: jump to the next session that waits for the owner, in the order of the list (rail/layout.js).
   // Reads the live store, so the keyboard handler and the palette share it.
   const goToNextNeedingMe = () => {
-    const st = getState();
-    const list = st.sessions
-      .filter((s) => !s.archived && !s.metadata?.agentHome)
-      .sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9));
-    const waiting = (s) => needsAttention(s) || hasOpenScreenRequest(s);
-    const cur = list.findIndex((s) => s.id === keyCtx.current.selected?.id);
-    for (let step = 1; step <= list.length; step++) {
-      const cand = list[(Math.max(cur, -1) + step) % list.length];
-      if (cand && cand.id !== keyCtx.current.selected?.id && waiting(cand)) {
-        setSelectedId(cand.id);
-        setLauncher(null);
-        setPreviewTicket(null);
-        setSettingsOpen(false);
-        setSkillsOpen(false);
-        setBrainOpen(false);
-        setAgentOpen(null);
-        setSetupOpen(false);
-        return true;
-      }
-    }
-    return false;
+    const s = nextWaiting(getState(), keyCtx.current.selected?.id);
+    if (!s) return false;
+    setSelectedId(s.id);
+    setLauncher(null);
+    setPreviewTicket(null);
+    setSettingsOpen(false);
+    setSkillsOpen(false);
+    setBrainOpen(false);
+    setAgentOpen(null);
+    setSetupOpen(false);
+    return true;
   };
 
   // keyboard: '/' search, cmd+1..9 sessions, cmd+t tab popover, esc closes
@@ -805,7 +802,7 @@ function Cockpit() {
     };
   }, []);
 
-  // Jump to a session from anywhere (e.g. the Orchestration tab clicking a worker).
+  // Jump to a session from anywhere (e.g. a task of the project view).
   useEffect(() => {
     const onJump = (e) => {
       const id = e.detail?.id;
@@ -899,8 +896,7 @@ function Cockpit() {
     return () => navigator.serviceWorker?.removeEventListener('message', onMessage);
   }, []);
 
-  // Open the rail drawer from anywhere (e.g. the TabBar's mobile hamburger —
-  // the session view has no top bar of its own, the tab bar hosts the button).
+  // Open the rail drawer from anywhere (e.g. the mobile hamburger in the header of a session).
   useEffect(() => {
     const onOpen = () => setRailOpen(true);
     window.addEventListener('host:open-rail', onOpen);
@@ -952,7 +948,7 @@ function Cockpit() {
     ] : []),
   ];
 
-  // When a session is the main view its TabBar carries the mobile hamburger, so
+  // When a session is the main view its header carries the mobile hamburger, so
   // the extra top bar would only duplicate the title — skip it there and keep
   // the pixels for the chat. Every other view still gets it for drawer access.
   const sessionIsMain =
@@ -1107,7 +1103,9 @@ function Cockpit() {
           side the text starts on). */}
       {isDesktop ? rail : (
         <Sheet open={railOpen} onOpenChange={setRailOpen}>
-          <SheetContent side="start" showClose={false} className="w-[min(20rem,88vw)] gap-0 p-0" data-rail-drawer>
+          <SheetContent side="start" showClose={false} className="w-[min(20rem,88vw)] gap-0 p-0" data-rail-drawer
+            onEscapeKeyDown={(e) => { if (e.target.closest?.('[data-rail-search-open]')) e.preventDefault(); /* closes the search, not the drawer */ }}
+          >
             <SheetTitle className="sr-only">{t('chrome.topbar.openSessions')}</SheetTitle>
             <SheetDescription className="sr-only">{t('chrome.topbar.openSessions')}</SheetDescription>
             {rail}
@@ -1116,7 +1114,7 @@ function Cockpit() {
       )}
       <main className="relative flex min-w-0 flex-1 flex-col">
         {/* mobile top bar: hamburger + current view — not shown over a session,
-            where the TabBar hosts the hamburger instead */}
+            where the session's header hosts the hamburger instead */}
         {!mainHasHamburger && (
           <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-2 md:hidden">
             <Button variant="ghost" size="icon" onClick={() => setRailOpen(true)} aria-label={t('chrome.topbar.openSessions')} className="text-muted-foreground">
@@ -1139,10 +1137,7 @@ function Cockpit() {
         )}
         {/* The keep-alive pool: the visible session plus the last few visited,
             hidden. It renders under every view (settings, launcher…) so coming
-            back from one doesn't reload the session's tabs either. The machine
-            side panel docks to the right of the visible session (desktop only);
-            it auto-opens while this session has an open request_screen, or via
-            the header's 🖥 chip. See ScreenSidePanel.jsx. */}
+            back from one doesn't reload the session's tabs either. */}
         {/* rendered in a STABLE order (by id), not most-recent-first: React
             moves a keyed node to reorder it, and moving an iframe in the DOM
             reloads it — exactly what the pool exists to prevent */}
@@ -1157,20 +1152,17 @@ function Cockpit() {
               className={visible ? 'flex min-h-0 flex-1' : 'kept-hidden absolute inset-0 flex'}
               {...(visible ? {} : { inert: '', 'aria-hidden': 'true' })}
             >
-              <div className="flex min-w-0 flex-1 flex-col">
-                <SessionView
-                  session={s}
-                  visible={visible}
-                  onEdit={(x) => setDialog({ type: 'edit', session: x })}
-                  onArchive={(x) => setDialog({ type: 'archive', session: x })}
-                  onRestore={(x) => api.patch(`/sessions/${x.id}`, { archived: false }).catch(() => {})}
-                  events={chats[s.id] || []}
-                  chatLoading={!chatLoaded[s.id] && !(chats[s.id]?.length)}
-                  addTabOpen={visible && addTabOpen}
-                  setAddTabOpen={setAddTabOpen}
-                />
-              </div>
-              {visible && screenPanelOpen(storeState, s.id) && <ScreenSidePanel session={s} />}
+              <SessionView
+                session={s}
+                visible={visible}
+                onEdit={(x) => setDialog({ type: 'edit', session: x })}
+                onArchive={(x) => setDialog({ type: 'archive', session: x })}
+                onRestore={(x) => api.patch(`/sessions/${x.id}`, { archived: false }).catch(() => {})}
+                events={chats[s.id] || []}
+                chatLoading={!chatLoaded[s.id] && !(chats[s.id]?.length)}
+                addTabOpen={visible && addTabOpen}
+                setAddTabOpen={setAddTabOpen}
+              />
             </div>
           );
         })}
@@ -1190,6 +1182,7 @@ function Cockpit() {
           onClose={() => setQuickSwitcherOpen(false)}
         />
       )}
+      {rowLookOpen && <RowLayoutDialog />}
       {shortcutsOpen && <ShortcutsHelp onClose={() => setShortcutsOpen(false)} />}
       {dialog?.type === 'archive' && (
         <ArchiveDialog session={dialogSession} onClose={() => setDialog(null)} />

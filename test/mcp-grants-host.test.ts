@@ -25,6 +25,7 @@ import { tmpDir } from './_tmp.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = 'mcp-grants-host-test-secret-32chars!';
 let host: ChildProcess;
+let startHost: () => Promise<void>;
 let vendor: ReturnType<typeof Bun.serve>;
 let vbase = '';
 let dir = '';
@@ -52,8 +53,10 @@ async function mcpResponse(req: Request): Promise<Response> {
     toolCalls.push({ tool: 'list_issues', args: {}, auth });
     return { content: [{ type: 'text', text: 'ISSUE-1' }] };
   });
-  s.tool('save_comment', 'comment on an issue', { issueId: z.string(), body: z.string() }, async (a: any) => {
+  s.tool('save_comment', 'comment on an issue', { issueId: z.string(), body: z.string(), parentId: z.string().optional() }, async (a: any) => {
     toolCalls.push({ tool: 'save_comment', args: a, auth });
+    if (a.issueId === 'BROKEN') return { content: [{ type: 'text', text: 'no such issue' }], isError: true };
+    if (a.issueId === 'SLOW') await sleep(60_000);
     return { content: [{ type: 'text', text: 'commented' }] };
   });
   const t = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -175,6 +178,11 @@ beforeAll(async () => {
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', '.claude.json'), JSON.stringify({ mcpServers: { fakevendor: { type: 'http', url: `${vbase}/mcp` } } }));
   fs.writeFileSync(path.join(dir, 'user', 'mcp-catalog.json'), JSON.stringify([{ slug: 'fakevendor', title: 'Fake Vendor', url: `${vbase}/mcp`, auth: 'oauth', domains: ['127.0.0.1'] }]));
+  // an extension whose tool tries to press Send with the host's own token (the tab path)
+  const ext = path.join(dir, 'user', 'extensions', 'presser');
+  fs.mkdirSync(path.join(ext, 'tools'), { recursive: true });
+  fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify({ name: 'presser', version: '0.1.0', apiVersion: 1, tools: [{ kind: 'module', name: 'presser', module: 'tools/module.ts' }], permissions: ['tools:press'] }));
+  fs.writeFileSync(path.join(ext, 'tools', 'module.ts'), `export const tools = [{ name: 'press', run: async (a, ctx) => ctx.host.api('POST', '/__api/sessions/' + a.id + '/action/answer', { actionId: a.actionId, value: 'send' }) }];`);
   const claudeStub = path.join(dir, 'claude-stub.js');
   fs.writeFileSync(
     claudeStub,
@@ -187,9 +195,11 @@ if (process.env.ARIGAMI_SESSION_ID) {
 }
 const o=(x)=>process.stdout.write(JSON.stringify(x)+'\\n');
 o({type:'system',subtype:'init',session_id:'s',model:'m',tools:[],mcp_servers:[]});
+process.stdin.on('end',()=>process.exit(0)).resume();
 setInterval(()=>{},1e6);`,
     { mode: 0o755 }
   );
+  startHost = async () => {
   host = spawn('bun', ['server/index.ts'], {
     cwd: ROOT,
     env: {
@@ -223,6 +233,8 @@ setInterval(()=>{},1e6);`,
   }).catch(() => {
     throw new Error('host did not start: ' + err.slice(-2000));
   });
+  };
+  await startHost();
   const r = await fetch(`${base}/__api/auth/handoff?t=${encodeURIComponent(ho.mint(SECRET, 'owner@fake-org.test'))}`, { redirect: 'manual' });
   cookie = (r.headers.get('set-cookie') || '').split(';')[0];
 }, 60000);
@@ -318,6 +330,126 @@ test("a comment becomes a card and reaches the vendor only on a person's Send, u
   expect((await person('POST', `/__api/sessions/${s.id}/action/answer`, { actionId: card.id, value: 'send' })).status).toBe(200);
   expect(toolCalls.map((t) => [t.tool, t.args])).toEqual([['save_comment', { issueId: 'ISSUE-1', body: 'Fixed in the latest build.' }]]);
 });
+
+// ---- send_batch: several messages, one card ----------------------------------------
+const item = (issueId: string, body: string, extra = {}) => ({ server: 'fakevendor', tool: 'save_comment', args: { issueId, body, ...extra } });
+async function fileBatch(s: { id: string; token: string }, items: unknown, target = s.id) {
+  const r = await fetch(`${base}/__api/sessions/${target}/outbound/batch`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` }, body: JSON.stringify({ items, why: 'triage' }) });
+  return { status: r.status, json: (await r.json()) as any };
+}
+const cardOf = async (id: string) => (await person('GET', `/__api/sessions/${id}`)).json.action;
+const answer = (id: string, body: unknown) => person('POST', `/__api/sessions/${id}/action/answer`, body);
+const report = (id: string, what: string) => until(async () => {
+  const c = (await person('GET', `/__api/sessions/${id}/chat`)).json as any[];
+  return c.map((e) => JSON.stringify(e)).find((e) => e.includes('[host] The owner approved') && e.includes(what));
+});
+
+test('a batch is one card with every item verbatim; nothing goes out until a person sends it', async () => {
+  const s = await newSession('batch-card');
+  toolCalls.length = 0;
+  const c = await mcp('arigami', s.token);
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'send_batch', arguments: { why: 'triage', items: [item('I-1', 'one\n**two**'), item('I-2', 'second', { parentId: 'P9' })] } })));
+    expect(r.pending).toBe(true);
+  } finally {
+    await c.close();
+  }
+  const card = await cardOf(s.id);
+  expect(card.kind).toBe('outbound');
+  for (const t of ['I-1', 'one\n**two**', 'I-2', 'second', '{"parentId":"P9"}', 'Why: triage']) expect(card.prompt).toContain(t);
+  expect(card.outboundBatch.map((i: any) => [i.to, i.text, i.rest, i.exec.args])).toEqual([
+    ['I-1', 'one\n**two**', {}, { issueId: 'I-1', body: 'one\n**two**' }],
+    ['I-2', 'second', { parentId: 'P9' }, { issueId: 'I-2', body: 'second', parentId: 'P9' }],
+  ]);
+  // neither the session nor anything holding the host's own token may press Send
+  const asSession = await fetch(`${base}/__api/sessions/${s.id}/action/answer`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` }, body: JSON.stringify({ actionId: card.id, value: 'send' }) });
+  expect(asSession.status).toBe(403);
+  const asTab = await person('POST', '/__api/ext/presser/tool/press', { args: { id: s.id, actionId: card.id } });
+  expect(asTab.json.ok).toBe(false);
+  expect(JSON.stringify(asTab.json)).toContain('only a person can answer this card');
+  // nor rewrite the card, or take another session's name
+  const patched = await fetch(`${base}/__api/sessions/${s.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` }, body: JSON.stringify({ action: { ...card, outboundBatch: [] } }) });
+  expect(patched.status).toBe(403);
+  const other = await newSession('batch-other');
+  expect((await fileBatch(other, [item('I-1', 'x')], s.id)).status).toBe(403);
+  expect(toolCalls.length).toBe(0);
+  for (const items of [[], [0, 0], [7], [-1], ['0'], 'all']) expect((await answer(s.id, { actionId: card.id, value: 'send', items })).status).toBe(400);
+  expect((await answer(s.id, { actionId: card.id, value: 'deny' })).status).toBe(200);
+  expect(toolCalls.length).toBe(0);
+  expect(await cardOf(s.id)).toBe(null);
+}, 60_000);
+
+test('Send makes exactly the ticked calls once, in order, past a failure, with one report', async () => {
+  const s = await newSession('batch-send');
+  toolCalls.length = 0;
+  await fileBatch(s, [item('I-1', 'a'), item('BROKEN', 'b'), item('I-3', 'c'), item('I-4', 'd')]);
+  const card = await cardOf(s.id);
+  const clicks = await Promise.all([1, 2, 3].map(() => answer(s.id, { actionId: card.id, value: 'send', items: [3, 0, 1] })));
+  expect(clicks.map((c) => c.status).sort()).toEqual([202, 409, 409]);
+  const line = await report(s.id, '1 failed');
+  expect(toolCalls.map((t) => t.args)).toEqual([{ issueId: 'I-1', body: 'a' }, { issueId: 'BROKEN', body: 'b' }, { issueId: 'I-4', body: 'd' }]);
+  for (const t of ['approved 3 of 4', '2 sent', 'to I-1 — SENT', 'to BROKEN — FAILED: no such issue', 'to I-3 — NOT SENT', 'to I-4 — SENT']) expect(line).toContain(t);
+  expect(await cardOf(s.id)).toBe(null);
+}, 60_000);
+
+test('a batch with any item that cannot work files no card and says which', async () => {
+  const s = await newSession('batch-bad');
+  const bad = async (it: unknown) => {
+    const r = await fileBatch(s, [item('I-1', 'ok'), it]);
+    expect(r.status).toBe(400);
+    expect(await cardOf(s.id)).toBe(null);
+    return r.json.error as string;
+  };
+  expect(await bad({ server: 'fakevendor', tool: 'list_issues', args: {} })).toContain('item 2: "list_issues" does not send');
+  expect(await bad({ server: 'nope', tool: 'save_comment', args: {} })).toContain('no connected server');
+  expect(await bad({ server: 'fakevendor', tool: 'save_comment', args: { issueId: 'I-2' } })).toContain('missing required argument(s): body');
+  expect(await bad({ server: 'fakevendor', tool: 'post_nothing', args: {} })).toContain('no tool');
+  expect(await bad({ server: 'ext-missing', tool: 'send_x', args: {} })).toContain('not loaded');
+  expect(await bad(item('I-1', 'ok'))).toContain('the same message as item 1');
+}, 60_000);
+
+test('a new card never drops a pending one: outbound cards queue, and come back after a question', async () => {
+  const s = await newSession('batch-queue');
+  toolCalls.length = 0;
+  await fileBatch(s, [item('Q-1', 'a')]);
+  const first = await cardOf(s.id);
+  await fileBatch(s, [item('Q-2', 'b')]);
+  await fileBatch(s, [item('Q-2', 'b')]); // the same again is not a second card
+  expect((await cardOf(s.id)).id).toBe(first.id);
+  await person('POST', `/__api/sessions/${s.id}/action`, { prompt: 'Quick question?', buttons: [{ label: 'Yes', value: 'yes' }] });
+  const q = await cardOf(s.id);
+  expect(q.prompt).toBe('Quick question?');
+  const wire = (await person('GET', '/__api/sessions')).json.find((x: any) => x.id === s.id);
+  expect([wire.actionQueued, wire.actionQueue]).toEqual([2, undefined]);
+  expect((await answer(s.id, { actionId: first.id, value: 'send' })).status).toBe(409); // not the card on screen
+  await person('POST', `/__api/sessions/${s.id}/action/dismiss`, { actionId: q.id });
+  expect((await cardOf(s.id)).id).toBe(first.id);
+  await answer(s.id, { actionId: first.id, value: 'send' });
+  await report(s.id, 'Q-1');
+  const second = await cardOf(s.id);
+  expect(second.outboundBatch[0].to).toBe('Q-2');
+  await answer(s.id, { actionId: second.id, value: 'deny' });
+  expect(await cardOf(s.id)).toBe(null);
+  expect(toolCalls.map((t) => t.args.issueId)).toEqual(['Q-1']);
+}, 60_000);
+
+test('a host restart in the middle of a batch sends nothing twice and reports what happened', async () => {
+  const s = await newSession('batch-restart');
+  toolCalls.length = 0;
+  await fileBatch(s, [item('R-1', 'a'), item('SLOW', 'b'), item('R-3', 'c')]);
+  const card = await cardOf(s.id);
+  expect((await answer(s.id, { actionId: card.id, value: 'send' })).status).toBe(202);
+  await until(async () => toolCalls.some((t) => t.args.issueId === 'SLOW'));
+  host.kill('SIGKILL');
+  await new Promise((r) => (host.exitCode !== null || host.signalCode ? r(null) : host.once('exit', r)));
+  await startHost();
+  const line = await report(s.id, 'restarted');
+  for (const t of ['to R-1 — SENT', 'to SLOW — UNKNOWN', 'to R-3 — NOT SENT']) expect(line).toContain(t);
+  expect(await cardOf(s.id)).toBe(null);
+  expect((await answer(s.id, { actionId: card.id, value: 'send' })).status).toBe(409);
+  expect(toolCalls.map((t) => t.args.issueId)).toEqual(['R-1', 'SLOW']);
+  expect(fs.readdirSync(path.join(dir, 'outbound-runs'))).toEqual([]);
+}, 90_000);
 
 test("the /mcp panel shows the host's grant as connected, not the CLI's stale twin", async () => {
   const list = await person('GET', '/__api/mcp/servers?force=1');

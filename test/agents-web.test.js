@@ -82,7 +82,7 @@ test('Rail (he): the צוות section sits below the sessions and above archived
   prefs.setPrefs({ language: 'en' });
 });
 
-test('Rail (en): a work session born from an agent wears its emoji + name chip; free sessions keep the dot', () => {
+test('Rail (en): a work session born from an agent wears its emoji and name; free sessions have no face', () => {
   prefs.setPrefs({ language: 'en' });
   const html = mountRail();
   expect(html).toContain('Team');
@@ -94,7 +94,7 @@ test('Rail (en): a work session born from an agent wears its emoji + name chip; 
   expect(html.slice(avatar, avatar + 400)).toContain('📣');
   // UX1: … and says whose job it is, linking back to the agent
   expect(html).toContain('data-row-agent="marketing-lead"');
-  expect(html).toMatch(/data-row-agent="marketing-lead"[^>]*>Marketing Lead</);
+  expect(html).toMatch(/data-row-agent="marketing-lead"[^>]*>[\s\S]{0,400}?Marketing Lead</);
   const freeRow = html.slice(html.indexOf('free one') - 600, html.indexOf('free one'));
   expect(freeRow).not.toContain('data-agent-avatar');
 });

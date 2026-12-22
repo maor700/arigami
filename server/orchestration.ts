@@ -8,6 +8,8 @@
 // be tied to this session (or nobody else could own it).
 import fs from 'node:fs';
 import path from 'node:path';
+import { safeReadFile, safeReadInside } from './lib/safe-fs.js';
+import * as taint from './lib/taint.js';
 
 export const MAX_PLAN_BYTES = 256 * 1024;
 
@@ -34,13 +36,20 @@ export function planBelongsTo(plan: any, s: { id: string; folderId?: string | nu
   return named.some((sid: string) => childIds.has(sid));
 }
 
-function readPlanFile(file: string): { plan: unknown; planError?: string } {
+/**
+ * The plan is returned over the API, to a restricted parent too. A restricted session's is read only from a folder it was
+ * given (lib/taint.ts records that at launch), as a plain single-link file; a Full session's may be a link. Neither can
+ * hang the host (a fifo) or make it read more than the cap.
+ */
+function readPlanFile(file: string, s: { id: string; profile?: unknown }): { plan: unknown; planError?: string } {
   try {
-    const raw = fs.readFileSync(file, 'utf8');
-    if (raw.length > MAX_PLAN_BYTES) return { plan: null, planError: `${path.basename(file)} too large` };
+    const raw = (s.profile
+      ? safeReadInside(file, MAX_PLAN_BYTES, (at) => taint.writersOf(path.dirname(at)).has(s.id))
+      : safeReadFile(fs.realpathSync(file), MAX_PLAN_BYTES)).toString('utf8');
     return { plan: JSON.parse(raw) };
   } catch (e) {
     const error = e instanceof Error ? e : new Error(String(e));
+    if ((error as NodeJS.ErrnoException).code === 'ETOOBIG') return { plan: null, planError: `${path.basename(file)} too large` };
     return { plan: null, planError: /ENOENT/.test(error.message) ? 'no ORCHESTRATION.json yet' : error.message };
   }
 }
@@ -53,13 +62,13 @@ function readPlanFile(file: string): { plan: unknown; planError?: string } {
  */
 export function resolvePlan(
   dir: string,
-  s: { id: string; folderId?: string | null },
+  s: { id: string; folderId?: string | null; profile?: unknown },
   opts: { childIds?: Set<string>; sharedCwd?: boolean } = {},
 ): { plan: unknown; planError?: string; file?: string } {
   const own = planFileFor(dir, s.id);
-  if (fs.existsSync(own)) return { ...readPlanFile(own), file: own };
+  if (fs.existsSync(own)) return { ...readPlanFile(own, s), file: own };
   const shared = path.join(dir, 'ORCHESTRATION.json');
-  const r = readPlanFile(shared);
+  const r = readPlanFile(shared, s);
   if (!r.plan) return r;
   const belongs = planBelongsTo(r.plan, s, opts.childIds);
   if (belongs === true || (belongs === null && !opts.sharedCwd)) return { ...r, file: shared };

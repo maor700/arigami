@@ -48,7 +48,7 @@ test.skipIf(!chrome || !built)('the vault card: a locked vault is said and Fill 
   //    month (into the select, inert afterwards) land with no tap, within seconds; the ambiguous phone waits for the owner
   expect(o.fill2).toMatchObject({ status: 'filled', field: 'cvv' });
   expect(o.fill2Ms).toBeLessThan(10_000);
-  expect(o.page2).toEqual({ cvv: '321', masked: 'disc' });
+  expect(o.page2).toEqual({ cvv: 'cvv-321', masked: 'disc' });
   expect(o.fillCard).toMatchObject({ status: 'filled', field: 'card_number' });
   expect(o.fillExp).toMatchObject({ status: 'filled', field: 'expiry' });
   expect(o.pageCard).toEqual({ cn: '4111111111111111', month: '3', inert: true });
@@ -111,5 +111,5 @@ test.skipIf(!chrome || !built)('the vault card: a locked vault is said and Fill 
   // 7. B's socket is cut too: its tap lands over HTTP, the agent hears "filled", and the card settles itself on the answer
   expect(o.fill7).toMatchObject({ status: 'filled', field: 'cvv' });
   expect(o.bDone).toMatchObject({ done: 'filled', buttons: 0 });
-  expect(o.page7).toBe('321');
+  expect(o.page7).toBe('cvv-321');
 }, 280_000);

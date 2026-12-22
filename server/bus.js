@@ -71,6 +71,8 @@ wss.on('connection', async (ws, req) => {
   });
   // dynamic import breaks the state ⇄ bus import cycle
   const { listSessionsForWire, listListeners, listFolders, getSession, toWireSession } = await import('./state.js');
+  const { listStates } = await import('./own-states.js');
+  const { listSections } = await import('./sections.js');
   let triggers = [];
   let pending = [];
   let queue = { autoplay: false, maxConcurrent: 3 };
@@ -79,7 +81,7 @@ wss.on('connection', async (ws, req) => {
     ({ triggers, pending, queue } = t.snapshot());
   } catch {}
   if (ws.wire < WIRE_V2) {
-    const rest = { listeners: listListeners(), folders: listFolders(), triggers, pending, queue };
+    const rest = { listeners: listListeners(), folders: listFolders(), states: listStates(), sections: listSections(), triggers, pending, queue };
     try { ws.send(JSON.stringify({ type: 'state', sessions: listSessionsForWire({ archived: true }), ...rest })); } catch {}
     return;
   }
@@ -91,7 +93,7 @@ wss.on('connection', async (ws, req) => {
   const chat = await openChatGap(q, getSession);
   // Everything below is computed in one synchronous step after the last await,
   // so the replay is never older than a broadcast this socket already got.
-  const rest = { listeners: listListeners(), folders: listFolders(), triggers, pending, queue };
+  const rest = { listeners: listListeners(), folders: listFolders(), states: listStates(), sections: listSections(), triggers, pending, queue };
   const since = q?.has('since') ? tracker.since(q.get('since'), q.get('boot')) : { full: true };
   const stamp = { v: WIRE_V2, rev: tracker.rev, boot: tracker.boot };
   const msg = since.full
@@ -115,7 +117,7 @@ async function openChatGap(q, getSession) {
   if (!open || !Number.isInteger(seq) || seq < 0 || !getSession(open)) return null;
   try {
     const claude = await import('./claude.js');
-    const events = claude.getChat(open, seq);
+    const events = claude.chatSince(open, seq);
     if (!Array.isArray(events) || events.length > GAP_MAX_EVENTS) return null;
     const clip = Math.max(0, Number(q.get('clip')) || 0);
     return { sessionId: open, since: seq, events: clip ? claude.clipEvents(events, clip) : events };

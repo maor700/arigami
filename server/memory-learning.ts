@@ -308,7 +308,7 @@ function droppedToItem(d: Dropped): RunItem {
 
 export function createLearner(deps: Partial<LearnerDeps> = {}) {
   const d: LearnerDeps = {
-    llm: (prompt) => runOneShot(prompt, { engine: hostEngine(), cwd: MEMORY_DIR, timeoutMs: LLM_TIMEOUT_MS, tag: 'memory-learning' }),
+    llm: (prompt) => runOneShot(prompt, { engine: hostEngine(), timeoutMs: LLM_TIMEOUT_MS, tag: 'memory-learning' }),
     now: () => Date.now(),
     memAvailableMb: probeMemAvailableMb,
     config: () => cfg.memory?.learning || { mode: 'auto', minBatch: 40, maxAgeHours: 48, minFreeMb: 600 },

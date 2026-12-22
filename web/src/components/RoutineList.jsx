@@ -18,7 +18,9 @@ import { relTime } from '../lib/time.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
 import * as setupApi from '../lib/setup-api.js';
 import { EngineToggle } from './EngineToggle.jsx';
-import { engineLabel } from '../lib/engines.js';
+import { engineLabel, resolveEngine } from '../lib/engines.js';
+import { ProfilePicker } from './permissions/ProfileBits.jsx';
+import { useBlockedEngines } from '../lib/profiles.js';
 import { Clock, MessageSquare, Play, Plus, Radio, Trash2 } from 'lucide-react';
 import { Button } from './ui/button.jsx';
 import { Input, Textarea } from './ui/input.jsx';
@@ -70,10 +72,12 @@ export function AddRoutineForm({ agent, busy = false, onCreate, onCancel }) {
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [engine, setEngine] = useState(agent.engine || '');
+  const [profile, setProfile] = useState('');
+  const blocked = useBlockedEngines(profile);
   const submit = (e) => {
     e?.preventDefault?.();
     const payload = routinePayload({ kind, value, name, prompt, engine });
-    if (payload) onCreate?.(payload);
+    if (payload) onCreate?.({ ...payload, ...(profile ? { profile } : {}) });
   };
   return (
     <form data-routine-form={agent.slug} onSubmit={submit} className="mb-3 flex flex-col gap-2.5 rounded-lg border border-hair p-3">
@@ -86,10 +90,11 @@ export function AddRoutineForm({ agent, busy = false, onCreate, onCancel }) {
         <Input dir="ltr" data-routine-schedule value={value} onChange={(e) => setValue(e.target.value)} placeholder={t(`agent.routine.form.ph.${kind}`)} aria-label={t('agent.routine.form.schedule')} className="min-w-40 flex-1 text-start font-mono" />
       </div>
       <Input dir="auto" data-routine-name value={name} onChange={(e) => setName(e.target.value)} placeholder={t('agent.routine.form.name')} aria-label={t('agent.routine.form.name')} />
-      <EngineToggle data-routine-engine options={{ engine }} onChange={(o) => setEngine(o.engine || '')} />
+      <EngineToggle data-routine-engine options={{ engine, profile }} onChange={(o) => setEngine(o.engine || '')} />
+      <ProfilePicker value={profile} onChange={setProfile} />
       <Textarea dir="auto" data-routine-prompt rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t('agent.routine.form.prompt', { name: agent.name })} aria-label={t('agent.routine.form.prompt', { name: agent.name })} />
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" variant="primary" data-routine-save disabled={busy || !prompt.trim() || !value.trim()}>{t('agent.routine.form.save')}</Button>
+        <Button type="submit" variant="primary" data-routine-save disabled={busy || !!blocked[resolveEngine(engine)] || !prompt.trim() || !value.trim()}>{t('agent.routine.form.save')}</Button>
         <Button type="button" variant="ghost" onClick={onCancel}>{t('agent.routine.form.cancel')}</Button>
         <span className="min-w-0 text-xs text-muted-foreground">{t('agent.routine.form.hint')}</span>
       </div>

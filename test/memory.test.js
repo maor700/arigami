@@ -359,3 +359,22 @@ test('getMemoryFile on a fresh instance: USER.md/MEMORY.md → empty content (no
   expect(o.other).toEqual({ error: 'no such file' });
   expect(o.esc).toEqual({ error: 'invalid path' });
 });
+
+test('listMemory counts journal tokens, and re-counts a file only when it changes', () => {
+  const dir = tmp();
+  const r = runInChild(
+    "const fs=await import('node:fs');const path=await import('node:path');" +
+      "const m=await import('./server/memory.ts');" +
+      "fs.mkdirSync(m.JOURNAL_DIR,{recursive:true});" +
+      "const f=path.join(m.JOURNAL_DIR,'a.md');" +
+      "fs.writeFileSync(f,'x'.repeat(400));" +
+      "const pick=()=>m.listMemory().find((e)=>e.path.endsWith('a.md')).tokens;" +
+      "const first=pick();const again=pick();" +
+      "fs.writeFileSync(f,'x'.repeat(800));" +
+      "const grown=pick();" +
+      'emit({first,again,grown});',
+    { ARIGAMI_DIR: dir, ARIGAMI_PORT: '' }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual({ first: 100, again: 100, grown: 200 });
+});

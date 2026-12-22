@@ -378,7 +378,7 @@ let running: Promise<any> | null = null;
 export function analyze(): Promise<any> {
   if (running) return running;
   running = (async () => {
-    const text = await runOneShot(ANALYZE_PROMPT, { engine: hostEngine(), cwd: ROOT, timeoutMs: 4 * 60 * 1000, tag: 'skills-analyze' });
+    const text = await runOneShot(ANALYZE_PROMPT, { engine: hostEngine(), cwd: ROOT, tools: 'read', addDirs: [USER_SKILLS_DIR], timeoutMs: 4 * 60 * 1000, tag: 'skills-analyze' });
     const parsed = extractJson(text);
     const record = {
       summaries: parsed.summaries && typeof parsed.summaries === 'object' ? parsed.summaries : {},

@@ -76,3 +76,21 @@ export function filterBaseRefs(refs, query) {
   const q = String(query || '').trim().toLowerCase();
   return q ? (refs || []).filter((r) => r.toLowerCase().includes(q)) : refs || [];
 }
+
+// ---- guide layout ----------------------------------------------------------
+// A file listed by several features renders under the first, later features only link to it, and paths outside the diff are dropped.
+export function guideGroups(features, files) {
+  const byPath = new Map((files || []).map((f) => [f.path, f]));
+  const owner = new Map();
+  const groups = (features || []).map((feature, idx) => {
+    const own = [];
+    const refs = [];
+    for (const p of new Set(Array.isArray(feature?.files) ? feature.files : [])) {
+      if (!byPath.has(p)) continue;
+      if (owner.has(p)) refs.push({ path: p, owner: owner.get(p) });
+      else { owner.set(p, idx); own.push(byPath.get(p)); }
+    }
+    return { idx, feature, files: own, refs };
+  });
+  return { groups, rest: (files || []).filter((f) => !owner.has(f.path)) };
+}

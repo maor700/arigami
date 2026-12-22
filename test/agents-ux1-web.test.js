@@ -187,9 +187,8 @@ test('the rail marks one thing: with the agent surface open the agent row is sel
     onOpenSetup: noop, onArchive: noop, onRestore: noop, onRestart: noop, onDelete: noop, onEdit: noop,
     config: { defaultCwd: '/tmp/ws' }, conn: 'open', onOpenAgent: noop, ...extra,
   });
-  // A selected row (session or agent) is the one wearing the selected fill
-  // (redesign: `row-selected` — neutral fill + a 2px accent bar on the start edge).
-  const selectedRows = (html) => (html.match(/\brow-selected\b/g) || []).length;
+  // A selected agent wears `row-selected`; a selected session is the one that says aria-current.
+  const selectedRows = (html) => (html.match(/\brow-selected\b|aria-current="true"/g) || []).length;
   const onSession = render(React.createElement(Rail, railProps()));
   expect(selectedRows(onSession)).toBe(1); // the work session, alone
   const onSurface = render(React.createElement(Rail, railProps({ agentOpen: 'nili' })));

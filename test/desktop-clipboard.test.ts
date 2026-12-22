@@ -10,6 +10,7 @@ import { findChromeBin } from '../server/lib/platform.ts';
 import { tmpDir } from './_tmp.js';
 
 const chrome = findChromeBin();
+const CHROME_MS = 90_000;
 let out: any = null;
 
 beforeAll(() => {
@@ -22,14 +23,31 @@ beforeAll(() => {
      const { spawn } = await import('node:child_process');
      const fs = await import('node:fs'); const path = await import('node:path');
      const html = '<textarea id=t>hello world</textarea><p id=p>copy me please</p><input id=pw type=password value=secret>';
-     const proc = spawn(${JSON.stringify(chrome)}, ['--headless=new', '--user-data-dir=${prof}', '--remote-debugging-port=0', '--no-first-run', 'data:text/html,' + encodeURIComponent(html)], { stdio: 'ignore' });
-     let port = null;
-     for (let i = 0; i < 100 && !port; i++) { try { port = Number(fs.readFileSync(path.join(${JSON.stringify(prof)}, 'DevToolsActivePort'), 'utf8').split('\\n')[0]); } catch {} await new Promise(r => setTimeout(r, 100)); }
-     let ws = null;
-     for (let i = 0; i < 50 && !ws; i++) { const tabs = await listTabs('', port); ws = tabs.find(t => t.type === 'page' && t.url.startsWith('data:'))?.webSocketDebuggerUrl; if (!ws) await new Promise(r => setTimeout(r, 100)); }
+     const proc = spawn(${JSON.stringify(chrome)}, ['--headless=new', '--no-sandbox', '--user-data-dir=${prof}', '--remote-debugging-port=0', '--no-first-run', 'data:text/html,' + encodeURIComponent(html)], { stdio: ['ignore', 'ignore', 'pipe'] });
+     let said = '', gone = null;
+     proc.stderr.on('data', (d) => { said = (said + d).slice(-3000); });
+     proc.on('error', (e) => { gone = String(e); });
+     proc.on('exit', (code, signal) => { gone = 'exit code ' + code + (signal ? ', ' + signal : ''); });
+     const drained = new Promise((r) => proc.stderr.on('close', r));
+     const t0 = Date.now();
+     // A cold Chrome can need many seconds on a busy runner. A Chrome that is gone never comes up.
+     const until = async (what, fn) => {
+       for (;;) {
+         const v = await fn();
+         if (v) return v;
+         const late = Date.now() - t0 > ${CHROME_MS};
+         if (gone) await Promise.race([drained, new Promise(r => setTimeout(r, 1000))]); // its last words; a helper process may hold the pipe open
+         if (gone || late) throw new Error('Chrome: no ' + what + ' after ' + (Date.now() - t0) + ' ms (' + (gone || 'still running') + '). The end of its stderr:\\n' + (said.trim() || '(empty)'));
+         await new Promise(r => setTimeout(r, 100));
+       }
+     };
+     try {
+     // whole only with its second line, the browser's path
+     const port = await until('DevTools port', () => { try { const [p, at] = fs.readFileSync(path.join(${JSON.stringify(prof)}, 'DevToolsActivePort'), 'utf8').split('\\n'); return at && Number(p); } catch { return null; } });
+     const ws = await until('page', async () => (await listTabs('', port)).find(t => t.type === 'page' && t.url.startsWith('data:'))?.webSocketDebuggerUrl);
      const ev = (e) => cdpCall(ws, 'Runtime.evaluate', { expression: e, returnByValue: true }).then(r => r.result.value);
      // the target is listed before the document is parsed on a slow runner — wait for the field to exist
-     for (let i = 0; i < 100; i++) { if (await ev("document.readyState === 'complete' && !!document.getElementById('t')").catch(() => false)) break; await new Promise(r => setTimeout(r, 100)); }
+     await until('document', () => ev("document.readyState === 'complete' && !!document.getElementById('t')").catch(() => false));
      // paste: cursor after "hello"
      await ev("const t = document.getElementById('t'); t.focus(); t.setSelectionRange(5, 5); true");
      await dc.insertAt(port, ' big');
@@ -45,12 +63,14 @@ beforeAll(() => {
      const pwSel = await dc.selectionAt(port);
      let noBrowser = null; try { await dc.selectionAt(null); } catch (e) { noBrowser = e.message; }
      await cdpCall((await (await fetch('http://127.0.0.1:' + port + '/json/version')).json()).webSocketDebuggerUrl, 'Browser.close', {}).catch(() => {});
-     emit({ afterPaste, fieldSel, pageSel, pwSel, noBrowser });`,
-    { ARIGAMI_DIR: path.join(sandbox, 'host'), ARIGAMI_STATE_FILE: path.join(sandbox, 'host', 'state.json') }
+     emit({ afterPaste, fieldSel, pageSel, pwSel, noBrowser });
+     } finally { try { proc.kill(); } catch {} }`,
+    { ARIGAMI_DIR: path.join(sandbox, 'host'), ARIGAMI_STATE_FILE: path.join(sandbox, 'host', 'state.json') },
+    { timeout: CHROME_MS + 20_000 }
   );
   if (!r.ok) throw new Error(r.error);
   out = r.out[0];
-}, 60_000);
+}, CHROME_MS + 30_000);
 
 test.skipIf(!chrome)('paste inserts at the cursor of the focused field', () => {
   expect(out.afterPaste).toBe('hello big world');

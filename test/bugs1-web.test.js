@@ -69,7 +69,7 @@ test('B18: diff code rows are forced LTR (the cockpit document is RTL in Hebrew)
 
 test('B5: the rail scrolls the selected session row into view', () => {
   const rail = src('components/Rail.jsx');
-  expect(rail).toContain("'data-session-row': session.id");
+  expect(src('components/rail/SessionRow.jsx')).toContain('data-session-row={session.id}');
   expect(rail).toMatch(/querySelector\(`\[data-session-row="\$\{selectedId\}"\]`\)/);
   expect(rail).toContain("scrollIntoView({ block: 'nearest' })");
 });
@@ -78,8 +78,8 @@ test('B26: phone-sized inputs are 16px (no iOS auto-zoom), desktop keeps the com
   const sv = src('components/Composer.jsx'); // the composer moved out of SessionView (chat redesign)
   expect(sv).toMatch(/resize-none bg-transparent[^"]*text-\[16px\][^"]*sm:text-\[14px\]/);
   expect(sv).not.toMatch(/resize-none bg-transparent[^"]*text-\[11\.5px\]/);
-  const rail = src('components/Rail.jsx');
-  expect(rail).toMatch(/className="ps-8 pe-8 text-base sm:text-sm"/); // the rail search field: 16px on a phone
+  const rail = src('components/rail/RailSearch.jsx');
+  expect(rail).toMatch(/className="ps-8 pe-9 text-base sm:text-sm"/); // the rail search field: 16px on a phone
 });
 
 // ---- LOW batch ---------------------------------------------------------------
@@ -98,10 +98,9 @@ test('B1/B7/B21/B31: known statuses get a locale label, custom ones pass through
   prefs.setPrefs({ language: 'en' });
   expect(statusLabel('In Progress')).toBe('In progress');
   // every surface that showed the raw string now goes through statusLabel
-  expect(src('components/Rail.jsx')).toContain("statusLabel(session.status)");
-  expect(src('components/Rail.jsx')).toContain('label={statusLabel(sec.label)}');
-  expect(src('components/Rail.jsx')).toContain('[statusLabel(controller.status)');
-  expect(src('components/SessionView.jsx')).toContain('statusLabel(session.status || cState)');
+  expect(src('components/rail/SessionRow.jsx')).toContain("statusLabel(session.status)");
+  expect(src('components/Rail.jsx')).toContain('label={statusLabel(g.label)}');
+  expect(src('components/side/cards.jsx')).toContain('statusLabel(session.status)');
 });
 
 test('B4/B22: Hebrew gets a gap between number and unit; dates follow the UI language', async () => {
@@ -122,7 +121,7 @@ test('B4/B22: Hebrew gets a gap between number and unit; dates follow the UI lan
   expect(tm.untilTime(Date.now() + (86 * 60 + 5) * 1000)).toBe('1h 26m');
   expect(tm.fmtDateTime(d)).toBe(d.toLocaleString('en-US'));
   // the raw toLocaleString() calls are gone from the surfaces the audit listed
-  for (const f of ['components/BrainView.jsx', 'components/Launcher.jsx', 'components/Rail.jsx', 'components/MergeCard.jsx', 'components/ChangesTab.jsx', 'components/settings/Automation.jsx', 'components/settings/Channels.jsx']) {
+  for (const f of ['components/BrainView.jsx', 'components/Launcher.jsx', 'components/Rail.jsx', ...fs.readdirSync(path.join(ROOT, 'web/src/components/rail')).map((f) => `components/rail/${f}`), 'components/MergeCard.jsx', 'components/ChangesTab.jsx', 'components/settings/Automation.jsx', 'components/settings/Channels.jsx']) {
     expect(src(f)).not.toMatch(/\.toLocale(?:Date)?String\(\)/);
   }
 });
@@ -137,19 +136,19 @@ test('B24: the skill page drops the YAML frontmatter before rendering', async ()
 });
 
 test('B2/B3/B6/B9/B12/B13/B15/B27/B36: wiring', () => {
-  expect(src('components/TabBar.jsx')).toContain("tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')");
+  expect(src('components/session/tabs.js')).toContain("tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')");
   expect(src('locales/he/dialogs.js')).not.toContain('ניצול שנוצל');
   expect(src('locales/he/chat.js')).not.toContain('מקומט');
   expect(src('components/Launcher.jsx')).toMatch(/value=\{cwd\}\s+dir="ltr"/);
   expect(src('components/TabBar.jsx')).toMatch(/value=\{url\}\s+dir="ltr"/);
-  expect(src('components/SessionView.jsx')).toContain("['he', t('rail.hebrew')]");
+  expect(src('components/side/Brief.jsx')).toContain("['he', 'rail.hebrew']");
   expect(src('locales/he/rail.js')).toContain("'rail.hebrew': 'עברית'");
-  expect(src('components/ScreenSidePanel.jsx')).toContain("status !== 'connected' && own !== false");
+  expect(src('components/side/MachineCard.jsx')).toContain('{own && inSight && word &&');
   expect(src('App.jsx')).toContain("if (ctx.railOpen) { e.preventDefault(); setRailOpen(false); return; }");
   expect(src('App.jsx')).toMatch(/useEffect\(\(\) => \{ setRailOpen\(false\); \}, \[selectedId/);
   expect(src('components/ChangesTab.jsx')).toContain("const noRepo = !loading && data?.emptyReason === 'no-repo';");
   expect(src('components/ChangesTab.jsx')).toContain('{!noRepo && (\n          <Tabs value={changesMode}');
   expect(src('components/ChangesTab.jsx')).toContain('{noRepo ? null : desktop ? (');
-  expect(src('components/Rail.jsx')).not.toContain("if (!kids.length) api.del(`/folders/");
-  expect(src('components/Rail.jsx')).toContain("setFolderDialog({ type: 'delete', folder, kids: folderKids.get(folder.id) || [] })");
+  expect(src('components/rail/RailMenu.jsx')).not.toContain('api.del(`/folders');
+  expect(src('components/rail/RailMenu.jsx')).toContain("onSelect={() => openDialog({ type: 'delete', folder, kids })}");
 });

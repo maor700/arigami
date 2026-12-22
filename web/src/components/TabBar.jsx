@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, FolderTree, Menu, Plus, Diff, X } from 'lucide-react';
+import { ArrowUpRight, Bot, ChevronDown, FolderTree, MessageSquare, PanelRight, Plus, Diff, X } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { tabSrc } from '../lib/hostUrl.js';
 import { useStore } from '../lib/store.js';
 import { extTabItems } from '../lib/ext.js';
-import { Dot } from './ui.jsx';
 import { Truncate } from './Truncate.jsx';
 import { useT } from '../lib/i18n.js';
 import { Button } from './ui/button.jsx';
@@ -13,6 +12,8 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.jsx';
 import { Tip } from './ui/tooltip.jsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu.jsx';
 import { useIsDesktop } from '../lib/useMedia.js';
+import { canSitBeside, isExternal, setSide } from '../lib/side.js';
+import { tabLabel } from './session/tabs.js';
 
 function Badge({ badge }) {
   if (badge == null || badge === '') return null;
@@ -33,15 +34,6 @@ function Badge({ badge }) {
   if (kind === 'external') return <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-label="external" />;
   const text = obj ? (obj.text ?? obj.count ?? obj.value ?? '') : badge;
   return <span className="shrink-0 rounded-sm bg-muted px-1 text-2xs tabular-nums text-muted-foreground">{String(text)}</span>;
-}
-
-function isExternal(tab) {
-  return (
-    tab.external === true ||
-    tab.badge === 'external' ||
-    tab.badge === '↗' ||
-    (typeof tab.badge === 'object' && tab.badge?.type === 'external')
-  );
 }
 
 // The "+" popover: a URL tab (the bar's own address field) or any tab an active
@@ -155,9 +147,27 @@ function AddTabForm({ sessionId, onClose }) {
   );
 }
 
-// `embedded`: the bar sits under another header that already carries the
-// mobile hamburger (the agent page) — skip it here.
-export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivate, addOpen, setAddOpen, embedded = false }) {
+/** The icon on a tab that shows it beside the chat. With a keyboard, the "+" of the side offers the same tabs. */
+function PinTab({ tab, side }) {
+  const t = useT();
+  return (
+    <Tip label={t('side.showHere')}>
+      <span
+        role="button"
+        tabIndex={-1}
+        data-tab-pin={tab.id}
+        aria-label={t('side.showHere')}
+        onClick={(e) => { e.stopPropagation(); side.pin(tab.id); }}
+        className="-me-1 ms-0.5 hidden size-5 items-center justify-center rounded-sm text-muted-foreground group-hover:inline-flex hover:bg-muted hover:text-foreground"
+      >
+        <PanelRight className="size-3.5 rtl:-scale-x-100" />
+      </span>
+    </Tip>
+  );
+}
+
+// `side`: what sits beside the chat (side/useSide.js), or null where there is no room for it.
+export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivate, addOpen, setAddOpen, side = null }) {
   const t = useT();
   const isDesktop = useIsDesktop();
   const tabs = tabsProp?.length
@@ -165,9 +175,6 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
     : session.tabs?.length
       ? session.tabs
       : [{ id: '__session', type: 'session' }];
-  const color = session.color || '#c4c4c4';
-  const awaiting =
-    /review/i.test(session.status || '') || session.claude?.state === 'awaiting-input';
 
   const activate = (tab) => {
     if (isExternal(tab) && tab.url) {
@@ -220,15 +227,6 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
     stripRef.current?.querySelector('[data-add-tab]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     setAddOpen?.(true);
   };
-  const tabLabel = (tab) =>
-    tab.type === 'session'
-      ? tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')
-      : tab.type === 'changes'
-        ? tab.title || t('rail.tabChanges')
-        : tab.type === 'orchestration'
-          ? tab.title || t('rail.tabOrchestration')
-          : tab.title || tab.type;
-
   // The tab itself: hairline row, the active one carries a 2px neutral
   // underline (tabs are navigation, not the primary action).
   const tabCls = (active) =>
@@ -238,20 +236,6 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
 
   return (
     <div className="relative z-10 flex h-11 coarse:h-[calc(2.75rem+1px)] shrink-0 items-stretch border-b border-border bg-background ps-1 pe-2 md:ps-3">
-      {/* mobile: hamburger opens the rail drawer (there's no separate top bar
-          over a session — this row is the top bar) */}
-      {!embedded && (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={t('rail.openSessions')}
-          onClick={() => window.dispatchEvent(new CustomEvent('host:open-rail'))}
-          className="me-1 shrink-0 self-center text-muted-foreground md:hidden"
-        >
-          <Menu />
-        </Button>
-      )}
-
       <div
         ref={stripRef}
         role="tablist"
@@ -260,6 +244,7 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
           const isSession = tab.type === 'session';
+          const pinnable = side && canSitBeside(tab);
           return (
             <div
               key={tab.id}
@@ -267,6 +252,13 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
               tabIndex={0}
               aria-selected={active}
               data-tab-active={active ? '1' : '0'}
+              draggable={pinnable || undefined}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'copy';
+                e.dataTransfer.setData('text/plain', tabLabel(tab));
+                setTimeout(() => setSide({ drag: tab.id })); // a drop zone that appears during dragstart ends the drag in Chrome
+              }}
+              onDragEnd={() => setSide({ drag: null })}
               onClick={() => activate(tab)}
               onKeyDown={(e) => {
                 if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
@@ -275,44 +267,26 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
                 }
               }}
               // phones: the Session tab stays pinned while the other tabs scroll under it
-              className={`${tabCls(active)} ${isSession ? 'sticky start-0 z-[1] min-w-[7.5rem] bg-background md:relative md:z-auto md:bg-transparent md:min-w-[4rem] md:flex-[0_1_auto]' : ''}`}
+              className={`${tabCls(active)} ${isSession ? 'sticky start-0 z-[1] bg-background md:relative md:z-auto md:bg-transparent md:min-w-0 md:flex-[0_1_auto]' : ''}`}
             >
-              {isSession ? (
-                <>
-                  <Dot color={color} size={8} />
-                  <Truncate text={tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')} className="min-w-0" />
-                  {awaiting && <span className="pulse-yellow size-1.5 shrink-0 rounded-full bg-warn" aria-hidden="true" />}
-                </>
-              ) : tab.type === 'changes' ? (
-                <>
-                  <Diff className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="shrink-0">{tab.title || t('rail.tabChanges')}</span>
-                </>
-              ) : tab.type === 'orchestration' ? (
-                <>
-                  <FolderTree className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="shrink-0">{tab.title || t('rail.tabOrchestration')}</span>
-                </>
-              ) : (
-                <>
+              {tab.type === 'changes' && <Diff className="size-3.5 shrink-0 text-muted-foreground" />}
+              {tab.type === 'subagent' && <Bot className="size-3.5 shrink-0 text-muted-foreground" />}
+              {tab.color && <span className="size-3 shrink-0 rounded-[3px]" style={{ background: tab.color }} />}
+              <Truncate text={tabLabel(tab)} className={isSession ? 'min-w-0' : 'max-w-[8.75rem]'} />
+              <Badge badge={tab.badge} />
+              {pinnable && <PinTab tab={tab} side={side} />}
+              {!isSession && !tab.builtIn && tab.type !== 'changes' && (
+                <Tip label={t('rail.closeTab')}>
                   <span
-                    className="size-3 shrink-0 rounded-[3px]"
-                    style={{ background: tab.color || 'var(--hb-faint)' }}
-                  />
-                  <Truncate text={tab.title || tab.type} className="max-w-[8.75rem]" />
-                  <Badge badge={tab.badge} />
-                  <Tip label={t('rail.closeTab')}>
-                    <span
-                      role="button"
-                      tabIndex={-1}
-                      aria-label={t('rail.closeTab')}
-                      onClick={(e) => closeTab(e, tab)}
-                      className="-me-1 ms-0.5 hidden size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground group-hover:inline-flex coarse:inline-flex coarse:size-10"
-                    >
-                      <X className="size-3.5" />
-                    </span>
-                  </Tip>
-                </>
+                    role="button"
+                    tabIndex={-1}
+                    aria-label={t('rail.closeTab')}
+                    onClick={(e) => closeTab(e, tab)}
+                    className="-me-1 ms-0.5 hidden size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground group-hover:inline-flex coarse:inline-flex coarse:size-10"
+                  >
+                    <X className="size-3.5" />
+                  </span>
+                </Tip>
               )}
             </div>
           );
@@ -355,11 +329,13 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
                 onSelect={() => activate(tab)}
               >
                 {tab.type === 'session' ? (
-                  <Dot color={color} size={8} />
+                  <MessageSquare />
                 ) : tab.type === 'changes' ? (
                   <Diff />
                 ) : tab.type === 'orchestration' ? (
                   <FolderTree />
+                ) : tab.type === 'subagent' ? (
+                  <Bot />
                 ) : (
                   <span className="size-3 shrink-0 rounded-[3px]" style={{ background: tab.color || 'var(--hb-faint)' }} />
                 )}

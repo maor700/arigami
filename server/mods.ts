@@ -16,12 +16,16 @@
 // Any other event a mod registers is never fired here; it is reported once per load (unsupported()).
 //
 // The `$` subset: plugin, env, http, fs, process, store, session, clock, ui (log/toast/notice → a chat card).
+// A RESTRICTED session, and a folder one wrote: `process` and `fs` throw, `env` is the session's own only
+// — the mod runs on the host here, and a program, a link or a fifo in that folder is the session's (a Claude session's mods run
+// in its sandbox). A tool.call hook that fails on that, with no .catch, refuses the call: its check did not happen.
 // Calling anything else throws "… is not available in Arigami's mods runtime", so a mod never fails open silently.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { ARIGAMI_DIR } from './lib/instance.js';
+import * as taint from './lib/taint.js';
 import { extensionMods, type ExtMod } from './extensions.js';
 
 export const SUPPORTED_EVENTS = ['tool.call', 'prompt.submit', 'session.start'];
@@ -36,7 +40,9 @@ const AFTER_NEXT_WAIT_MS = 20_000;
 type Hook = ($: any, e: any, next: Next) => Promise<any>;
 type Next = ((e: any) => Promise<any>) & { called: boolean; error?: { kind: string; message: string }; signal: AbortSignal; origin: { plugin: string; tier: string }; budget: { ms: number; remainingMs: number } };
 interface Registration { mod: string; event: string; matcher: Record<string, unknown> | null; hook: Hook; onError: Hook | null }
-interface SessionCtx { id: string; cwd: string; env: Record<string, string>; card: (mod: string, text: string) => void }
+interface SessionCtx { id: string; cwd: string; env: Record<string, string>; card: (mod: string, text: string) => void;
+  /** why the host may not touch `at` (a path) for this session; null: it may */
+  refuse?: (at: string) => string | null }
 interface Loaded { regs: Registration[]; unsupported: string[]; mtime: number; started: boolean }
 
 // ---------------------------------------------------------------------------
@@ -115,11 +121,16 @@ const strict = <T extends object>(ns: string, impl: T): T =>
   new Proxy(impl, { get: (t: any, k) => (typeof k === 'symbol' || k in t ? t[k] : () => unavailable(`${ns}.${String(k)}`)) });
 
 export function makeApi(ctx: SessionCtx, mod: ExtMod | { name: string; dir: string }): any {
-  const inCwd = (p: string) => path.resolve(ctx.cwd, p);
+  const refuse = ctx.refuse || ((at: string) => (taint.isTreeTainted(at, { recordedOnly: true }) ? 'a restricted session wrote this folder' : null));
+  const at = (what: string, p = '.') => {
+    const real = path.resolve(ctx.cwd, p), why = refuse(ctx.cwd) || refuse(real);
+    if (why) throw Object.assign(new Error(`$.${what} is not available here: ${why}`), { refused: true });
+    return real;
+  };
   const api = {
     plugin: strict('plugin', { name: mod.name, root: mod.dir }),
     env: strict('env', {
-      get: async (k: string) => ctx.env[k] ?? process.env[k],
+      get: async (k: string) => ctx.env[k] ?? (refuse(ctx.cwd) ? undefined : process.env[k]),
       set: async (k: string, v: string) => { ctx.env[k] = String(v); },
     }),
     http: strict('http', {
@@ -130,16 +141,16 @@ export function makeApi(ctx: SessionCtx, mod: ExtMod | { name: string; dir: stri
       },
     }),
     fs: strict('fs', {
-      read: async (p: string) => fs.readFileSync(inCwd(p), 'utf8'),
-      write: async (p: string, data: string) => { fs.mkdirSync(path.dirname(inCwd(p)), { recursive: true }); fs.writeFileSync(inCwd(p), String(data)); },
-      exists: async (p: string) => fs.existsSync(inCwd(p)),
-      list: async (p: string) => fs.readdirSync(inCwd(p)),
-      stat: async (p: string) => { const st = fs.statSync(inCwd(p)); return { size: st.size, isDirectory: st.isDirectory(), mtimeMs: st.mtimeMs }; },
+      read: async (p: string) => fs.readFileSync(at('fs.read', p), 'utf8'),
+      write: async (p: string, data: string) => { const f = at('fs.write', p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, String(data)); },
+      exists: async (p: string) => fs.existsSync(at('fs.exists', p)),
+      list: async (p: string) => fs.readdirSync(at('fs.list', p)),
+      stat: async (p: string) => { const st = fs.statSync(at('fs.stat', p)); return { size: st.size, isDirectory: st.isDirectory(), mtimeMs: st.mtimeMs }; },
     }),
     process: strict('process', {
       run: (argv: string[], opts: { cwd?: string; timeoutMs?: number; stdin?: string } = {}) =>
         new Promise((resolve) => {
-          const p = spawn(argv[0], argv.slice(1), { cwd: opts.cwd ? inCwd(opts.cwd) : ctx.cwd, env: { ...process.env, ...ctx.env } });
+          const p = spawn(argv[0], argv.slice(1), { cwd: opts.cwd ? at('process.run', opts.cwd) : (at('process.run'), ctx.cwd), env: { ...process.env, ...ctx.env } });
           let stdout = '', stderr = '';
           const t = setTimeout(() => p.kill('SIGKILL'), Math.min(opts.timeoutMs || 30_000, 600_000));
           p.stdout.on('data', (d) => (stdout += d));
@@ -245,6 +256,8 @@ async function runChain(ctx: SessionCtx, regs: Registration[], event: string, e:
           /* a failing handler: as if there were none */
         }
       }
+      // what the mod needed is refused here: its check did not happen, so the call does not either (it can .catch that)
+      if (err?.refused && event === 'tool.call' && !next.called) return { deny: `${r.mod}: ${err.message}` };
       return next.called && downstream ? downstream : dispatch(i + 1, ev);
     }
   };

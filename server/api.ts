@@ -2,10 +2,18 @@ import path from 'node:path';
 import { resourceRoot } from './lib/resource-root.js';
 import { publicUrl, sessionPath } from './lib/public-url.js';
 import { requestOrigin } from './lib/proxy-headers.js';
+import { MCP_OAUTH_CALLBACK, MCP_OAUTH_CLIENT_METADATA, mcpOAuthClientMetadata } from './lib/mcp-oauth-client.js';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { isWin, which, shellArgs, toPosixPath, HOME } from './lib/platform.js';
 import * as state from './state.js';
+import { noteFacts } from './session-facts.js';
+import * as ownStates from './own-states.js';
+import * as sections from './sections.js';
+import { KIND_OF_GROUP } from './session-state.js';
+import * as brief from './session-brief.js';
 import * as orchestration from './orchestration.js';
+import * as subagents from './subagents.js';
+import { capPermission, HELPER_KINDS, masterOf } from './lib/subagents.js';
 import * as claude from './claude.js';
 import { broadcast, emitLocal } from './bus.js';
 import { cfg, nano, untildify } from './state.js';
@@ -13,6 +21,7 @@ import { skillDir, NAME_RE as SKILL_NAME_RE } from './skills.js';
 import { updateScreenConfig, updateAuthConfig, updateDefaultEngine, defaultEngine, updateVoiceConfig } from './lib/config.js';
 import { syncComposioKey } from './lib/mcp-servers.js';
 import { auth, canReadFullList, requestPath } from './auth.js';
+import { maySearch, search } from './search.js';
 import { COMPRESS_MIN, compress, pickEncoding } from './lib/http-compress.js';
 import { WIRE_V2, slimHeavy } from './lib/wire-resume.js';
 import * as screens from './screenshots.js';
@@ -34,9 +43,21 @@ import * as ticketProvision from './ticket-provision.js';
 import * as browserActions from './lib/browser-actions.js';
 import * as sharedDesktop from './lib/shared-desktop.js';
 import * as caps from './capabilities.js';
+import * as panelCards from './panel-cards.js';
 import * as vp from './voice-providers.js';
 import * as agents from './agents.js';
 import * as policy from './agent-policy.js';
+import * as profiles from './session-profile.js';
+import * as sandbox from './lib/sandbox.js';
+import * as restrictedRepo from './lib/restricted-repo.js';
+import { locateRepo, readBranchTip } from './lib/git-locate.js';
+import { isWritten, plainGit } from './lib/written-tree.js';
+import { pickEngine, isEngineId } from './lib/engine-driver.js';
+import { changeSession, sweepCopies } from './profile-api.js';
+import { recordBlocked } from './connection-policy.js';
+import * as limits from './profile-limits.js';
+import * as outboundLib from './lib/outbound.js';
+import * as outboundBatchLib from './lib/outbound-batch.js';
 import * as ledger from './agent-ledger.js';
 import * as mcpCat from './mcp-catalog.js';
 import * as mcpConn from './mcp-connections.js';
@@ -195,6 +216,9 @@ const pendingPermissions = new Map<string, PendingPermission>();
 const pendingScreenRequests = new Map<string, PendingScreenRequest>();
 
 /** Is a human (possibly) looking at this session's desktop right now? The idle browser closer asks. */
+let composioConnCache: { at: number; items: unknown[] } | null = null;
+let composioConnInflight: Promise<any> | null = null;
+
 export function hasOpenScreenRequest(sessionId: string): boolean {
   for (const e of pendingScreenRequests.values()) if (e.sessionId === sessionId) return true;
   return false;
@@ -233,8 +257,7 @@ async function waitLeg(res: ServerResponse, key: string, entry: WaitEntry): Prom
   const hit = await Promise.race([entry.promise.then((v) => ({ v })), leg]);
   if (timer) clearTimeout(timer);
   if (!hit) return json(res, { pending: true, wait_key: key, legs: entry.legs }, 202);
-  blockingWaits.delete(key);
-  if (entry.expire) clearTimeout(entry.expire);
+  // The result stays readable for WAIT_RESULT_TTL_MS: an engine that abandoned this leg (agy, after 3 minutes) comes back for it.
   json(res, hit.v);
 }
 async function respondBlocking(res: ServerResponse, body: Record<string, unknown>, sessionId: string, promise: Promise<unknown>): Promise<void> {
@@ -381,6 +404,11 @@ function spoolUpload(req: IncomingMessage, dir: string): Promise<string> {
 // multipart/form-data single-file post, so curl -F works too.
 // OPENUI: cap on one render_ui block (the web card refuses the same size).
 const OPENUI_MAX_CHARS = 64 * 1024;
+const uiProblem = (ui: string): string | null =>
+  !ui.trim() ? 'ui (OpenUI Lang source) required'
+  : ui.length > OPENUI_MAX_CHARS ? `ui too long (${ui.length} > ${OPENUI_MAX_CHARS} chars)`
+  : !/^\s*root\s*=/m.test(ui) ? 'ui must define `root = Stack([...])`'
+  : null;
 const ATTACHMENT_MAX_BYTES = Number(process.env.ARIGAMI_ATTACHMENT_MAX_BYTES) > 0 ? Number(process.env.ARIGAMI_ATTACHMENT_MAX_BYTES) : 200 * 1024 * 1024; // env: tests only
 
 function spoolAttachment(
@@ -584,6 +612,14 @@ function readBody(
   req: IncomingMessage,
   maxBytes: number = 5e6
 ): Promise<Record<string, unknown>> {
+  // Read once per request: the restricted-session desktop gate peeks at a body its route reads again afterwards.
+  const memo = (req as any).__arigamiBody as Promise<Record<string, unknown>> | undefined;
+  if (memo) return memo;
+  const read = readBodyOnce(req, maxBytes);
+  (req as any).__arigamiBody = read;
+  return read;
+}
+function readBodyOnce(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (c: Buffer) => {
@@ -664,8 +700,12 @@ export function openPermission(
       });
     }, ms);
     pendingPermissions.set(requestId, { resolve, timer, sessionId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
+    // One of the engine's own helpers asks: the session shows which one, and the owner answers it here (decision 23).
+    const helper = subagents.helperOfTool(sessionId, toolUseId);
+    const sub = helper ? { subagent: { id: helper.id, title: helper.title } } : {};
+    noteFacts(sessionId, { permission: { tool: toolName, at: new Date().toISOString(), ...sub } });
     state.setClaude(sessionId, { state: 'awaiting-input' });
-    claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
+    claude.appendChat(sessionId, { kind: 'permission-request', requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}), ...sub });
     broadcast({ type: `permission-request:${sessionId}`, requestId, toolName, input, ...(toolUseId ? { toolUseId } : {}) });
   });
 }
@@ -936,7 +976,7 @@ async function openScreenRequest(
     pendingScreenRequests.set(requestId, { resolve, timer, sessionId });
     state.setClaude(sessionId, {
       state: 'awaiting-input',
-      screenRequest: { requestId, ...(reason ? { reason } : {}), ...(shared ? { shared: true } : {}) },
+      screenRequest: { requestId, at: new Date().toISOString(), ...(reason ? { reason } : {}), ...(shared ? { shared: true } : {}) },
     });
     claude.appendChat(sessionId, {
       kind: 'screen-request',
@@ -1061,7 +1101,7 @@ function ownerOfRequest(explicit: unknown, me: import('./auth.js').Principal | n
 /** P2-4: capability probes that answer for a session's engine (mcp:* grants are per engine). */
 function sessionProbes(sessionId: string | null | undefined): Partial<caps.CapabilityProbes> {
   const s = sessionId ? state.getSession(sessionId) : null;
-  return s ? { engine: () => (s.engine === 'codex' ? 'codex' : 'claude') } : {};
+  return s ? { engine: () => (s.engine === 'codex' || s.engine === 'gemini' ? s.engine : 'claude') } : {};
 }
 
 // Every transition: one `setup-update` chat event (same id as the `setup`
@@ -1450,7 +1490,7 @@ async function signInSaved(id: string, raw: string, d: import('./lib/login-vault
     state.patchSession(id, { action });
     pushIntervention(id, 'action', action.prompt, 'waiting for your answer');
     value = await answered;
-    if ((state.getSession(id)?.action as any)?.id === action.id) state.patchSession(id, { action: null });
+    state.clearAction(id, action.id);
   }
   if (value === 'timeout') return si.blocked(site.id, `nobody answered the "${site.label} login" card in ${SIGN_IN_WAIT_MS / 60_000} minutes`);
   if (value === 'deny') return si.blocked(site.id, `the owner refused the ${site.label} login — do not sign in to ${site.label} in this turn`);
@@ -1706,27 +1746,64 @@ async function signInDone(id: string, o: { already?: boolean } = {}): Promise<Si
 // host sends it only on a person's Send.
 const OUTBOUND_KIND = 'outbound';
 
+const OUTBOUND_MAX_PENDING = 50;
+
 /** Put an outbound request up as a card on `sessionId`. The agent is told to wait. */
 async function fileOutbound(sessionId: string, exec: import('./lib/outbound.js').OutboundExec, why?: string) {
   const ob = await import('./lib/outbound.js');
+  return raiseOutbound(sessionId, { outbound: exec }, ob.cardPrompt(exec, why), 'Send', `Send a message? ${ob.describe(exec).to || ''}`.trim());
+}
+/** The same gate for several messages on one card (send_batch). */
+async function fileOutboundBatch(sessionId: string, items: import('./lib/outbound.js').BatchItem[], why?: string) {
+  const ob = await import('./lib/outbound.js');
+  return raiseOutbound(sessionId, { outboundBatch: items, ...(why ? { why } : {}) }, ob.batchPrompt(items, why), `Send all ${items.length}`, `Send ${items.length} messages?`);
+}
+function raiseOutbound(sessionId: string, payload: Record<string, unknown>, prompt: string, sendLabel: string, push: string) {
+  const waiting = state.pendingCards(state.getSession(sessionId)).filter((c) => c.kind === OUTBOUND_KIND);
+  const note = 'NOT sent. The owner sees the exact message on a card; the host sends it, unchanged, only if they press Send, and messages you "[host] …" with the outcome. Stop and wait — do not try another way to send it.';
+  const same = JSON.stringify(payload.outbound ?? payload.outboundBatch);
+  if (waiting.some((c) => JSON.stringify(c.outbound ?? c.outboundBatch) === same)) return { pending: true, sent: false, note };
+  if (waiting.length >= OUTBOUND_MAX_PENDING) return { pending: false, sent: false, error: `${waiting.length} cards already wait for the owner — nothing was filed. Put several messages on one card with send_batch.` };
   const action = {
     id: 'act_' + nano(),
     at: new Date().toISOString(),
     kind: OUTBOUND_KIND,
-    outbound: exec,
-    prompt: ob.cardPrompt(exec, why),
+    ...payload,
+    prompt,
     buttons: [
-      { label: 'Send', value: 'send', style: 'primary' },
+      { label: sendLabel, value: 'send', style: 'primary' },
       { label: "Don't send", value: 'deny', style: 'danger' },
     ],
   };
   state.patchSession(sessionId, { action });
-  pushIntervention(sessionId, 'action', `Send a message? ${ob.describe(exec).to || ''}`.trim(), 'waiting for your answer');
-  return {
-    pending: true,
-    sent: false,
-    note: 'NOT sent. The owner sees the exact message on a card; the host sends it, unchanged, only if they press Send, and messages you "[host] …" with the outcome. Stop and wait — do not try another way to send it.',
-  };
+  pushIntervention(sessionId, 'action', push, 'waiting for your answer');
+  return { pending: true, sent: false, note };
+}
+// The owner's Send: exactly what the card showed — the stored arguments, nothing re-read.
+async function performOutbound(id: string, exec: import('./lib/outbound.js').OutboundExec): Promise<{ ok: boolean; error?: string }> {
+  try {
+    if (exec.via === 'call' || exec.via === 'sms') return await placeOutbound(id, exec);
+    if (exec.via === 'whatsapp') return (await (await import('./whatsapp-proxy.js')).callWhatsapp('send_message', exec.args)) as any;
+    if (exec.via === 'mcp') {
+      const out: any = await (await import('./lib/mcp-grants.js')).callToolOnce(String(exec.server || ''), exec.tool, exec.args);
+      return out?.isError ? { ok: false, error: String((out.content || []).map((c: any) => c.text || '').join('\n') || 'tool error') } : { ok: true };
+    }
+    if (exec.via === 'composio') return await (await import('./lib/composio-mcp.js')).execute(exec.tool, exec.args, { id: String(exec.account || ''), userId: String(exec.user || 'default') });
+    return await (await import('./extensions.js')).callExtTool(String(exec.ext), exec.tool, exec.args);
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+/** A batch a previous host process was sending: report what is known, send nothing again. */
+export async function reportInterruptedBatches(): Promise<void> {
+  const batch = outboundBatchLib;
+  const ob = outboundLib;
+  for (const run of batch.unfinished()) {
+    state.clearAction(run.sessionId, run.id);
+    state.flushState();
+    try { if (state.getSession(run.sessionId)) tellSession(run.sessionId, ob.batchReport(run, true)); } catch (e) { console.error('[outbound] report:', (e as Error).message); }
+    batch.finish(run.id);
+  }
 }
 // Stage 4a (voice-outbound.ts): a "[host] …" line for the session that asked — the voice home has no agent to wake.
 function tellSession(id: string, line: string): void {
@@ -1762,7 +1839,7 @@ function ensureOutboundHost(): void {
       pushIntervention(sessionId, 'action', prompt, 'a call is waiting for your answer');
       const t = setTimeout(() => {
         callQuestionWaiters.delete(action.id);
-        if ((state.getSession(sessionId)?.action as any)?.id === action.id) state.patchSession(sessionId, { action: null });
+        state.clearAction(sessionId, action.id);
         resolve(null);
       }, timeoutMs);
       callQuestionWaiters.set(action.id, (v) => { clearTimeout(t); resolve(v || null); });
@@ -1888,7 +1965,7 @@ async function delegateToAgent(fromId: string, agentSlug: string, text: string, 
     // A PM child inherits the controller's engine when the agent has none.
     const engine = agents.engineForSpawn(null, a, isController ? from : null);
     const o = applyAgentToSession(a.slug, { title, model: undefined as string | undefined, engine: engine as string | undefined, metadata: { ...metadata, delegatedFrom: fromId } });
-    const s = state.createSession({ title: o.title, cwd, permissionMode, metadata: o.metadata, model: o.model, engine: o.engine, color: o.color });
+    const s = state.createSession({ title: o.title, cwd, permissionMode, metadata: o.metadata, hostMetadata: metadata, model: o.model, engine: o.engine, color: o.color });
     spawnSafe(s.id);
     try {
       claude.sendMessage(s.id, isController ? `[Task from your project controller (${from.title || fromId})]\n\n${text}` : text);
@@ -2113,7 +2190,7 @@ async function handleSetupRequest(res: ServerResponse, body: Record<string, unkn
     const r: SetupResult = { state: 'auto', id: entry.id, capability, detail: entry.detail, mode: 'auto', playbook: cap.playbook };
     return json(res, r);
   }
-  state.setClaude(sessionId!, { state: 'awaiting-input', setupRequest: { id: entry.id, capability } } as any);
+  state.setClaude(sessionId!, { state: 'awaiting-input', setupRequest: { id: entry.id, capability, at: new Date().toISOString() } });
   // CHAT1: long-poll legs — a 15-minute card outlives any single request.
   await respondBlocking(res, body, sessionId!, new Promise<SetupResult>((resolve) => entry.waiters.push(resolve)));
 }
@@ -2318,6 +2395,7 @@ async function disconnectCapability(capability: string, owner: caps.Owner = caps
     updateScreenConfig({ enabled: false });
     return { ok: true };
   }
+  if (capability === 'gemini') throw new Error('Gemini is the Antigravity CLI\'s own login — sign out with agy on the host');
   if (capability === 'claude' || capability === 'codex') throw new Error(`disconnect ${capability === 'claude' ? 'Claude' : 'Codex'} from the Accounts view`);
   if (capability.startsWith('repo:')) throw new Error('remove repositories from Setup → repositories');
   throw new Error(`${capability} has nothing to disconnect`);
@@ -2443,9 +2521,10 @@ async function applyCodexMcpSetup(spec: mcpCat.McpServerSpec, body: any, owner: 
 
 /** Which engine a setup request is for: explicit body.engine, else the calling session's. */
 function setupEngine(body: any, req: IncomingMessage): mcpConn.McpEngine {
-  if (body?.engine === 'codex' || body?.engine === 'claude') return body.engine;
+  if (body?.engine === 'codex' || body?.engine === 'claude' || body?.engine === 'gemini') return body.engine;
   const sid = String(body?.sessionId || req.headers['x-arigami-session'] || req.headers['x-session-id'] || '');
-  return sid && state.getSession(sid)?.engine === 'codex' ? 'codex' : 'claude';
+  const eng = sid ? state.getSession(sid)?.engine : null;
+  return eng === 'codex' || eng === 'gemini' ? eng : 'claude';
 }
 
 /** POST /__api/setup/mcp:<service> — {action:'start'|'poll'|'code'|'cancel'} or a bearer {token}. */
@@ -2460,7 +2539,10 @@ async function applyMcpSetup(slug: string, body: any, owner: caps.Owner, engine:
   // login for every engine and account, same request/response contract.
   const { gatewayEnabled } = await import('./lib/mcp-gateway.js');
   if (gatewayEnabled()) return applyHostMcpSetup(spec, body, owner, name, url, origin || browserOriginFallback());
+  if (spec.oauthClientMetadata || spec.oauthScope) throw new Error(`${spec.title} requires the MCP gateway to limit its OAuth permissions`);
   if (engine === 'codex') return applyCodexMcpSetup(spec, body, owner, name, url);
+  // agy holds no MCP grants of its own: a gemini session reaches a vendor only through the host's grant.
+  if (engine === 'gemini') throw new Error(`${spec.title} reaches a Gemini session only through the MCP gateway — it is turned off on this host (ARIGAMI_MCP_GATEWAY=0)`);
   const { scope, cwd } = mcpScope(owner);
 
   // --- bearer (GitHub PAT): no browser at all -------------------------------
@@ -2504,7 +2586,7 @@ async function applyMcpSetup(slug: string, body: any, owner: caps.Owner, engine:
 }
 
 const browserOriginFallback = (): string => (cfg.publicUrl ? String(cfg.publicUrl).replace(/\/+$/, '') : `http://localhost:${cfg.port}`);
-export const MCP_OAUTH_CALLBACK = '/__api/mcp-oauth/callback';
+export { MCP_OAUTH_CALLBACK };
 
 /**
  * The /mcp panel's Login for a catalog server (`linear`, `linear--<agent>`):
@@ -2537,10 +2619,10 @@ async function sessionMcpRows(s: any) {
   const codexGrants = mcpConn.readCodexMcpGrants();
   const snapshot = Array.isArray(s.claude?.capabilities?.mcpServers) ? s.claude.capabilities.mcpServers : [];
   return sm.rows({
-    engine: s.engine === 'codex' ? 'codex' : 'claude',
+    engine: s.engine === 'codex' || s.engine === 'gemini' ? s.engine : 'claude',
     loaded: s.claude?.mcpLoaded?.servers || null,
     health: s.claude?.mcp?.servers || {},
-    snapshot: s.engine === 'codex' ? [] : snapshot,
+    snapshot: s.engine === 'codex' || s.engine === 'gemini' ? [] : snapshot,
     hostGrant: (name) => {
       const g = grants.getGrant(name);
       return g && (g.owner === 'global' || g.owner === owner) ? { live: grants.isLive(name) } : null;
@@ -2548,7 +2630,7 @@ async function sessionMcpRows(s: any) {
     composioKey: !!composioKey(),
     extensionLoaded: (name) => extensions.getExtension(name)?.state === 'loaded',
     codexGrantLive: (name) => codexGrants.get(name) === true,
-    cliTwin: (name) => s.engine !== 'codex' && mcpConn.cliRegistrations(name).length > 0,
+    cliTwin: (name) => (s.engine || 'claude') === 'claude' && mcpConn.cliRegistrations(name).length > 0,
     hostCanLogin: (name) => {
       if (!gatewayEnabled()) return false;
       const { slug } = mcpCat.parseGrantName(name);
@@ -2642,7 +2724,7 @@ async function runAutoConsent(spec: mcpCat.McpServerSpec, owner: caps.Owner, nam
 // A session's engine loads its MCP servers when it starts. When a connection
 // arrives later, the session that could use it restarts in place (resumed, the
 // conversation intact) the moment it is idle — never in the middle of a turn.
-const mcpRefreshPending = new Map<string, { name: string; resume: boolean }>(); // sessionId → what arrived, and whether it was waiting for it
+const mcpRefreshPending = new Map<string, { name: string; resume: boolean; permissions?: true }>(); // sessionId → what arrived, and whether it was waiting for it
 export function refreshSessionsFor(name: string, owner: string): void {
   for (const s of state.listSessions({} as any) as any[]) {
     if (s.archived || !claude.isRunning(s.id)) continue;
@@ -2657,12 +2739,27 @@ export function refreshSessionsFor(name: string, owner: string): void {
   tickMcpRefresh();
 }
 
+const APPLIED = '⤷ its permissions were widened — restarted this session so it can use what was added.';
+/** The owner's "restart to apply": the moment the session is idle, or `now` — a turn it cuts is told to carry on. */
+export function restartForPermissions(id: string, now: boolean): void {
+  const s = state.getSession(id) as any;
+  if (!s || s.archived || !claude.awaitsRestart(id)) return;
+  if (!now) {
+    if (!mcpRefreshPending.has(id)) mcpRefreshPending.set(id, { name: '', resume: false, permissions: true });
+    return tickMcpRefresh();
+  }
+  const cut = s.claude?.state !== 'idle';
+  claude.restart(id, { silent: true });
+  claude.appendChat(id, { kind: 'system', text: APPLIED });
+  if (cut) setTimeout(() => { try { claude.sendMessage(id, '[host] Your permissions were widened and this session was restarted in the middle of a turn. Continue the task you were on.'); } catch {} }, 1500);
+}
+
 /** Close the open setup cards for a service the host now holds, telling each agent what happens next. */
 function settleMcpCards(slug: string, owner: caps.Owner, human: boolean): void {
   resolveSetupsFor(`mcp:${slug}`, 'connected via Arigami for every session. Its tools load when this session reconnects, which the host does as soon as this turn ends — finish the turn with a one-line status; you will be resumed.', human, owner);
 }
 function tickMcpRefresh(): void {
-  for (const [id, { name, resume }] of mcpRefreshPending) {
+  for (const [id, { name, resume, permissions }] of mcpRefreshPending) {
     const s = state.getSession(id) as any;
     if (!s || s.archived || !claude.isRunning(id)) {
       mcpRefreshPending.delete(id);
@@ -2672,6 +2769,7 @@ function tickMcpRefresh(): void {
     mcpRefreshPending.delete(id);
     try {
       claude.restart(id, { silent: true });
+      if (permissions) { claude.appendChat(id, { kind: 'system', text: APPLIED }); continue; }
       claude.appendChat(id, { kind: 'system', text: `⤷ ${name} is connected now — reconnected this session so it can use it.` });
       if (resume) setTimeout(() => { try { claude.sendMessage(id, `[host] ${name} is connected and loaded in this session now. Continue the task you were on.`); } catch {} }, 1500);
     } catch {
@@ -2695,7 +2793,10 @@ async function silentReconsent(name: string): Promise<void> {
   const g = grants.getGrant(name);
   const spec = g ? mcpCat.mcpSpec(g.slug) : null;
   if (!g || !spec || !g.redirect || spec.auth !== 'oauth' || !autoConsentAvailable()) return;
-  const st = await grants.startLogin({ name, slug: g.slug, owner: g.owner, url: g.url }, g.redirect).catch(() => null);
+  if (spec.oauthScope) return;
+  const st = await grants.startLogin({ name, slug: g.slug, owner: g.owner, url: g.url }, g.redirect, {
+    clientMetadataUrl: g.clientMetadataUrl,
+  }).catch(() => null);
   if (!st?.url) return;
   await runAutoConsent(spec, g.owner as caps.Owner, name, g.url, st.url, g.redirect);
   if (grants.isLive(name)) return;
@@ -2743,12 +2844,15 @@ async function applyHostMcpSetup(spec: mcpCat.McpServerSpec, body: any, owner: c
     if (!r.ok) throw new Error(r.error || 'could not finish the sign-in');
     return done();
   }
-  const st = await grants.startLogin(g, origin + MCP_OAUTH_CALLBACK);
+  const st = await grants.startLogin(g, origin + MCP_OAUTH_CALLBACK, {
+    scope: spec.oauthScope,
+    clientMetadataUrl: spec.oauthClientMetadata ? origin + MCP_OAUTH_CLIENT_METADATA : undefined,
+  });
   if (st.status === 'done') return done();
   if (st.status === 'error' || !st.url) throw new Error(`${spec.title}: ${st.error || 'the sign-in did not produce an authorize URL'}`);
   // First the host tries on its own, in the browser where the owner is signed
   // in (lib/consent-runner.ts); the person is asked only where it stops.
-  const auto = body?.auto !== false && autoConsentAvailable();
+  const auto = !spec.oauthScope && body?.auto !== false && autoConsentAvailable();
   if (auto) void runAutoConsent(spec, owner, name, url, st.url, origin + MCP_OAUTH_CALLBACK);
   let callbackHost = '';
   try { callbackHost = new URL(origin).hostname; } catch {}
@@ -2781,14 +2885,24 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     const id = String(body?.id || '');
     if (body?.token) out = await cx.addApiKeyAccount({ label: body?.label ? String(body.label) : 'setup', key: String(body.token) });
     else if (action === 'start' || action === 'oauth-start') {
-      let st: any = cx.startBrowserLogin({ label: body?.label || 'setup' });
-      for (let i = 0; i < 60 && st.state === 'starting'; i++) { await new Promise((r) => setTimeout(r, 250)); st = cx.loginStatus(st.id); } // the URL arrives a moment after spawn
-      return { ok: true, ...st };
+      return { ok: true, ...(await cx.startBrowserLoginReady({ label: body?.label || 'setup' })) };
     }
     else if (action === 'poll') { const st = cx.loginStatus(id); return { ok: st.state === 'done', ...st }; }
     else if (action === 'cancel') return { ...cx.cancelLogin(id), ok: true };
     else if (action === 'code' || body?.code) { const r = await cx.submitCallback(id, String(body?.code || '')); return { ...r, state: r.ok ? 'awaiting' : 'error' }; }
     else throw new Error('codex: pass {token} or {action:"start"} / {action:"code", id, code}');
+  } else if (capability === 'gemini') {
+    const gl = await import('./gemini-login.js');
+    const id = String(body?.id || '');
+    if (action === 'start' || action === 'oauth-start') {
+      let st: any = gl.startGeminiLogin();
+      for (let i = 0; i < 80 && st.state === 'starting'; i++) { await new Promise((r) => setTimeout(r, 250)); st = gl.geminiLoginStatus(st.id); } // agy prints the link a few seconds in
+      return { ok: true, ...st };
+    }
+    else if (action === 'poll') { const st = gl.geminiLoginStatus(id); return { ok: st.state === 'done', ...st }; }
+    else if (action === 'cancel') return { ...gl.cancelGeminiLogin(id), ok: true };
+    else if (action === 'code' || body?.code) { const r = gl.submitGeminiCode(id, body?.code); return { ...r, state: r.ok ? 'awaiting' : 'error' }; }
+    else throw new Error('gemini: pass {action:"start"} / {action:"code", id, code}');
   } else if (capability === 'git') {
     const gl = await import('./git-login.js');
     if (body?.token) out = ob.setGitToken(String(body.token), body?.host ? String(body.host) : undefined);
@@ -2964,6 +3078,7 @@ function spawnSafe(id: string): void {
   try {
     claude.ensureRunning(id);
   } catch (e) {
+    if ((e as { pending?: boolean })?.pending) return; // its own repo or folder is being made: its first message starts it
     const error = e instanceof Error ? e : new Error(String(e));
     claude.appendChat(id, {
       kind: 'error',
@@ -3038,6 +3153,8 @@ export function startTicketSession(opts: {
   injectPrompt?: string;
   folderId?: string | null;
   folderName?: string | null;
+  profile?: string;
+  adjust?: profiles.ProfileSpec;
 }): { id: string } {
   const id = opts.ticket;
   let prompt = buildFirstPrompt({ skill: opts.skill, prompt: opts.prompt, ticket: id })!;
@@ -3046,6 +3163,7 @@ export function startTicketSession(opts: {
     prompt += `\n\n## Additional instructions\n${opts.injectPrompt.trim()}`;
   const s = state.createSession({
     title: opts.title && opts.title !== id ? opts.title : id,
+    titleSource: 'agent',
     cwd: opts.cwd || (cfg as any).reposDir || cfg.defaultCwd,
     // Autonomous runs must never hit a permission prompt (nobody to answer it).
     permissionMode: opts.autonomous ? 'bypassPermissions' : opts.permissionMode || 'bypassPermissions',
@@ -3055,7 +3173,9 @@ export function startTicketSession(opts: {
     engine: opts.engine,
     folderId: opts.folderId,
     folderName: opts.folderName,
+    ...(opts.profile ? { profile: opts.profile } : {}),
   });
+  if (opts.adjust) changeSession(s.id, opts.adjust);
   spawnSafe(s.id);
   try {
     claude.sendMessage(s.id, prompt);
@@ -3113,6 +3233,8 @@ export function startEmptySession(opts: {
   metadata?: Record<string, unknown>;
   folderId?: string | null;
   folderName?: string | null;
+  profile?: string;
+  adjust?: profiles.ProfileSpec;
 }): { id: string } {
   const prompt = buildFirstPrompt({ skill: opts.skill, prompt: opts.prompt });
   const o = applyAgentToSession(opts.agent, opts);
@@ -3127,7 +3249,9 @@ export function startEmptySession(opts: {
     color: o.color,
     folderId: opts.folderId,
     folderName: opts.folderName,
+    ...(opts.profile ? { profile: opts.profile } : {}),
   });
+  if (opts.adjust) changeSession(s.id, opts.adjust);
   spawnSafe(s.id);
   if (prompt && prompt.trim()) {
     try {
@@ -3142,13 +3266,31 @@ export function startEmptySession(opts: {
 // plays as soon as the current turn ends. Used by the task_session channel
 // (controller → child) and by cron's 'existing:<sessionId>' sessionMode.
 /** What the mods runtime (server/mods.ts) needs of a session: its id, its cwd, its agent env, a way to post a card. */
-function modsCtx(s: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null }) {
+/**
+ * MODS prompt.submit: Claude runs the mods itself; for every other engine the host is the adapter — the prompt goes
+ * through the mods here, before the engine sees it.
+ */
+async function throughMods(s: state.Session, text: string): Promise<{ text: string } | { drop: string }> {
+  if (!text.trim() || (await import('./lib/oneshot.js')).sessionEngine(s) === 'claude') return { text };
+  const mods = await import('./mods.js');
+  if (!mods.hasMods()) return { text };
+  const out = await mods.promptSubmit(modsCtx(s), text);
+  if ('drop' in out) {
+    claude.appendChat(s.id, { kind: 'ext-card', ext: 'mods', title: 'Prompt dropped by a mod', body: out.drop });
+    return out;
+  }
+  if (out.text !== text) claude.appendChat(s.id, { kind: 'ext-card', ext: 'mods', title: 'Prompt rewritten by a mod', body: 'The agent got the rewritten prompt.' });
+  return out;
+}
+
+export function modsCtx(s: { id: string; cwd?: string | null; metadata?: Record<string, unknown> | null }) {
   const cwd = String((s.metadata?.worktree as string) || s.cwd || '');
   return {
     id: s.id,
     cwd,
     env: { ARIGAMI_SESSION_ID: s.id, ARIGAMI_URL: cfg.hostBase || '', ARIGAMI_TOKEN: auth.tokenForSession(s.id) } as Record<string, string>,
     card: (mod: string, text: string) => claude.appendChat(s.id, { kind: 'ext-card', ext: mod, title: text }),
+    refuse: (at: string) => ((s as any).profile ? 'this is a restricted session' : sandbox.refusedFolder(s as any, at) ? 'a restricted session wrote this folder' : null),
   };
 }
 
@@ -3265,11 +3407,53 @@ async function runCleanup(s: any): Promise<reap.ReapReport> {
  * DELETE route, folder purge). Host-side and fixed — no agent input decides
  * what is removed.
  */
+/** What an archived session lets go of (its process, listeners, desktop, whatever it started). */
+async function onArchived(s: any, worktree: boolean): Promise<reap.ReapReport | null> {
+  const id = s.id as string;
+  claude.kill(id);
+  expirePendingSetupRequests(id, 'session archived');
+  state.stopListenersForSession(id); // listeners die with their session
+  // Desktop dies with the session's activity (T8) — the Chrome profile copy is kept (only removed on DELETE) so
+  // unarchiving picks up where it left off.
+  chrome.closeChrome(id, 'session archived');
+  pickDriver().release(id);
+  import('./lib/desktop-control.js').then((m) => m.desktopRelease(id)).catch(() => {});
+  sharedDesktop.get().forget(id);
+  triggerMemoryEpisode(id, 'archive');
+  await stopHostHelpers(id);
+  // The session's processes stop with it — including dev servers the agent detached, which killing the agent alone
+  // never reached. Files stay unless the operator asked for the worktree to go.
+  return reap.reapSession(s, { processes: true, worktree });
+}
+
+/** Archiving or deleting a session stops the helpers the host runs for it (decision 23). Their records and worktrees stay. */
+async function stopHostHelpers(id: string): Promise<void> {
+  for (const c of state.hostHelpersOf(id)) {
+    if (c.archived) continue;
+    state.patchSession(c.id, { archived: true });
+    await onArchived(c, false).catch((e) => console.error(`[subagents] stopping ${c.id} failed:`, (e as Error).message));
+  }
+}
+
+// A trial run (Settings › Permissions) ends by itself, whatever became of the page that started it — and of this host.
+const TRIAL_MS = Number(process.env.ARIGAMI_TRIAL_MS) || 5 * 60_000;
+setTimeout(sweepCopies, 5000).unref?.(); // once the sessions are loaded
+setInterval(() => {
+  for (const s of state.listSessions({ archived: false }) as any[]) {
+    if (typeof s.metadata?.trialUntil !== 'number' || s.metadata.trialUntil >= Date.now()) continue; // null = it ended once
+    claude.appendChat(s.id, { kind: 'system', text: '[host] the trial run ended' });
+    state.patchSession(s.id, { archived: true, metadata: { trialUntil: null } });
+    void onArchived(s, false).catch((e) => console.error('[trial] end failed:', (e as Error).message));
+  }
+}, 5000).unref?.();
+
 export async function destroySession(id: string): Promise<reap.ReapReport | null> {
   const s = state.getSession(id);
   if (!s) return null;
+  await stopHostHelpers(id); // they come back to the list, archived: nothing they did is lost
   claude.kill(id);
   expirePendingSetupRequests(id, 'session deleted');
+  profiles.revokeShared(id);
   chrome.closeChrome(id, 'session deleted');
   // Fold this session's logins back into chrome-base on every close
   // (T8 §4) — independent of whether the profile copy itself survives.
@@ -3287,7 +3471,14 @@ export async function destroySession(id: string): Promise<reap.ReapReport | null
   // A codex session's per-session $CODEX_HOME (config + thread history)
   // dies with it too. Dynamically imported: codex.ts imports this module.
   import('./codex.js').then((m) => m.removeCodexSession(id)).catch(() => {});
+  // A gemini session's hooks/skills dir and the conversations agy kept for it.
+  if (s.engine === 'gemini' || (s.claude as any)?.acpSessions) {
+    const conversations = [...new Set([...(((s.claude as any)?.acpSessions || []) as string[]), ...(s.claude?.sessionId ? [s.claude.sessionId] : [])])];
+    import('./gemini-acp.js').then((m) => m.removeGeminiSession(id, conversations)).catch(() => {});
+  }
   state.deleteSession(id);
+  if (s.profile) sweepCopies();
+  claude.forgetChat(id);
   return report;
 }
 
@@ -3550,8 +3741,11 @@ function sanitizeSubtask(subtask: string | null): string {
 // not claimed by any live session's metadata.port. Released implicitly when the
 // session is deleted. Returns null if the pool is exhausted (worker still spawns,
 // just without a host-allocated port).
-function allocatePort(): number | null {
-  const [lo, hi] = cfg.dispatcher.portRange;
+function allocatePort(sandboxed = false, sessionId: string | null = null): number | null {
+  // A session whose engine runs in the pod's sandbox sidecar serves from its own range — the only local ports the
+  // sandbox may reach (lib/sandbox.ts serverPorts); every other session from the dispatcher pool, as before.
+  const sb = sandboxed && sandbox.sidecarMode() ? cfg.sandbox?.serverPorts : undefined;
+  const [lo, hi] = sb || cfg.dispatcher.portRange;
   const used = new Set(
     state
       .listSessions()
@@ -3560,6 +3754,12 @@ function allocatePort(): number | null {
   );
   // a port a ticket launcher is showing right now is spoken for too
   for (const p of ticketProvision.reservedPorts()) used.add(p);
+  // with a user per session (sandbox.sessionUsers) the port follows the session's sandbox user: the pod's filter lets one
+  // uid reach one port
+  if (sb) {
+    const own = sandbox.sessionServerPort(sessionId, used);
+    if (own !== undefined) return own;
+  }
   for (let p = lo; p <= hi; p++) if (!used.has(p)) return p;
   return null;
 }
@@ -3572,7 +3772,7 @@ function allocatePort(): number | null {
 // refuses (the spawn fails loudly).
 async function hostWorktree(
   master: any,
-  o: { subtask: string; branch?: string | null; dir?: string | null; base?: string | null; prefix?: string | null; parentDir?: string | null }
+  o: { subtask: string; branch?: string | null; dir?: string | null; base?: string | null; prefix?: string | null; parentDir?: string | null; restricted?: boolean }
 ): Promise<{ dir: string; branch: string; base: string; metadata: Record<string, unknown> }> {
   // F8 (F7 follow-up): the repo is the one the CALLER named (`cwd` /
   // metadata.repo), falling back to the master's own checkout — a master whose
@@ -3580,6 +3780,14 @@ async function hostWorktree(
   const parentDir =
     o.parentDir || (untildify((master.metadata?.worktree as string) || master.cwd) as string) || HOME;
   const info = await worktreeInfo({ cwd: parentDir } as any);
+  if (o.restricted) {
+    // A RESTRICTED child never gets a linked worktree (whose common dir would be its parent's .git): the host makes it
+    // a repo of its own before its first turn (lib/restricted-repo.ts), forked from `base` onto `branch`.
+    const base = o.base || info.branch || 'main';
+    const safe = o.subtask.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 40) || 'work';
+    const branch = o.branch || `${o.prefix || 'child'}/${safe}-${Math.random().toString(36).slice(2, 6)}`;
+    return { dir: parentDir, branch, base, metadata: { branch, base, forkPending: { branch, base } } };
+  }
   const r = await provisionChildWorktree({
     parentDir,
     subtask: o.subtask,
@@ -3587,7 +3795,9 @@ async function hostWorktree(
     dir: o.dir || null,
     prefix: o.prefix || 'child',
     base: o.base || info.branch || null,
-    reposDir: cfg.reposDir,
+    // A restricted master in the pod's sandbox sidecar: its child's worktree stays inside the work root its repo is
+    // in (the only folders the sandbox shares) — next to the repo, not in the host's reposDir.
+    reposDir: (master.profile && sandbox.sidecarMode() && sandbox.workRootOf(parentDir)) || cfg.reposDir,
   });
   if (!r.ok) throw new Error(`worktree add failed: ${r.error}`);
   return {
@@ -3629,7 +3839,7 @@ async function wireWorker(
     ...(subtask ? { subtask } : {}),
   };
   if (body.needsServer) {
-    const port = allocatePort();
+    const port = allocatePort(!!(master.profile || body.profile));
     if (port) metadata.port = port; // surfaced to the worker as $PORT (claude.js)
   }
   const parentDir =
@@ -3638,11 +3848,16 @@ async function wireWorker(
 
   if (kind === 'mutating') {
     const safe = sanitizeSubtask(subtask);
+    // A restricted master in the pod's sandbox sidecar: the child's worktree must live inside the work root the repo
+    // is in — the only folders the sandbox shares, so the host's `git worktree add` (which now runs IN the sandbox,
+    // lib/sandbox.ts) can create it, and the restricted child can actually run there. Full masters: cfg.reposDir, as before.
+    const worktreeBase = (master.profile && sandbox.sidecarMode() && sandbox.workRootOf(parentDir)) || cfg.reposDir;
     const r = await hostWorktree(master, {
       subtask: safe,
       branch: `dispatch/${safe}`,
-      dir: path.join(cfg.reposDir, '.dispatch-worktrees', `${safe}-${nano()}`),
+      dir: path.join(worktreeBase, '.dispatch-worktrees', `${safe}-${nano()}`),
       base: body.base ? String(body.base) : null,
+      restricted: !!(master.profile || profiles.asProfile(body.profile)) && sandbox.enabled(), // 'full' is a pick too
     });
     Object.assign(metadata, r.metadata);
     return {
@@ -3694,7 +3909,7 @@ async function wireFullChild(masterId: string, body: any): Promise<WireResult> {
     ...(subtask ? { subtask } : {}),
   };
   if (body.needsServer) {
-    const port = allocatePort();
+    const port = allocatePort(!!(master.profile || body.profile));
     if (port) metadata.port = port;
   }
   const parentDir =
@@ -3718,6 +3933,7 @@ async function wireFullChild(masterId: string, body: any): Promise<WireResult> {
       dir: typeof wantWt === 'string' ? wantWt : null,
       base: body.base ? String(body.base) : null,
       prefix: body.branchPrefix ? String(body.branchPrefix).replace(/[^a-zA-Z0-9._-]/g, '-') : 'child',
+      restricted: !!(master.profile || profiles.asProfile(body.profile)) && sandbox.enabled(), // 'full' is a pick too
     });
     Object.assign(metadata, r.metadata);
     return {
@@ -3750,8 +3966,22 @@ function reviewedCommit(s: any): { sha: string; repo: string; branch: string } |
   const cwd = untildify(s.metadata?.worktree || s.cwd) as string;
   const branch = s.metadata?.branch;
   if (!cwd || !branch) return null;
-  const sha = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--verify', `refs/heads/${branch}^{commit}`]);
-  const common = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--git-common-dir']);
+  // a restricted session's own repo: never read on the host — the tip it last brought back, in its origin's repo
+  const fork = s.metadata?.fork;
+  if (fork?.originGitDir) {
+    const sha = fork.brought?.[branch];
+    if (!sha) return null;
+    try { return { sha: String(sha), repo: fs.realpathSync(fork.originGitDir), branch }; } catch { return null; }
+  }
+  // a tree a restricted session wrote: its refs are read as data (even rev-parse can start what its config names)
+  if (isWritten(cwd)) {
+    const r = locateRepo(cwd);
+    const tip = r && readBranchTip(r.commonDir, String(branch));
+    return r && tip ? { sha: tip, repo: r.commonDir, branch } : null;
+  }
+  // blocking (markApproved answers at once), so never in a tree a session can make slow: those ended above
+  const sha = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--verify', `refs/heads/${branch}^{commit}`], { timeout: 10_000 });
+  const common = Bun.spawnSync(['git', '-C', cwd, 'rev-parse', '--git-common-dir'], { timeout: 10_000 });
   if (sha.exitCode || common.exitCode) return null;
   try {
     return { sha: Buffer.from(sha.stdout).toString().trim(), repo: fs.realpathSync(path.resolve(cwd, Buffer.from(common.stdout).toString().trim())), branch };
@@ -3789,9 +4019,15 @@ export async function approvalContext(s: any, o: { fresh?: boolean } = {}) {
   const facts = ref ? await approval.fetchPrFacts(ref, { fresh: o.fresh }) : null;
   const mode = approval.approvalMode(md, facts);
   const sha = mode === 'pr-review' ? facts?.headSha || null : reviewedCommit(s)?.sha || null;
-  const actionAt = (s.action as any)?.kind === 'review' ? String((s.action as any).at || '') : null;
-  return { ref, facts, mode, sha, current: approval.approvalCurrent(md, { sha, mode, actionAt }) };
+  const actionAt = reviewCardAt(s);
+  const current = approval.approvalCurrent(md, { sha, mode, actionAt });
+  // an unreachable GitHub says nothing: the last known facts stay
+  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current, open: !facts || facts.state === 'OPEN', reviewers: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(String(facts?.decision)) } })) state.rebroadcast(s.id);
+  return { ref, facts, mode, sha, current };
 }
+
+const reviewCard = (s: any): any => state.pendingCards(s).find((c) => c.kind === 'review') || null;
+const reviewCardAt = (s: any): string | null => { const c = reviewCard(s); return c ? String(c.at || '') : null; };
 
 export async function approveSession(
   id: string,
@@ -3802,8 +4038,8 @@ export async function approveSession(
   if (!s) return { error: 'no such session', status: 404 };
   const md: any = s.metadata || {};
   const ctx = await approvalContext(s, { fresh: true });
-  const pending = (s as any).action?.kind === 'review' ? (s as any).action : null;
-  const closeCard = () => { if (pending) { state.patchSession(id, { action: null }); claude.kickAutoPlay(id); } };
+  const pending = reviewCard(s);
+  const closeCard = () => { if (pending) { state.clearAction(id, String(pending.id)); claude.kickAutoPlay(id); } };
   if (ctx.mode === 'unknown')
     return { error: `Couldn't reach GitHub to check PR #${ctx.ref?.number} (${ctx.facts?.error || 'unknown'}). Nothing was approved — try again.`, status: 502 };
   if (ctx.current) {
@@ -3855,7 +4091,9 @@ export function markChangesRequested(id: string, by: string): boolean {
 
 // Where the base lives: the master's checkout (its worktree or cwd), else the
 // main worktree of the child's repo.
-async function baseRepoRootFor(s: any): Promise<string | null> {
+async function baseRepoRootFor(s: any, told: (why: string) => void = () => {}): Promise<string | null> {
+  // a restricted session's own repo: its base is the repo it was made from
+  if (s.metadata?.fork?.origin) return String(s.metadata.fork.origin);
   const master = s.metadata?.master ? state.getSession(String(s.metadata.master)) : null;
   const candidates = [
     master ? (untildify((master.metadata?.worktree as string) || master.cwd) as string) : null,
@@ -3866,19 +4104,20 @@ async function baseRepoRootFor(s: any): Promise<string | null> {
   }
   const wt = untildify((s.metadata?.worktree as string) || s.cwd) as string;
   if (!wt) return null;
-  const { repoCommonRoot } = await import('./git.js');
-  const p = Bun.spawnSync(['git', '-C', wt, 'rev-parse', '--git-common-dir']);
-  if (p.exitCode !== 0) return null;
-  const common = Buffer.from(p.stdout).toString().trim();
+  const { repoCommonRootTold } = await import('./git.js');
+  const rootOf = (dir: string) => repoCommonRootTold(dir).catch((e) => { told((e as Error).message); return null; });
+  if (isWritten(wt)) { const r = locateRepo(wt); return r ? rootOf(path.dirname(r.commonDir)) : null; }
+  const p = await plainGit(wt, ['rev-parse', '--git-common-dir'], 15_000);
+  if (!p.ok) return null;
+  const common = p.out;
   const abs = path.isAbsolute(common) ? common : path.join(wt, common);
-  const root = await repoCommonRoot(path.dirname(abs));
-  return root;
+  return rootOf(path.dirname(abs));
 }
 
 async function defaultBaseFor(root: string): Promise<string> {
   for (const b of ['main', 'master']) {
-    const p = Bun.spawnSync(['git', '-C', root, 'rev-parse', '--verify', '--quiet', `refs/heads/${b}`]);
-    if (p.exitCode === 0) return b;
+    if (isWritten(root)) { const r = locateRepo(root); if (r && readBranchTip(r.commonDir, b)) return b; continue; }
+    if ((await plainGit(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`], 15_000)).ok) return b;
   }
   return 'main';
 }
@@ -3928,9 +4167,10 @@ export async function mergeStatus(s: any, me?: any) {
   }
   const out = await localMergeStatus(s);
   const ctxSha = reviewedCommit(s)?.sha || null;
-  const current = approval.approvalCurrent(md, { sha: ctxSha, mode: 'local', actionAt: (s.action as any)?.kind === 'review' ? String((s.action as any).at || '') : null });
+  const current = approval.approvalCurrent(md, { sha: ctxSha, mode: 'local', actionAt: reviewCardAt(s) });
   out.kind = 'local';
   out.mode = 'local';
+  if ((s.action as any)?.kind === PR_LINK_KIND) out.prWaiting = (s.action as any).prLink?.ref || null;
   out.offer = md.branch
     ? approval.mergeOffer({ approved: out.approved, merged: !!out.merged, viewerMayMerge: me === undefined || mayMerge(me, s), kind: 'local', localReason: out.reason })
     : { show: false, reason: null };
@@ -3941,10 +4181,13 @@ export async function mergeStatus(s: any, me?: any) {
 
 async function localMergeStatus(s: any) {
   const md: any = s.metadata || {};
-  const root = await baseRepoRootFor(s);
+  let why = ''; // git could not be run there: the reason, not "no repository" or "no branch"
+  const root = await baseRepoRootFor(s, (w) => { why = w; });
   const base = md.base ? String(md.base) : root ? await defaultBaseFor(root) : 'main';
   const commit = reviewedCommit(s);
-  const destination = root ? reviewedCommit({ cwd: root, metadata: { branch: md.branch } }) : null;
+  const destination = md.fork?.originGitDir && root
+    ? (() => { try { return { repo: fs.realpathSync(String(md.fork.originGitDir)) }; } catch { return null; } })()
+    : root ? reviewedCommit({ cwd: root, metadata: { branch: md.branch } }) : null;
   const approved = md.review?.state === 'approved' && !!commit && md.review.sha === commit.sha && md.review.repo === commit.repo && md.review.branch === commit.branch && destination?.repo === commit.repo;
   const merged = md.merged || null;
   const out: any = {
@@ -3961,12 +4204,14 @@ async function localMergeStatus(s: any) {
   };
   if (!md.branch) { out.reason = 'no-branch'; return out; }
   if (merged) { out.reason = 'merged'; return out; }
-  if (!root) { out.reason = 'no-repo'; return out; }
-  const st = await baseStatus(root, base, String(md.branch));
+  if (!root) { out.reason = why || 'no-repo'; return out; }
+  // a restricted session's branch lives in its own repo; in the base it is the verified ref it brought back
+  const st = await baseStatus(root, base, String(md.branch), md.fork ? restrictedRepo.restrictedRef(s.id, String(md.branch)) : undefined);
   out.baseHead = st.head;
   out.ahead = st.ahead;
   out.dirtyFiles = st.dirtyFiles;
-  if (!st.branchExists) out.reason = 'branch-missing';
+  if (st.unavailable) out.reason = st.unavailable;
+  else if (!st.branchExists) out.reason = md.fork?.notBrought?.[String(md.branch)] ? `${md.branch} was not brought back: ${md.fork.notBrought[String(md.branch)]}` : 'branch-missing';
   else if (!st.checkedOut) out.reason = 'base-not-checked-out';
   else if (st.dirty) out.reason = 'dirty';
   else if (st.ahead === 0) out.reason = 'nothing-to-merge';
@@ -3984,8 +4229,9 @@ export async function mergeSession(
   me?: any
 ): Promise<any> {
   if (approval.prRefOf(s.metadata)) return mergePrSession(s, o, by, me);
-  const root = await baseRepoRootFor(s);
-  if (!root) return { error: 'could not resolve the base repository', status: 400 };
+  let why = '';
+  const root = await baseRepoRootFor(s, (w) => { why = w; });
+  if (!root) return { error: why || 'could not resolve the base repository', status: why ? 409 : 400 };
   const key = fs.realpathSync(root);
   const previous = mergeLocks.get(key) || Promise.resolve();
   let release!: () => void;
@@ -4004,12 +4250,18 @@ async function mergeSessionLocked(
   o: { strategy?: string; deleteBranch?: boolean; runCleanup?: boolean; force?: boolean },
   by: string
 ): Promise<any> {
+  // a restricted session works in its own repo: bring its branch back (its objects verified first) before reading the status
+  if (s.metadata?.fork) {
+    const b = await restrictedRepo.bringBack(s);
+    if (!b.ok) return { error: `could not bring the session's commits back: ${b.reason}`, status: 409, reason: 'bring-back' };
+    s = state.getSession(s.id) || s;
+  }
   const md: any = s.metadata || {};
   const st = await mergeStatus(s);
   const HINT = 'merge does not run project gates — run tsc / tests / build on the base, then push';
   if (!st.branch) return { error: 'session has no branch to merge', status: 400 };
   if (st.merged) return { error: `already merged (${String(st.merged.sha).slice(0, 7)})`, status: 409 };
-  if (!st.repoRoot) return { error: 'could not resolve the base repository', status: 400 };
+  if (!st.repoRoot) return { error: st.reason && st.reason !== 'no-repo' ? st.reason : 'could not resolve the base repository', status: 400 };
   // Withdrawn by a "request changes" verdict: not even force overrides it.
   if (st.reason === 'changes-requested')
     return { error: 'changes were requested — approve again after the review', status: 409, reason: 'changes-requested' };
@@ -4040,7 +4292,7 @@ async function mergeSessionLocked(
     console.error('[ext] merge gates skipped:', (e as Error).message);
   }
   const message = mergeMessage({ branch: st.branch, base: st.base, title: s.title, subtask: md.subtask, sessionId: s.id, strategy });
-  const r = await mergeBranch({ repoRoot: st.repoRoot, branch: st.branch, approvedSha, base: st.base, strategy, message });
+  const r = await mergeBranch({ repoRoot: st.repoRoot, branch: st.branch, approvedSha, base: st.base, strategy, message, ...(md.fork ? { ref: restrictedRepo.restrictedRef(s.id, st.branch) } : {}) });
   const masterId = md.master ? String(md.master) : null;
   if (!r.ok) {
     if ('conflict' in r && r.conflict) {
@@ -4107,6 +4359,7 @@ function ensureProjectFolder(masterId: string) {
   const folder = state.createFolder({
     name: state.uniqueFolderName(master.title || masterId),
     ...(master.sortOrder != null ? { sortOrder: master.sortOrder } : {}),
+    sectionId: master.sectionId,
   });
   state.patchFolder(folder.id, { controllerSessionId: masterId });
   state.patchSession(masterId, { folderId: folder.id });
@@ -4124,7 +4377,7 @@ function readOrchestration(s: any): { plan: unknown; planError?: string } {
   const childIds = new Set(all.filter((c) => c.metadata?.master === s.id).map((c) => c.id as string));
   const isController = (c: any) => c.metadata?.role === 'controller' || c.metadata?.kind === 'controller' || all.some((k) => k.metadata?.master === c.id);
   const sharedCwd = all.some((c) => c.id !== s.id && !c.archived && isController(c) && untildify((c.metadata?.worktree as string) || c.cwd) === dir);
-  const { plan, planError } = orchestration.resolvePlan(dir, { id: s.id, folderId: s.folderId ?? null }, { childIds, sharedCwd });
+  const { plan, planError } = orchestration.resolvePlan(dir, { id: s.id, folderId: s.folderId ?? null, profile: s.profile }, { childIds, sharedCwd });
   return { plan, ...(planError ? { planError } : {}) };
 }
 
@@ -4145,8 +4398,10 @@ function childSummary(c: any) {
     result: c.metadata?.result ?? null,
     review: c.metadata?.review ?? null,
     merged: c.metadata?.merged ?? null,
+    outputs: outputsOf(c),
   };
 }
+const outputsOf = (s: any) => ((s.artifacts || []) as state.Artifact[]).map((a) => ({ id: a.id, title: a.title, path: a.path, at: a.updatedAt }));
 
 function capResult(body: any): {
   state: string;
@@ -4191,12 +4446,14 @@ function triggerMemoryEpisode(id: string, trigger: string): void {
     try {
       const memory = await import('./memory.js');
       const transcript = buildTranscriptExcerpt(id);
-      await memory.runEpisodeHook(id, trigger, transcript);
+      await memory.runEpisodeHook(id, trigger, transcript, claude.restrictedText(id), profiles.memoryPlace(state.getSession(id) as any)?.id);
     } catch (e) {
       console.error(`[memory] episode hook (${trigger}) failed:`, (e as Error).message);
     }
   })();
 }
+
+const FOLDER_ANYWAY_WARNING = 'the restricted session now works in that folder itself: it can read and write everything under it, and all of it counts as written by a restricted session (host git there runs in a sandbox; a Full session there is refused until you open it anyway)';
 
 let VERSION = '0.0.0';
 try {
@@ -4205,6 +4462,148 @@ try {
 
 // Session tokens (ARIGAMI_TOKEN) are only honoured while their session exists.
 auth.setSessionExists((id) => !!state.getSession(id));
+
+// ---- Restricted run mode (session-profile.ts) ----------------------------------------------------------------------
+// Every create path ends in state.createSession, which asks this resolver; a session no source applies to stays Full
+// (no `profile` field at all). The gate asks scopeRefusal for every request a session token makes; Full → null.
+state.setProfileResolver((i) => {
+  const parent = i.parentId ? state.getSession(i.parentId) : null;
+  const prof = profiles.resolveForNewSession({ parent, folderId: i.folderId, agent: i.agent, triggerId: i.triggerId, explicit: i.explicit as any });
+  if (prof && auth.mode() === 'off')
+    console.warn('[profiles] a restricted session was created with auth OFF — its host-route limits only hold for calls that carry its token; turn auth on (docs/SECURITY.md)');
+  return prof;
+});
+auth.setSessionScope((sid, method, pathname, upgrade) =>
+  profiles.scopeRefusal(sid, method, pathname, {
+    getSession: (id) => state.getSession(id) as any,
+    toolAllowed: (me, tool) => policy.toolAllowed(profiles.policyForSession(me as any), tool),
+    upgrade,
+  })
+);
+/** The restricted session a request speaks for, or null (a person, the host, a Full session). */
+function restrictedCaller(req: IncomingMessage): NonNullable<ReturnType<typeof state.getSession>> | null {
+  const sid = auth.callerSession(req, (req as any).auth ?? null);
+  const s = sid ? state.getSession(sid) : null;
+  return s?.profile ? s : null;
+}
+/** Why a create call's `adjust` (this session's own permissions) cannot be taken, or null. */
+function adjustRefusal(req: IncomingMessage, adjust: unknown, profile: unknown): { status: number; error: string } | null {
+  const me = (req as any).auth as import('./auth.js').Principal | null;
+  if (!auth.isAdmin(me) || me?.kind === 'host' || auth.callerSession(req, me)) return { status: 403, error: 'permissions are set by an admin' };
+  if (typeof profile !== 'string' || profile === 'full' || !profiles.knownProfile(profile)) return { status: 400, error: 'pick a profile to adjust' };
+  try {
+    if (!adjust || typeof adjust !== 'object' || Array.isArray(adjust)) throw new Error('not a profile');
+    profiles.cleanSpec(adjust as profiles.ProfileSpec, 'session');
+    return null;
+  } catch (e) {
+    return { status: 400, error: (e as Error).message };
+  }
+}
+const SHARED_GRANT_KIND = 'restricted-shared-desktop';
+/** The session's own pull request, proposed for the owner to confirm. */
+const PR_LINK_KIND = 'pr-link';
+/** The cards one session may raise for pull requests until one is linked. */
+const PR_LINK_ASKS = 10;
+// Cards only the host raises, with facts it checked: what a person presses on them does something. A session that names one of
+// these kinds would put its own words on such a card. The first two act on the kind alone, so nobody may; the others
+// need the host's payload to act, and stay free words for a Full session.
+const HOST_KINDS = [SHARED_GRANT_KIND, PR_LINK_KIND];
+const HOST_KINDS_RESTRICTED = [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, CALL_QUESTION_KIND];
+// Routes that put a session on a screen: its own display, or (sign-in ladder, lease, shared:true) the owner's.
+const DESKTOP_SUB = /^(screenshot|screen\/allocate|screens|desktop\/.+|shared-desktop\/.+|sign-in|vault\/.+|logins|login-request|login-save|credentials\/request|sso-request|sso\/.+|browser\/.+)$/;
+const SHARED_SUB = /^(shared-desktop\/|sign-in$|vault\/|logins$|login-|credentials\/|sso)/;
+/**
+ * Restricted run mode — the desktop rule, for a restricted session on its own routes. 'own': its own display only;
+ * the host never falls back to the shared one. 'shared': the owner's desktop too, but only while a person's "Allow"
+ * on a card is live (30 min). Answers and returns true when the request must stop here.
+ */
+async function restrictedDesktopGate(req: IncomingMessage, res: ServerResponse, s: any, sub: string): Promise<boolean> {
+  const prof = s.profile as profiles.SessionProfile;
+  if (prof.desktop === 'none') return json(res, { error: `restricted session (profile "${prof.name}"): no desktop` }, 403), true;
+  const body = (req.method === 'POST' ? await readBody(req).catch(() => ({})) : {}) as any;
+  const shared = SHARED_SUB.test(sub) || body?.shared === true;
+  if (shared) {
+    if (sub === 'shared-desktop/release') return false;
+    if (prof.desktop !== 'shared') return json(res, { error: `restricted session (profile "${prof.name}"): its own desktop only — never the owner's` }, 403), true;
+    if (profiles.hasSharedGrant(s.id)) return false;
+    if ((s.action as any)?.kind !== SHARED_GRANT_KIND) {
+      const action = {
+        id: 'act_' + nano(),
+        at: new Date().toISOString(),
+        kind: SHARED_GRANT_KIND,
+        prompt: `Restricted session "${s.title}" asks to use your shared desktop (your own Chrome)${body?.site ? ` for ${String(body.site).slice(0, 120)}` : ''}${body?.reason ? `: ${String(body.reason).slice(0, 200)}` : ''}. Allow it for 30 minutes?`,
+        buttons: [{ label: 'Allow 30 min', value: 'allow', style: 'primary' }, { label: 'Deny', value: 'deny' }],
+      };
+      state.patchSession(s.id, { action });
+      claude.appendChat(s.id, { kind: 'action-request', actionId: action.id, prompt: action.prompt, actionKind: SHARED_GRANT_KIND });
+      pushIntervention(s.id, 'action', action.prompt, 'waiting for your answer');
+    }
+    return json(res, { ok: false, pending: true, approval: 'requested', note: 'The owner has to allow this on a card first. Stop here; a [host] line tells you the answer, then call the tool again.' }, 202), true;
+  }
+  if (profiles.hasSharedGrant(s.id)) return false;
+  if (!(s.metadata?.screen as any)?.vncPort) {
+    try {
+      await pickDriver().ensure(s.id);
+    } catch {
+      /* answered below */
+    }
+  }
+  if (!((state.getSession(s.id)?.metadata as any)?.screen as any)?.vncPort)
+    return json(res, { error: 'restricted session: this host gives it no display of its own, and it never falls back to the shared desktop' }, 409), true;
+  return false;
+}
+
+async function applyRailReorder(body: any): Promise<void> {
+  const moves: any[] = Array.isArray(body?.moves) ? body.moves : [];
+  // Snapshot pre-move membership: dragging a session in/out of a PROJECT
+  // folder changes the controller's authority, so it gets a thin wake.
+  const pre = new Map<string, string | null>(
+    moves.map((mv) => [
+      String(mv.sessionId),
+      state.getSession(String(mv.sessionId))?.folderId || null,
+    ])
+  );
+  state.railReorder(body || {});
+  try {
+    const listeners = await import('./listeners.js');
+    for (const mv of moves) {
+      const sid = String(mv.sessionId);
+      const before = pre.get(sid) || null;
+      const after = state.getSession(sid)?.folderId || null;
+      if (before === after) continue;
+      const sess: any = state.getSession(sid);
+      const label = sess?.metadata?.ticket || sess?.title || sid;
+      const beforeCtl = before ? state.getFolder(before)?.controllerSessionId : null;
+      const afterCtl = after ? state.getFolder(after)?.controllerSessionId : null;
+      if (afterCtl && afterCtl !== sid)
+        listeners.enqueueWake(
+          afterCtl,
+          `adopted: session ${sid} ("${label}") joined your project folder — you can task it now`,
+          `adopt:${sid}`
+        );
+      if (beforeCtl && beforeCtl !== sid && beforeCtl !== afterCtl)
+        listeners.enqueueWake(
+          beforeCtl,
+          `removed: session ${sid} ("${label}") left your project folder — it is no longer yours to task`,
+          `remove:${sid}`
+        );
+    }
+  } catch {}
+}
+
+/** The owner (or anybody signed in) asks, and no session or host token speaks. */
+const isPerson = (req: IncomingMessage): boolean => {
+  const me = ((req as any).auth ?? null) as import('./auth.js').Principal | null;
+  return (me?.kind === 'user' || me?.kind === 'off') && !auth.callerSession(req, me);
+};
+
+/** A blocking /__mcp/* call from a restricted session must be about itself. Answers 403 and returns false if not. */
+function bindsCaller(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): boolean {
+  const me = restrictedCaller(req);
+  if (!me || String(body?.session_id || '') === me.id) return true;
+  json(res, { error: 'restricted session: this call must name its own session' }, 403);
+  return false;
+}
 
 const publicUser = (u: any) => (u ? { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt, oidc: !!u.oidcSub } : null);
 
@@ -4385,7 +4784,9 @@ export async function handle(
       return;
     }
     if (p === '/__mcp/permission' && m === 'POST') {
-      return await handlePermissionRequest(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handlePermissionRequest(res, body);
     }
     // CHAT1: re-attach to a blocking call whose previous HTTP leg ended with
     // {pending:true} (or died) — see respondBlocking / mcp/blocking-call.js.
@@ -4399,18 +4800,87 @@ export async function handle(
     if (p === '/__mcp/screen-request' && m === 'POST') {
       // S1: no desktop → the tool asks instead of failing.
       if (!cfg.screen?.enabled) return json(res, caps.needsSetup('desktop', 'drive a browser / hand you the screen'));
-      return await handleScreenRequest(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handleScreenRequest(res, body);
     }
     if (p === '/__mcp/setup-request' && m === 'POST') {
-      return await handleSetupRequest(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handleSetupRequest(res, body);
     }
     if (p === '/__mcp/setup-report' && m === 'POST') {
-      return await handleSetupReport(res, await readBody(req));
+      const body = (await readBody(req)) as any;
+      if (!bindsCaller(req, res, body)) return;
+      return await handleSetupReport(res, body);
     }
     if (p === '/__mcp/agent-card' && m === 'POST') {
       return handleAgentCard(res, await readBody(req));
     }
     // ---- A1 agents (the Team section) REST (server/agents.ts) ----
+    // Restricted run mode: the named profiles and where they are attached (folder / agent / trigger).
+    // A person's surface — reading needs a signed-in principal, writing an admin; a restricted session never gets here
+    // (the gate), and a Full session may read but not change it.
+    if (p === '/__api/session-profiles' || p.startsWith('/__api/session-profiles/')) {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      // auth off: every caller is an admin, so a session's own token is checked too
+      const session = auth.callerSession(req, me);
+      const person = auth.isAdmin(me) && me?.kind !== 'host' && !session;
+      const a = await (await import('./profile-api.js')).handle(p.slice('/__api/session-profiles/'.length), m || 'GET', { person, session }, () => readBody(req) as any, u.searchParams);
+      return json(res, a.body, a.status);
+    }
+    // What restricted sessions ever wrote (lib/taint.ts) and the owner's ways back to such a folder. Reading: any
+    // signed-in non-restricted caller (a restricted session is stopped at the gate). Acting: an admin PERSON only —
+    // never a session token, Full or not (the same rule as the profile library).
+    if (p === '/__api/taint' || p.startsWith('/__api/taint/')) {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      const session = auth.callerSession(req, me);
+      const person = auth.isAdmin(me) && me?.kind !== 'host' && !session;
+      const taint = await import('./lib/taint.js');
+      if (p === '/__api/taint' && m === 'GET') {
+        const q = untildify(u.searchParams.get('path') || '') as string;
+        const snap = taint.snapshot();
+        const row = (e: import('./lib/taint.js').TaintEntry) => ({ path: e.path, by: e.by, title: state.getSession(e.by)?.title || '', reason: e.reason, at: e.at });
+        // why a Full session was refused on its folder (null: it was not), for the card that offers the ways back
+        const of = u.searchParams.get('session');
+        if (of) {
+          const s = state.getSession(of) as any;
+          if (!s) return notFound(res);
+          const dir = (!s.profile && sandbox.refusedFolder(s)) || (untildify(s.metadata?.worktree || s.cwd) as string);
+          return json(res, { refused: s.profile ? null : sandbox.fullOnTaintedRefusal(s), path: dir, lost: snap.lost, repo: !!locateRepo(dir), wrote: taint.entriesFor(dir).map(row) });
+        }
+        if (!q) return json(res, { lost: snap.lost, file: snap.file, entries: snap.entries.map(row) });
+        return json(res, { path: q, tainted: taint.isTreeTainted(q), writers: [...taint.writersOf(q)], lost: snap.lost });
+      }
+      if (p === '/__api/taint/folder-anyway' && m === 'GET') return json(res, { profiles: restrictedRepo.profilesAnyway() });
+      if (!person) return json(res, { error: 'only the owner (an admin person, not a session) can do this' }, 403);
+      if (p === '/__api/taint/folder-anyway' && m === 'POST') {
+        // per PROFILE (by id): its sessions use the folder they are given, whatever it holds
+        const body = (await readBody(req)) as any;
+        const name = String(body.profile || '');
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return badRequest(res, 'profile (a named profile id) required');
+        restrictedRepo.setProfileAnyway(name, body.on !== false, principalLabel(me));
+        return json(res, { ok: true, profiles: restrictedRepo.profilesAnyway(), warning: FOLDER_ANYWAY_WARNING });
+      }
+      if (p === '/__api/taint/import' && m === 'POST') {
+        const body = (await readBody(req)) as any;
+        const src = String(body.path || '');
+        if (!src) return badRequest(res, 'path required');
+        const r = await restrictedRepo.importClean(untildify(src) as string);
+        return 'error' in r ? json(res, r, 409) : json(res, { ...r, note: 'a clean git repo of its own; the FILES are the restricted session\'s work — review them before running anything' }, 201);
+      }
+      if (p === '/__api/taint/rebuild' && m === 'POST') {
+        // a lost registry, rebuilt from what the host knows: every session that ever had a profile (archived ones too)
+        taint.rebuild(state.listSessions({ archived: true }).filter((x: any) => x.profile).flatMap((x: any) => restrictedRepo.rebuiltEntries(x)));
+        return json(res, { ok: true, entries: taint.snapshot().entries.length });
+      }
+      return notFound(res);
+    }
+    // Restricted sessions' sandbox (lib/sandbox.ts): is it on and ready, where its relay listens, the names it owns
+    // (a docker gate's config needs the instance tag and prefix). Read-only; no secrets in it.
+    if (p === '/__api/sandbox' && m === 'GET') {
+      return json(res, { ...sandbox.sandboxStatus(), tag: sandbox.instanceTag(), proxyLog: sandbox.proxyLog(), networks: (({ internal, outside, egress }) => ({ internal, outside, egress }))(sandbox.infraSpec()) });
+    }
     if (p === '/__api/agents' || p.startsWith('/__api/agents/')) {
       return await handleAgents(req, res, u, p, m || 'GET');
     }
@@ -4429,7 +4899,7 @@ export async function handle(
         const owner = caps.isOwnable(id) ? qOwner : caps.GLOBAL_OWNER;
         const qEngine = u.searchParams.get('engine');
         const probes: Partial<caps.CapabilityProbes> =
-          qEngine === 'codex' || qEngine === 'claude' ? { engine: () => qEngine } : me?.kind === 'session' ? sessionProbes(me.sessionId) : {};
+          qEngine === 'codex' || qEngine === 'claude' || qEngine === 'gemini' ? { engine: () => qEngine } : me?.kind === 'session' ? sessionProbes(me.sessionId) : {};
         const cap = caps.getCapability(id, probes, owner);
         if (!cap) return badRequest(res, `unknown capability: ${id}`);
         const why = (u.searchParams.get('why') || '').trim() || cap.title; // F6: never empty
@@ -4437,7 +4907,7 @@ export async function handle(
         // tools must not hear "connected" — the hook would block the very next call
         // and request_setup cannot fix an allowlist. Say so, with the way out.
         if (me?.kind === 'session') {
-          const pol = policy.policyFor(sessionAgent(state.getSession(me.sessionId)));
+          const pol = profiles.policyForSession(state.getSession(me.sessionId) as any);
           if (policy.capabilityDenied(pol, id))
             return json(res, {
               ok: false,
@@ -4704,13 +5174,44 @@ export async function handle(
       }
       return notFound(res);
     }
+    // How the session states look, and the owner's own ones (own-states.ts).
+    if (p === '/__api/states' || p.startsWith('/__api/states/')) {
+      if (m === 'GET') return json(res, { states: ownStates.listStates(), icons: ownStates.ICONS, colors: ownStates.COLORS });
+      if (!isPerson(req) || !auth.isAdmin((req as any).auth)) return json(res, { error: 'admin only' }, 403);
+      const sid = decodeURIComponent(p.slice('/__api/states/'.length));
+      const body = m === 'DELETE' ? {} : (((await readBody(req).catch(() => null)) || {}) as Record<string, unknown>);
+      try {
+        let changed: unknown = null;
+        if (p === '/__api/states') {
+          if (m === 'POST') changed = ownStates.addState(body);
+          else if (m === 'DELETE') { ownStates.resetLooks(); changed = true; }
+        } else if (m === 'PATCH') changed = ownStates.patchState(sid, body);
+        else if (m === 'DELETE') changed = ownStates.removeState(sid);
+        if (!changed) return notFound(res);
+        broadcast({ type: 'states', states: ownStates.listStates() });
+        // an own state may have moved to another group, or be gone
+        for (const x of state.listSessions()) if (x.outcome?.stateId || x.ownerState) state.rebroadcast(x.id);
+        return json(res, { ok: true, states: ownStates.listStates(), ...(typeof changed === 'object' ? { state: changed } : {}) }, m === 'POST' ? 201 : 200);
+      } catch (e) {
+        if (e instanceof ownStates.StateError) return badRequest(res, e.message);
+        throw e;
+      }
+    }
     if (p === '/__api/prompts' || p.startsWith('/__api/prompts/')) {
       const me = (req as any).auth as import('./auth.js').Principal | null;
       if (!auth.isAdmin(me)) return json(res, { error: 'admin only' }, 403);
       const pb = await import('./prompt-blocks.js');
       if (p === '/__api/prompts' && m === 'GET') return json(res, { blocks: pb.listBlocks() });
+      // The name and summary prompts on a real session, with nothing saved.
+      if (p === '/__api/prompts/try' && m === 'POST') {
+        const body = (await readBody(req).catch(() => ({}))) as any;
+        if (!state.getSession(String(body?.session || ''))) return notFound(res, 'no such session');
+        const rules = Object.fromEntries(['session-title', 'session-brief'].filter((k) => typeof body?.texts?.[k] === 'string').map((k) => [k, String(body.texts[k]).slice(0, 20_000)]));
+        try { return json(res, await brief.tryPrompts(String(body.session), rules)); } catch (e) { return json(res, { error: (e as Error).message }, 502); }
+      }
       if (p === '/__api/prompts/preview' && m === 'GET') {
-        const engine = u.searchParams.get('engine') === 'codex' ? 'codex' : 'claude';
+        const qe = u.searchParams.get('engine');
+        const engine = qe === 'codex' || qe === 'gemini' ? qe : 'claude';
         const agent = u.searchParams.get('agent') || null;
         const session = u.searchParams.get('session') || null;
         return json(res, claude.firstTurnPreview({ engine, agent, session }));
@@ -4724,7 +5225,7 @@ export async function handle(
             enabled: typeof body?.enabled === 'boolean' ? body.enabled : undefined,
             title: typeof body?.title === 'string' ? body.title : undefined,
             when: body?.when === 'every-turn' || body?.when === 'first-turn' ? body.when : undefined,
-            engines: Array.isArray(body?.engines) ? body.engines.filter((e: unknown) => e === 'claude' || e === 'codex') : undefined,
+            engines: Array.isArray(body?.engines) ? body.engines.filter((e: unknown) => e === 'claude' || e === 'codex' || e === 'gemini') : undefined,
           });
           (await import('./extensions.js')).autoCommit(`instructions: ${id}`);
           return json(res, { ok: true, block });
@@ -4840,6 +5341,10 @@ export async function handle(
       const st = up.status();
       const sandbox = (await import('./lib/codex-sandbox.js')).readCodexSandbox(); // P4-6
       return json(res, { ...(st.installed ? st : { ...st, installed: await cx.codexInstalled() }), sandbox });
+    }
+    // Settings › Host › Gemini CLI: agy's version, and who is signed in on which plan.
+    if (p === '/__api/host/gemini' && m === 'GET') {
+      return json(res, await (await import('./gemini-account.js')).geminiHostStatus());
     }
     // The self-update watcher's view: what it last saw upstream, which channel
     // this install updates through, and whether it is allowed to apply it
@@ -5002,6 +5507,15 @@ export async function handle(
       const { updateNotifyConfig } = await import('./lib/config.js');
       return json(res, { notify: updateNotifyConfig({ whatsappJid: jid }) });
     }
+    if (p === '/__api/config/brief' && (m === 'GET' || m === 'POST')) {
+      if (!auth.isAdmin((req as any).auth)) return json(res, { error: 'admin only' }, 403);
+      if (m === 'GET') return json(res, { brief: brief.briefConfig() });
+      const body = (await readBody(req)) as any;
+      if (body?.engine != null && !['claude', 'codex', 'gemini'].includes(body.engine)) return badRequest(res, 'engine must be claude, codex or gemini');
+      if (body?.model != null && !/^[\w.:[\]-]{1,80}$/.test(String(body.model))) return badRequest(res, 'invalid model');
+      const { updateBriefConfig } = await import('./lib/config.js');
+      return json(res, { brief: updateBriefConfig({ enabled: body?.enabled !== false, engine: body?.engine || null, model: body?.engine && body?.model ? String(body.model) : null }) });
+    }
     // ---- Auth (C1) ------------------------------------------------------------
     if (p.startsWith('/__api/auth/')) return await handleAuth(req, res, u, p, m || 'GET');
     // ---- Profile rollout (server/profile-rollout.ts) — the control-plane's
@@ -5151,7 +5665,14 @@ export async function handle(
     }
     if (p === '/__api/composio/connections' && m === 'GET') {
       try {
-        const data = await composioFetch('/api/v3.1/connected_accounts?limit=200');
+        // The Connections tab re-asks on every focus; Composio answers in seconds. Serve a recent answer
+        // (cleared by connect/disconnect below) and share one in-flight call between concurrent tabs.
+        if (composioConnCache && Date.now() - composioConnCache.at < 20_000) return json(res, { connections: composioConnCache.items });
+        composioConnInflight ??= composioFetch('/api/v3.1/connected_accounts?limit=200').finally(() => {
+          composioConnInflight = null;
+        });
+        const data = await composioConnInflight;
+        composioConnCache = { at: Date.now(), items: data.items || [] };
         return json(res, { connections: data.items || [] });
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -5159,6 +5680,7 @@ export async function handle(
       }
     }
     if (p === '/__api/composio/connect' && m === 'POST') {
+      composioConnCache = null;
       try {
         const body = await readBody(req);
         const { toolkitSlug } = body as any;
@@ -5190,6 +5712,7 @@ export async function handle(
       if (!connId) return badRequest(res, 'connection id required');
       try {
         await composioFetch(`/api/v3.1/connected_accounts/${connId}`, { method: 'DELETE' });
+        composioConnCache = null;
         return json(res, { ok: true });
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -5400,6 +5923,10 @@ export async function handle(
       const reg = await import('./listeners-registry.js');
       return json(res, { types: reg.listTypes() });
     }
+    if (p === '/__api/extensions/bundled' && m === 'GET') {
+      const ext = await import('./extensions.js');
+      return json(res, { bundled: ext.listBundled(), dir: ext.BUNDLED_EXT_DIR });
+    }
     if (p.startsWith('/__api/extensions')) {
       const me = (req as any).auth as import('./auth.js').Principal | null;
       if (!auth.isAdmin(me)) return json(res, { error: 'admin only' }, 403);
@@ -5466,6 +5993,12 @@ export async function handle(
       const ext = await import('./extensions.js');
       if (!ext.toolPermitted(extName, toolName))
         return json(res, { error: `extension "${extName}" does not declare permission tools:${toolName}` }, 403);
+      // `adminTools`: the extension's configuration surface — only a signed-in admin PERSON (its trusted tab), never a
+      // session token or the host token (the same rule as PUT /__api/session-profiles).
+      if (ext.isAdminTool(extName, toolName)) {
+        const who = (req as any).auth as import('./auth.js').Principal | null;
+        if (!auth.isAdmin(who) || who?.kind === 'session' || who?.kind === 'host') return json(res, { error: `${toolName} is an admin tool of "${extName}" — a signed-in admin only` }, 403);
+      }
       // This route runs a tool with the HOST's authority, so a session must not
       // be able to reach a sender through it and skip the owner's approval.
       if (((req as any).auth as any)?.kind === 'session') {
@@ -5599,16 +6132,45 @@ export async function handle(
     }
 
     // ---- Triggers + the Pending-tasks queue (see docs/TRIGGERS.md) ----
+    // Restricted run mode: a restricted session (whose profile allows triggers — the gate checked) sees and touches
+    // only the cron triggers it created itself; each one runs under a snapshot of its profile with it as the parent.
+    const rmeTrig = p === '/__api/triggers' || p.startsWith('/__api/triggers/') ? restrictedCaller(req) : null;
     if (p === '/__api/triggers' && m === 'GET') {
       const t = await import('./triggers.js');
       return json(
         res,
-        t.withNextRun(t.listTriggers())
+        t.withNextRun(rmeTrig ? t.listTriggers().filter((x: any) => x.createdBySessionId === rmeTrig.id) : t.listTriggers())
       );
     }
     if (p === '/__api/triggers' && m === 'POST') {
       const t = await import('./triggers.js');
       const body = (await readBody(req)) as any;
+      // A permissions profile for its runs: a policy choice, an admin person's alone; bound before the trigger can fire.
+      let attach: ((id: string) => void) | undefined;
+      if (!rmeTrig && body.profile && body.profile !== 'full') {
+        const me = (req as any).auth as import('./auth.js').Principal | null;
+        if (!auth.isAdmin(me) || me?.kind === 'host' || auth.callerSession(req, me)) return json(res, { error: 'a trigger\'s profile is set by an admin' }, 403);
+        if (!profiles.knownProfile(String(body.profile))) return badRequest(res, `unknown profile: ${body.profile}`);
+        attach = (id) => profiles.setAttachment(`trigger:${id}`, String(body.profile));
+      }
+      if (rmeTrig) {
+        if (body.type !== 'cron') return json(res, { error: 'restricted session: only cron triggers' }, 403);
+        if (body.agent) return json(res, { error: 'restricted session: a trigger may not run as an agent' }, 403);
+        const sm = String(body.sessionMode || 'isolated');
+        const target = sm.startsWith('existing:') ? state.getSession(sm.slice('existing:'.length)) : null;
+        if (sm.startsWith('existing:') && (!target || !profiles.mayMessage(rmeTrig as any, target as any)))
+          return json(res, { error: 'restricted session: a trigger may only deliver to itself, its parent or its children' }, 403);
+        body.createdBySessionId = rmeTrig.id;
+        body.agent = '';
+        delete body.folderId;
+        delete body.folderName;
+        try {
+          const trigger = await t.createCronTrigger({ name: body.name, prompt: body.prompt, schedule: body.schedule, sessionMode: body.sessionMode, delivery: body.delivery, deliver: body.deliver, autonomous: body.autonomous, agent: '', engine: body.engine, createdBySessionId: rmeTrig.id, attach: (id) => profiles.setAttachment(`trigger:${id}`, { ...rmeTrig.profile!, parent: rmeTrig.id }) });
+          return json(res, trigger, 201);
+        } catch (e) {
+          return badRequest(res, (e as Error).message);
+        }
+      }
       try {
         if (body.type === 'cron') {
           const trigger = await t.createCronTrigger({
@@ -5624,6 +6186,7 @@ export async function handle(
             folderId: body.folderId,
             folderName: body.folderName,
             createdBySessionId: body.createdBySessionId,
+            attach,
           });
           return json(res, trigger, 201);
         }
@@ -5638,6 +6201,7 @@ export async function handle(
           engine: body.engine,
           folderId: body.folderId,
           folderName: body.folderName,
+          attach,
         });
         return json(res, trigger, 201);
       } catch (e) {
@@ -5648,6 +6212,8 @@ export async function handle(
       const rest = p.slice('/__api/triggers/'.length).split('/');
       const tid = rest[0];
       const t = await import('./triggers.js');
+      if (rmeTrig && (t.listTriggers().find((x: any) => x.id === tid) as any)?.createdBySessionId !== rmeTrig.id)
+        return json(res, { error: 'restricted session: not a trigger it created' }, 403);
       // POST /__api/triggers/:id/run — fire a cron trigger now (UI "run now" / cronjob action:'run').
       if (rest[1] === 'run' && m === 'POST') {
         const r = await t.runCronNow(tid);
@@ -5662,6 +6228,16 @@ export async function handle(
       }
       if (m === 'PATCH') {
         const body = (await readBody(req)) as any;
+        if (rmeTrig) {
+          delete body.agent;
+          delete body.folderId;
+          delete body.folderName;
+          delete body.createdBySessionId;
+          const sm = typeof body.sessionMode === 'string' ? body.sessionMode : '';
+          const target = sm.startsWith('existing:') ? state.getSession(sm.slice('existing:'.length)) : null;
+          if (sm.startsWith('existing:') && (!target || !profiles.mayMessage(rmeTrig as any, target as any)))
+            return json(res, { error: 'restricted session: a trigger may only deliver to itself, its parent or its children' }, 403);
+        }
         try {
           const updated = t.patchTrigger(tid, body);
           return updated ? json(res, updated) : notFound(res, `no such trigger: ${tid}`);
@@ -5669,7 +6245,11 @@ export async function handle(
           return badRequest(res, (e as Error).message);
         }
       }
-      if (m === 'DELETE') return json(res, { ok: t.deleteTrigger(tid) });
+      if (m === 'DELETE') {
+        const ok = t.deleteTrigger(tid);
+        if (ok && profiles.readStore().attach[`trigger:${tid}`]) profiles.setAttachment(`trigger:${tid}`, null);
+        return json(res, { ok });
+      }
       return notFound(res);
     }
     if (p === '/__api/pending' && m === 'GET') {
@@ -5684,6 +6264,12 @@ export async function handle(
       // Manually defer into the queue — a ticket or an empty (plain) session.
       const t = await import('./triggers.js');
       const body = (await readBody(req)) as any;
+      const pick = typeof body.profile === 'string' && body.profile !== 'full' ? body.profile : undefined;
+      if (pick && !profiles.knownProfile(pick)) return badRequest(res, `unknown profile: ${pick}`);
+      if (body.adjust !== undefined) {
+        const bad = adjustRefusal(req, body.adjust, pick);
+        if (bad) return json(res, { error: bad.error }, bad.status);
+      }
       if (body.kind === 'empty') {
         const item = t.deferEmpty({
           title: body.title,
@@ -5696,6 +6282,8 @@ export async function handle(
           engine: body.engine,
           folderId: body.folderId,
           folderName: body.folderName,
+          profile: pick,
+          adjust: body.adjust,
         });
         return json(res, item, 201);
       }
@@ -5708,6 +6296,8 @@ export async function handle(
         engine: body.engine,
         folderId: body.folderId,
         folderName: body.folderName,
+        profile: pick,
+        adjust: body.adjust,
       });
       return item ? json(res, item, 201) : badRequest(res, 'already queued or has a live session');
     }
@@ -5762,6 +6352,7 @@ export async function handle(
         })),
         modelChain: cfg.modelChain,
         codexModelChain: cfg.codexModelChain,
+        geminiModelChain: cfg.geminiModelChain,
         supervisor: cfg.supervisor,
       });
     }
@@ -5801,6 +6392,8 @@ export async function handle(
     }
     if (p === '/__api/accounts' && m === 'GET') {
       const acc = await import('./accounts.js');
+      (acc as any).adoptLocalLogins(); // a CLI login made after boot (agy, codex, claude) shows up without a restart
+      if ((acc as any).getActiveId('gemini')) (await import('./gemini-account.js')).noteGeminiDemand();
       return json(res, (acc as any).listAccounts());
     }
     // The providers a human can add an account for (server/lib/providers.ts) —
@@ -5818,6 +6411,7 @@ export async function handle(
       const body = (await readBody(req)) as any;
       try {
         const provider = pr.normalizeProvider(body?.provider);
+        if (!pr.PROVIDERS[provider].methods.some((x) => x.id === 'paste')) throw new Error(`${pr.PROVIDERS[provider].label} has no key to paste — use its browser sign-in`);
         if (provider === 'codex') {
           const cx = await import('./codex-account.js');
           return json(res, await cx.addApiKeyAccount({ label: body?.label, key: body?.token }));
@@ -5835,16 +6429,26 @@ export async function handle(
       const pr = await import('./lib/providers.js');
       const body = (await readBody(req)) as any;
       const provider = pr.normalizeProvider(body?.provider);
+      if (!pr.PROVIDERS[provider].methods.some((x) => x.id === 'browser')) return badRequest(res, `${pr.PROVIDERS[provider].label} has no browser sign-in`);
+      // `accountId`: sign that account in again, replacing its credentials on the same record (id, label, pool, active).
+      const accountId = body?.accountId ? String(body.accountId) : null;
+      if (accountId) {
+        const acc = (await import('./accounts.js')) as any;
+        const a = acc.getAccount(accountId);
+        if (!a || a.provider !== provider || !acc.canRenew(a)) return badRequest(res, 'that account cannot be signed in again — add a new one instead');
+      }
+      if (provider === 'gemini') return json(res, (await import('./gemini-login.js')).startGeminiLogin());
       if (provider === 'codex') {
         const cx = await import('./codex-account.js');
-        return json(res, cx.startBrowserLogin({ label: body?.label }));
+        return json(res, await cx.startBrowserLoginReady({ label: body?.label, accountId }));
       }
       const o = await import('./oauth-login.js');
-      return json(res, { provider: 'claude', ...(o as any).startLogin({ label: body?.label, sessionId: body?.sessionId || (req.headers['x-arigami-session'] as string) || null }) });
+      return json(res, { provider: 'claude', ...(o as any).startLogin({ label: body?.label, accountId, sessionId: body?.sessionId || (req.headers['x-arigami-session'] as string) || null }) });
     }
     if (p === '/__api/accounts/login/status' && m === 'GET') {
       const id = u.searchParams.get('id') || '';
       if (id.startsWith('cdx_')) return json(res, (await import('./codex-account.js')).loginStatus(id));
+      if (id.startsWith('agy_')) return json(res, (await import('./gemini-login.js')).geminiLoginStatus(id));
       if (id.startsWith('auth_')) return json(res, ((await import('./accounts-auth.js')) as any).authStatus(id));
       return json(res, { provider: 'claude', ...((await import('./oauth-login.js')) as any).loginStatus(id) });
     }
@@ -5852,6 +6456,7 @@ export async function handle(
       const body = (await readBody(req)) as any;
       const id = String(body?.id || '');
       if (id.startsWith('cdx_')) return json(res, await (await import('./codex-account.js')).submitCallback(id, body?.code));
+      if (id.startsWith('agy_')) return json(res, (await import('./gemini-login.js')).submitGeminiCode(id, body?.code));
       if (id.startsWith('auth_')) return json(res, ((await import('./accounts-auth.js')) as any).submitCode(id, body?.code));
       return json(res, await ((await import('./oauth-login.js')) as any).submitCode(id, body?.code));
     }
@@ -5859,6 +6464,7 @@ export async function handle(
       const body = (await readBody(req)) as any;
       const id = String(body?.id || '');
       if (id.startsWith('cdx_')) return json(res, (await import('./codex-account.js')).cancelLogin(id));
+      if (id.startsWith('agy_')) return json(res, (await import('./gemini-login.js')).cancelGeminiLogin(id));
       if (id.startsWith('auth_')) return json(res, ((await import('./accounts-auth.js')) as any).cancelAuth(id));
       return json(res, ((await import('./oauth-login.js')) as any).cancelLogin(id));
     }
@@ -5884,6 +6490,8 @@ export async function handle(
         // a codex login switch must never restart the claude sessions.
         let repointed = 0;
         for (const s of state.listSessions({ archived: true })) {
+          // An engine no provider serves (gemini: agy's own login) has no Arigami account to follow.
+          if (!pr.PROVIDER_IDS.some((id: any) => (pr.PROVIDERS as any)[id].engine === (s.engine || 'claude'))) continue;
           if (pr.providerForEngine(s.engine) !== provider) continue;
           const aid = (s.claude as any)?.accountId ?? null;
           if (aid === newId) continue;
@@ -5982,6 +6590,9 @@ export async function handle(
       for (const [name, o] of Object.entries(overlay)) if (!merged.some((sv) => sv.name === name)) merged.push({ name, endpoint: grants.getGrant(name)?.url || '', ...o });
       return json(res, merged);
     }
+    if (p === MCP_OAUTH_CLIENT_METADATA && m === 'GET') {
+      return json(res, mcpOAuthClientMetadata(browserOrigin(req) + MCP_OAUTH_CALLBACK));
+    }
     if (p === MCP_OAUTH_CALLBACK && m === 'GET') {
       const grants = await import('./lib/mcp-grants.js');
       const err = u.searchParams.get('error');
@@ -6038,13 +6649,20 @@ export async function handle(
         const s = (await (await import('./lib/claude-update.js')).claudeUpdater()).status();
         cliUpdate = { installed: s.installed, latest: s.latest, updateAvailable: s.updateAvailable, checkedAt: s.checkedAt };
       } catch {}
-      return json(res, { ...list, codex, codexVersion: await codexVersion(), cliUpdate });
+      // Gemini's families come from Antigravity (session/new availableModels, cached); empty when agy is not installed or signed in.
+      const gem = await import('./gemini-acp.js');
+      const gemini = (await import('./lib/gemini-cli.js')).geminiReady()
+        ? await Promise.race([gem.refreshGeminiModels(), new Promise<ReturnType<typeof gem.geminiModels>>((r) => setTimeout(() => r(gem.geminiModels()), 3000))])
+        : [];
+      return json(res, { ...list, codex, codexVersion: await codexVersion(), gemini, geminiVersion: gemini.length ? await gem.agyVersion() : null, cliUpdate });
     }
     if (p === '/__api/models/refresh' && m === 'POST') {
       const { getModels, withBest } = await import('./models.js');
       const { refreshCodexModels, codexVersion } = await import('./codex.js');
-      const [list, codex] = await Promise.all([(getModels as any)(true), refreshCodexModels({ force: true })]);
-      return json(res, { ...withBest(list), codex, codexVersion: await codexVersion() });
+      const gem = await import('./gemini-acp.js');
+      const ready = (await import('./lib/gemini-cli.js')).geminiReady();
+      const [list, codex, gemini] = await Promise.all([(getModels as any)(true), refreshCodexModels({ force: true }), ready ? gem.refreshGeminiModels({ force: true }) : Promise.resolve([])]);
+      return json(res, { ...withBest(list), codex, codexVersion: await codexVersion(), gemini, geminiVersion: ready ? await gem.agyVersion() : null });
     }
     // C3 §7.8: Tailscale Funnel for ONLY /__api/webhooks (public internet →
     // the self-authenticating webhook routes; nothing else leaves the tailnet).
@@ -6423,6 +7041,25 @@ export async function handle(
 
     // ---- Memory (M1: server/memory.ts — $ARIGAMI_DIR/memory/, shared by every
     // session/worker on this instance) ------------------------------------------
+    // A restricted session's calls go by its profile (memoryPlace): it writes to that place alone, whatever it names.
+    const memCaller = p.startsWith('/__api/memory') ? auth.callerSession(req, (req as any).auth) : null;
+    const memPlace = memCaller ? profiles.memoryPlace(state.getSession(memCaller) as any) : null;
+    if (p === '/__api/memory/places' && m === 'GET') {
+      const memory = await import('./memory.js');
+      const all = { ...profiles.BUILTIN_PROFILES, ...profiles.readStore().profiles };
+      return json(res, { places: memory.listPlaces().map((x) => ({ ...x, name: all[x.id]?.name || (x.id.startsWith('@') ? state.getSession(x.id.slice(1))?.title : undefined) || x.id })) });
+    }
+    if (p === '/__api/memory/places/promote' && m === 'POST') {
+      // what a restricted session wrote reaches the shared memory by the owner's hand only
+      if (!auth.isAdmin((req as any).auth) || (req as any).auth?.kind === 'host' || memCaller) return json(res, { error: 'admin only' }, 403);
+      const memory = await import('./memory.js');
+      const b = (await readBody(req)) as any;
+      const to = b?.to === 'user' || b?.to === 'memory' ? b.to : null;
+      if (!memory.PLACE_RE.test(String(b?.place || ''))) return badRequest(res, 'place required');
+      const r = b.pending ? (to ? memory.approvePending(String(b.pending), { place: b.place, target: to, source: 'ui' }) : memory.rejectPending(String(b.pending), { place: b.place, source: 'ui' }))
+        : memory.promoteLine(b.place, b.from === 'user' ? 'user' : 'memory', String(b.line || ''), to);
+      return r.ok ? json(res, r) : badRequest(res, (r as any).error || 'not found');
+    }
     if (p === '/__api/memory' && m === 'GET') {
       const memory = await import('./memory.js');
       const agent = u.searchParams.get('agent') || null;
@@ -6436,12 +7073,13 @@ export async function handle(
         action: body.action,
         content: body.content,
         old_text: body.old_text,
-        source: body.source || 'agent',
-        sessionId: body.sessionId,
+        source: memPlace ? 'agent' : body.source || 'agent',
+        sessionId: memPlace ? memCaller! : body.sessionId,
+        place: memPlace?.id,
         agent: body.agent || null, // A1: agent namespace (host-mcp defaults it from ARIGAMI_AGENT)
         expectedHash: typeof body.expectedHash === 'string' ? body.expectedHash : undefined, // CONSOL1: optimistic concurrency
       });
-      return r.ok ? json(res, r) : badRequest(res, r.error || 'invalid memory write');
+      return r.ok ? json(res, memPlace ? { ...r, note: `kept for sessions under this permission profile (${memPlace.id}); the owner may promote it to the shared memory` } : r) : badRequest(res, r.error || 'invalid memory write');
     }
     if (p === '/__api/memory/search' && m === 'GET') {
       const memory = await import('./memory.js');
@@ -6451,12 +7089,13 @@ export async function handle(
           scope: u.searchParams.get('scope') || undefined,
           limit: Number(u.searchParams.get('limit')) || undefined,
           agent: u.searchParams.get('agent') || null,
+          place: memPlace,
         }),
       });
     }
     if (p === '/__api/memory/get' && m === 'GET') {
       const memory = await import('./memory.js');
-      const r = memory.getMemoryFile(u.searchParams.get('path') || '');
+      const r = memory.getMemoryFile(u.searchParams.get('path') || '', memPlace);
       return 'error' in r ? notFound(res, r.error) : json(res, r);
     }
     if (p === '/__api/memory/log' && m === 'GET') {
@@ -6591,51 +7230,46 @@ export async function handle(
     if (p === '/__api/folders' && m === 'POST') {
       const body = (await readBody(req)) as any;
       try {
-        return json(res, state.createFolder({ name: body?.name, sortOrder: body?.sortOrder }), 201);
+        return json(res, state.createFolder({ name: body?.name, sortOrder: body?.sortOrder, sectionId: body?.sectionId }), 201);
       } catch (e) {
         if (e instanceof state.FolderNameTakenError) return json(res, { error: e.message, existingId: e.existingId }, 409);
         throw e;
       }
     }
+    // ---- sections of the list (sections.ts) ----
+    if (p === '/__api/sections' || p.startsWith('/__api/sections/')) {
+      if (p === '/__api/sections' && m === 'GET') return json(res, { sections: sections.listSections() });
+      if (!isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+      const sid = decodeURIComponent(p.slice('/__api/sections/'.length));
+      const body = m === 'DELETE' ? {} : (((await readBody(req).catch(() => null)) || {}) as any);
+      const sent = () => broadcast({ type: 'sections-updated', sections: sections.listSections() });
+      try {
+        if (p === '/__api/sections' && m === 'POST') {
+          const section = sections.addSection(body);
+          sent();
+          if (Array.isArray(body.items)) await applyRailReorder({ sections: { [section.id]: body.items }, moves: body.items.filter((x: any) => x?.type === 'session').map((x: any) => ({ sessionId: String(x.id), folderId: null })) });
+          return json(res, { section }, 201);
+        }
+        if (sid && m === 'PATCH') {
+          const section = sections.patchSection(sid, body);
+          if (!section) return notFound(res, 'no such section');
+          sent();
+          return json(res, { section });
+        }
+        if (sid && m === 'DELETE') {
+          const moved = state.deleteSection(sid);
+          return moved ? json(res, { ok: true, moved }) : notFound(res, 'no such section');
+        }
+      } catch (e) {
+        if (e instanceof sections.SectionError) return badRequest(res, e.message);
+        throw e;
+      }
+      return notFound(res);
+    }
     // Atomic drop application (membership + root order + in-folder order) — one
     // broadcast burst, no half-applied drops. Must precede the folder-id matcher.
     if (p === '/__api/rail/reorder' && m === 'POST') {
-      const body = (await readBody(req)) as any;
-      const moves: any[] = Array.isArray(body?.moves) ? body.moves : [];
-      // Snapshot pre-move membership: dragging a session in/out of a PROJECT
-      // folder changes the controller's authority, so it gets a thin wake.
-      const pre = new Map<string, string | null>(
-        moves.map((mv) => [
-          String(mv.sessionId),
-          state.getSession(String(mv.sessionId))?.folderId || null,
-        ])
-      );
-      state.railReorder(body || {});
-      try {
-        const listeners = await import('./listeners.js');
-        for (const mv of moves) {
-          const sid = String(mv.sessionId);
-          const before = pre.get(sid) || null;
-          const after = state.getSession(sid)?.folderId || null;
-          if (before === after) continue;
-          const sess: any = state.getSession(sid);
-          const label = sess?.metadata?.ticket || sess?.title || sid;
-          const beforeCtl = before ? state.getFolder(before)?.controllerSessionId : null;
-          const afterCtl = after ? state.getFolder(after)?.controllerSessionId : null;
-          if (afterCtl && afterCtl !== sid)
-            listeners.enqueueWake(
-              afterCtl,
-              `adopted: session ${sid} ("${label}") joined your project folder — you can task it now`,
-              `adopt:${sid}`
-            );
-          if (beforeCtl && beforeCtl !== sid && beforeCtl !== afterCtl)
-            listeners.enqueueWake(
-              beforeCtl,
-              `removed: session ${sid} ("${label}") left your project folder — it is no longer yours to task`,
-              `remove:${sid}`
-            );
-        }
-      } catch {}
+      await applyRailReorder((await readBody(req)) as any);
       return json(res, { ok: true });
     }
     // Upgrade a folder to a PROJECT folder: spawn a dedicated controller session
@@ -6740,9 +7374,21 @@ export async function handle(
       // renders (wire-resume.ts slimHeavy); the open session's come on demand.
       const archived = u.searchParams.get('archived') === 'true';
       const full = u.searchParams.get('full') === '1' && canReadFullList((req as any).auth ?? null);
-      if (full) return json(res, state.listSessions({ archived }));
+      // Restricted run mode: a restricted caller sees its own family only (itself, its parent, its children).
+      const rme = restrictedCaller(req);
+      if (rme) {
+        const fam = (full ? state.listSessions({ archived }) : state.listSessionsForWire({ archived })).filter((x: any) => profiles.inFamily(rme as any, x));
+        return json(res, fam);
+      }
+      if (full) return json(res, state.listSessions({ archived }).map(state.withComputed));
       const list = state.listSessionsForWire({ archived });
       return json(res, Number(u.searchParams.get('wire')) >= WIRE_V2 ? list.map(slimHeavy) : list);
+    }
+    if (p === '/__api/search' && m === 'GET') {
+      if (!maySearch((req as any).auth ?? null) || restrictedCaller(req)) return json(res, { error: 'search is not open to this caller' }, 403);
+      // A helper is not a session of the list, so the search does not find it (docs/SPEC.md "Sub-agents").
+      const exists = (x: string) => !!state.getSession(x);
+      return json(res, search(u.searchParams.get('q') || '', u.searchParams.get('chats') === '1', state.listSessions({ archived: true }).filter((x) => !masterOf(x, exists))));
     }
     // The ticket launcher's plan panel: the worktree, branch and (reserved) port a
     // `provision` launch will get. Re-post with the returned `reservation` to keep
@@ -6754,6 +7400,62 @@ export async function handle(
     }
     if (p === '/__api/sessions' && m === 'POST') {
       const body = (await readBody(req)) as any;
+      // Restricted run mode: a restricted caller (the gate already checked it may spawn) only ever makes its OWN
+      // child — never under another master, never as an agent (an agent brings its own identity and logins), never
+      // in a folder of its choosing, with none of the metadata keys the host reads as authority. The child inherits
+      // the caller's profile in state.createSession; `profile` here can only narrow it further.
+      const hostMd: Record<string, unknown> = {}; // what only the host writes into a session's record (state.HOST_METADATA)
+      const rme = restrictedCaller(req);
+      if (rme) {
+        if (body.master && String(body.master) !== rme.id) return json(res, { error: 'restricted session: a child is always your own (master must be you)' }, 403);
+        if (body.agent) return json(res, { error: 'restricted session: may not start a session as an agent' }, 403);
+        const md = { ...(body.metadata && typeof body.metadata === 'object' ? body.metadata : {}) };
+        const prNo = profiles.prRefusal(md);
+        if (prNo) return json(res, { error: prNo }, 403);
+        for (const k of profiles.PROTECTED_METADATA) delete md[k];
+        // …and only in a folder of its own: the host makes the child's repo from the one named here, or mounts it.
+        if (body.cwd === null || body.cwd === '') delete body.cwd;
+        if (body.cwd !== undefined) {
+          const own = typeof body.cwd === 'string' ? restrictedRepo.childCwd(rme as any, body.cwd) : null;
+          if (own === null) return json(res, { error: 'restricted session: a child starts in your own folder, or one inside it' }, 403);
+          if (own) body.cwd = own; else delete body.cwd;
+        }
+        delete body.provision; // a worktree of any repo this host has
+        if (typeof body.worktree === 'string') body.worktree = true;
+        for (const k of ['base', 'branch']) if (body[k] !== undefined && !restrictedRepo.isRefName(String(body[k]))) return badRequest(res, `not a branch name: ${k}`);
+        if (body.cwd !== undefined || body.kind) hostMd.boundTo = rme.id;
+        body.metadata = body.kind ? md : { ...md, master: rme.id };
+        delete body.folderId;
+        delete body.folderName;
+      }
+      if (body.profile !== undefined && body.profile !== null) {
+        // A spec (or a profile id) only: an effective profile with `layers` is the host's own shape, never a caller's.
+        if (typeof body.profile === 'string' ? !profiles.knownProfile(body.profile) : typeof body.profile !== 'object' || Array.isArray(body.profile) || 'layers' in body.profile)
+          return badRequest(res, `unknown profile: ${typeof body.profile === 'string' ? body.profile : typeof body.profile}`);
+        if (typeof body.profile === 'object' && 'connections' in body.profile) return json(res, { error: 'connections are set in a named profile, by an admin' }, 403);
+      }
+      const callerSid = (req as any).auth?.kind === 'session' ? String((req as any).auth.sessionId) : null;
+      // One level (decision 20): a helper starts no session of its own, and nobody starts a child under a helper.
+      {
+        const exists = (x: string) => !!state.getSession(x);
+        const caller = callerSid ? state.getSession(callerSid) : null;
+        const under = body.master ? state.getSession(String(body.master)) : null;
+        if ((caller && masterOf(caller, exists)) || (under && body.kind && masterOf(under, exists)))
+          return json(res, { error: 'a sub-agent cannot start another session or sub-agent: report to the session that started you (report_to_master)' }, 403);
+      }
+      // Permissions adjusted for this one session: a policy, so an admin person's alone; only on top of a profile.
+      if (body.adjust !== undefined) {
+        const bad = adjustRefusal(req, body.adjust, body.profile);
+        if (bad) return json(res, { error: bad.error }, bad.status);
+      }
+      // A dispatch child joins its master's project folder only AFTER it is created (below), so a profile bound to
+      // that folder is folded in here, as part of the explicit pick (it can only narrow).
+      if (body.master && (body.kind === 'mutating' || body.kind === 'readonly' || body.kind === 'full')) {
+        const mf = state.getSession(String(body.master))?.folderId;
+        const fp = mf ? profiles.attachedProfile(`folder:${mf}`) : null;
+        if (fp) body.profile = profiles.narrow(fp, profiles.asProfile(body.profile));
+      }
+      const profileParent: string | undefined = rme ? rme.id : body.master ? String(body.master) : body.profile && callerSid ? callerSid : undefined;
       // A1: born from an agent — inherit its model (unless overridden), its
       // rail color, stamp metadata.agent; the persona + agent memory go into the
       // first turn in claude.js. An unknown agent is refused, never ignored.
@@ -6774,6 +7476,19 @@ export async function handle(
           ? json(res, { error: err.message, ...(err.budget ? { budget: err.budget } : {}) }, err.status)
           : notFound(res, err.message);
       }
+      // Restricted run mode: a launch that would be refused is refused here, before anything is made for it.
+      {
+        const parentId = profileParent ?? (typeof body.metadata?.master === 'string' ? body.metadata.master : null);
+        const prof = profiles.resolveForNewSession({
+          parent: parentId ? state.getSession(parentId) : null,
+          folderId: body.folderId || (body.folderName ? state.findFolderByName(String(body.folderName))?.id : null),
+          agent: typeof body.metadata?.agent === 'string' ? body.metadata.agent : null,
+          triggerId: [body.metadata?.cronTriggerId, body.metadata?.fromTrigger].find((x) => typeof x === 'string' && x) ?? null,
+          explicit: body.profile,
+        });
+        const refused = prof && sandbox.launchRefusal({ profile: prof }, pickEngine({ engine: isEngineId(body.engine) ? body.engine : defaultEngine() }));
+        if (refused) return json(res, { error: refused }, 409);
+      }
       // Dispatch path: a master spawning a child. `mutating`/`readonly` = thin
       // dispatch workers (host does ALL wiring: parent, role, worktree, branch,
       // cleanup, caps). `full` = a regular session under a project controller —
@@ -6782,6 +7497,7 @@ export async function handle(
         body.kind === 'mutating' || body.kind === 'readonly' || body.kind === 'full'
           ? body.kind
           : null;
+      const helperKind = !!body.master && !!kind && HELPER_KINDS.has(kind);
       if (body.master && kind) {
         const wired =
           kind === 'full'
@@ -6789,8 +7505,10 @@ export async function handle(
             : await wireWorker(String(body.master), kind, body);
         if ('deferred' in wired) return json(res, wired); // at-capacity → no session
         body.cwd = wired.cwd;
-        body.permissionMode = wired.permissionMode;
+        // A helper never gets more rights than the session it works for (decision 23).
+        body.permissionMode = kind === 'full' ? wired.permissionMode : capPermission(wired.permissionMode, state.getSession(String(body.master))?.claude?.permissionMode);
         body.metadata = { ...(body.metadata || {}), ...wired.metadata };
+        if ((wired.metadata as any)?.forkPending) hostMd.forkPending = (wired.metadata as any).forkPending;
       }
       // Ticket launch with `provision`: the host makes the worktree + claims the
       // port the plan panel showed, whatever skill runs — so the session starts
@@ -6832,11 +7550,14 @@ export async function handle(
         const { agentHome: _drop, ...rest } = body.metadata as Record<string, unknown>;
         body.metadata = rest;
       }
+      if (body.trial === true) body.metadata = { ...(body.metadata || {}), trialUntil: Date.now() + TRIAL_MS };
       const s = state.createSession({
         title: body.title,
+        titleSource: isPerson(req) && !body.metadata?.ticket ? 'owner' : 'agent',
         cwd: body.cwd,
         permissionMode: body.permissionMode,
         metadata: body.metadata,
+        hostMetadata: hostMd,
         model: body.model,
         effort: body.effort,
         color: agentColor,
@@ -6846,11 +7567,16 @@ export async function handle(
         // isolated runs, ticket sessions). The dispatch path below still wins
         // when both are given — spawning a master/kind child always lands it
         // in that master's project folder.
-        folderId: body.folderId,
+        // A helper (kind mutating | readonly) is in no folder: it shows in its session, not in the list (decision 22).
+        folderId: helperKind ? undefined : body.folderId,
         folderName: body.master && kind ? undefined : body.folderName,
+        // Restricted run mode: only passed when the caller asked for (or is under) one — undefined keeps Full as is.
+        ...(body.profile !== undefined && body.profile !== null ? { profile: body.profile } : {}),
+        ...(profileParent ? { parentId: profileParent } : {}),
       });
       // The provisioning result is the session's first chat event (before the spawn).
       if (provisioned) claude.appendChat(s.id, { kind: 'system', text: ticketProvision.provisionReport(provisioned), provision: provisioned });
+      if (body.adjust) changeSession(s.id, body.adjust);
       // needs_screen (T8): allocate the desktop BEFORE the first spawn so
       // claude.js picks up metadata.screen.display and injects DISPLAY into
       // the session's env from the start. Not fatal — a failed allocation
@@ -6877,10 +7603,12 @@ export async function handle(
         } catch {}
       }
       if (body.master && kind) {
-        // Spawning children makes the master a project-folder controller; the
-        // new child lands inside its folder (tree mode's replacement).
-        const pf = ensureProjectFolder(String(body.master));
-        if (pf) state.patchSession(s.id, { folderId: pf.id });
+        // A full child makes the master a project-folder controller and lands inside its folder. A helper does neither:
+        // starting a helper must not turn a session into a project (decision 22).
+        if (!helperKind) {
+          const pf = ensureProjectFolder(String(body.master));
+          if (pf) state.patchSession(s.id, { folderId: pf.id });
+        }
         // Auto-arm the worker watchdog (crash/stall backstop) targeting the master.
         try {
           const listeners = await import('./listeners.js');
@@ -6910,22 +7638,30 @@ export async function handle(
     const s = state.getSession(id);
     if (!s) return notFound(res, `no such session: ${id}`);
     const sub = parts.slice(3).join('/');
+    // Restricted run mode: the desktop rule (the gate already limited a restricted caller to its own routes here).
+    if (s.profile && DESKTOP_SUB.test(sub) && restrictedCaller(req)?.id === id && (await restrictedDesktopGate(req, res, s, sub))) return;
 
     if (!sub) {
       // RESUME: ?fields=changesExplanations,claude.capabilities — just the heavy
       // parts the cockpit fetches on demand for the OPEN session (an old host
       // ignores the param and returns everything, which the client also reads).
-      if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(s, u.searchParams.get('fields')!));
-      if (m === 'GET') return json(res, s);
+      if (m === 'GET' && u.searchParams.get('fields')) return json(res, pickFields(state.withComputed(s), u.searchParams.get('fields')!));
+      if (m === 'GET') return json(res, state.withComputed(s));
       if (m === 'PATCH') {
-        const body = (await readBody(req)) as any;
+        let body = (await readBody(req)) as any;
+        // Restricted run mode: its own cockpit fields only — never archive/folder/action, never an authority key.
+        if (restrictedCaller(req)?.id === id) {
+          const prNo = profiles.prRefusal(body?.metadata);
+          if (prNo) return json(res, { error: prNo }, 403);
+          body = profiles.sanitizeOwnPatch(body || {});
+        }
         const wasArchived = (s as any).archived;
         // G5: `set_metadata({patch:{needs_server:true}})` from a MAIN session —
         // allocate a pool port into metadata.port (same pool as workers). Idempotent.
         if (body.metadata && typeof body.metadata === 'object' && body.metadata.needs_server === true) {
           delete body.metadata.needs_server;
           if (!s.metadata?.port) {
-            const port = allocatePort();
+            const port = allocatePort(!!(s as any).profile, s.id);
             if (port) body.metadata.port = port;
           }
         }
@@ -6954,29 +7690,18 @@ export async function handle(
         delete body.credentialRequest;
         // The host's own cards (a login hand-over, an SSO window, a share link, an outbound send, a review) carry what the
         // host acts on when the owner presses the button — they are raised by the host's routes only, never PATCHed in.
-        if (body.action && typeof body.action === 'object' && [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, 'review'].includes(String((body.action as any).kind)))
+        if (body.action && typeof body.action === 'object' && [LOGIN_KIND, LOGIN_SAVE_KIND, SSO_KIND, SHARE_KIND, OUTBOUND_KIND, 'review', ...HOST_KINDS, ...(restrictedCaller(req) ? [CALL_QUESTION_KIND] : [])].includes(String((body.action as any).kind)))
           return json(res, { error: 'this card is raised by the host only' }, 403);
+        // A name the owner wrote is theirs until they release it. Any other one, an agent may change.
+        delete body.titleSource;
+        if (typeof body.title === 'string') {
+          const person = isPerson(req);
+          if (!person && s.titleSource === 'owner') delete body.title;
+          else body.titleSource = person ? 'owner' : 'agent';
+        }
         const updated = state.patchSession(id, body);
         if (body.archived === true && !wasArchived) {
-          claude.kill(id);
-          expirePendingSetupRequests(id, 'session archived');
-          state.stopListenersForSession(id); // listeners die with their session
-          // Desktop dies with the session's activity (T8) — the Chrome profile
-          // copy is kept (only removed on DELETE) so unarchiving picks up where
-          // it left off.
-          chrome.closeChrome(id, 'session archived');
-          pickDriver().release(id);
-          import('./lib/desktop-control.js').then((m) => m.desktopRelease(id)).catch(() => {});
-          sharedDesktop.get().forget(id);
-          triggerMemoryEpisode(id, 'archive');
-
-          // The session's processes stop with it — including dev servers the
-          // agent detached, which killing the agent alone never reached. Files
-          // stay unless the operator asked for the worktree to go.
-          const cleanup = await reap.reapSession(s, {
-            processes: true,
-            worktree: u.searchParams.get('runCleanup') === 'true',
-          });
+          const cleanup = await onArchived(s, u.searchParams.get('runCleanup') === 'true');
           return json(res, { ...state.getSession(id), cleanup });
         }
         if (body.archived === false && wasArchived) spawnSafe(id);
@@ -6995,7 +7720,7 @@ export async function handle(
     // A3: the agent policy of this session (mcp/host-mcp.js hides the tools it
     // lists as hidden; `?names=a,b` = the names to classify).
     if (sub === 'policy' && m === 'GET') {
-      const pol = policy.policyFor(sessionAgent(s));
+      const pol = profiles.policyForSession(s as any);
       const names = String(u.searchParams.get('names') || '').split(',').map((x) => x.trim()).filter(Boolean);
       return json(res, {
         agent: sessionAgent(s),
@@ -7004,13 +7729,20 @@ export async function handle(
         domains: pol?.domains ?? null,
         autoApprove: pol?.autoApprove ?? [],
         hidden: names.filter((n) => !policy.toolAllowed(pol, n)),
+        // Restricted run mode: only present for a restricted session (a Full one's answer is unchanged).
+        ...(s.profile ? { profile: profiles.describe(s.profile), sandbox: sandbox.sessionSandbox(s as any), limits: limits.usageOf(s.id) } : {}),
       });
     }
     // A3: the PreToolUse hook (mcp/policy-hook.js) asks before every tool call.
     if (sub === 'policy/check' && m === 'POST') {
       const body = (await readBody(req)) as any;
-      const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), String(body?.tool_name || ''), body?.input ?? {}, id);
-      if (!v.allow) return json(res, v);
+      let v = policy.checkToolCall(profiles.policyForSession(s as any), String(body?.tool_name || ''), body?.input ?? {}, id);
+      const skill = String(body?.input?.skill ?? '');
+      if (v.allow && s.profile && body?.tool_name === 'Skill' && !profiles.skillAllowed(s.profile, skill)) v = { allow: false, reason: `skill ${skill} is not in this session's profile` };
+      if (!v.allow) {
+        if (s.profile) recordBlocked(s as any, String(body?.tool_name || ''), v.reason, 'allowlist', profiles.refsOf(s.profile).length === 1 ? profiles.refsOf(s.profile)[0] : undefined);
+        return json(res, v);
+      }
       // MODS: the same hook carries the mods' tool.call chain for engines without native mods (codex).
       if (!body?.mods) return json(res, v);
       const mods = await import('./mods.js');
@@ -7018,11 +7750,29 @@ export async function handle(
       if (!pre.allow) claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: `${body?.tool_name || 'Tool'} call blocked by a mod`, body: pre.reason });
       return json(res, pre);
     }
+    // GEMINI: agy's pre-tool hook (mcp/policy-hook.js --agy) asks before every tool call — allowlist, mods, then the permission mode's answer.
+    if (sub === 'gemini/tool-check' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!(me?.kind === 'session' && me.sessionId === id) && !auth.isAdmin(me)) return json(res, { error: 'session token required' }, 403);
+      const body = ((await readBody(req).catch(() => ({}))) || {}) as any;
+      const gem = await import('./gemini-acp.js');
+      const v = gem.geminiToolCheck(id, String(body?.name || ''), body?.args);
+      if (v.decision === 'deny' || !body?.mods) return json(res, { decision: v.decision, ...(v.reason ? { reason: v.reason } : {}) });
+      const mods = await import('./mods.js');
+      const pre = await mods.toolPre(modsCtx(s), { tool: v.tool.name, input: v.input, id: String(body?.tool_use_id || '') });
+      if (!pre.allow) {
+        claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: `${v.tool.name} call blocked by a mod`, body: pre.reason });
+        gem.noteHookDenied(id, String(body?.name || ''), pre.reason);
+        return json(res, { decision: 'deny', reason: pre.reason });
+      }
+      // A mod's changed arguments are merged by agy (shallow); only an MCP tool's are in agy's own shape.
+      return json(res, { decision: v.decision, ...(pre.input && v.tool.server ? { overwrite: pre.input } : {}) });
+    }
     if (sub === 'tabs' && m === 'POST') {
       const body = (await readBody(req)) as any;
       // A3: a url tab from a session born from an agent must stay inside its domain allowlist.
       if (body?.type === 'url') {
-        const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), 'open_tab', { url: body.url }, id);
+        const v = policy.checkToolCall(profiles.policyForSession(s as any), 'open_tab', { url: body.url }, id);
         if (!v.allow) return json(res, { error: v.reason }, 403);
       }
       try {
@@ -7064,6 +7814,27 @@ export async function handle(
     }
     if (sub === 'listeners' && m === 'POST') {
       const body = (await readBody(req)) as any;
+      // Restricted run mode: a listener only ever wakes its own session; it does not move it into a folder.
+      const rmeL = restrictedCaller(req);
+      if (rmeL) {
+        delete body.folderId;
+        delete body.folderName;
+        // triggers:'own-origin' — only a listener on the session's own recorded origin (session-profile.ts); the
+        // listener type says what its target is (listeners-registry.ts originInfoOf).
+        const prof = (state.getSession(rmeL.id) as any)?.profile;
+        if (prof && prof.triggers !== true) {
+          const reg = await import('./listeners-registry.js');
+          const ltype = String(body.type || 'github-pr');
+          let target: string | null = null;
+          try {
+            target = reg.originInfoOf(ltype)?.target(body) ?? null;
+          } catch {
+            target = null;
+          }
+          const why = profiles.ownOriginListenerRefusal(prof, ltype, target, profiles.originOf(rmeL.id, (x) => state.getSession(x) as any), (k) => reg.originInfoOf(k) || null);
+          if (why) return json(res, { error: why }, 403);
+        }
+      }
       const type = body.type || 'github-pr';
       const core = type === 'github-pr' || type === 'linear-issue' || type === 'slack' || type === 'whatsapp' || type === 'sms' || type === 'host-load';
       // EXT: any type an extension registered is as valid as a core one.
@@ -7133,8 +7904,12 @@ export async function handle(
       const from = typeof body.from === 'string' ? body.from : '';
       if (!text) return badRequest(res, 'text required');
       if (!from) return badRequest(res, 'from (your session id) required');
+      // Restricted run mode: `from` is the caller, never a name it picks (the gate already limited the target).
+      const rmeT = restrictedCaller(req);
+      if (rmeT && (from !== rmeT.id || !profiles.mayMessage(rmeT as any, s as any))) return json(res, { error: 'restricted session: it may only task its own children, as itself' }, 403);
       const folder = s.folderId ? state.getFolder(s.folderId as string) : null;
-      if (!folder || folder.controllerSessionId !== from)
+      const ownHelper = masterOf(s, (x) => !!state.getSession(x)) === from; // a session tasks its own helpers
+      if (!ownHelper && (!folder || folder.controllerSessionId !== from))
         return json(
           res,
           { error: `not authorized: session ${id} is not in your project folder` },
@@ -7186,6 +7961,8 @@ export async function handle(
       const from = typeof body.from === 'string' ? body.from : '';
       if (!text) return badRequest(res, 'text required');
       if (!from) return badRequest(res, 'from (your session id) required');
+      const rmeS = restrictedCaller(req);
+      if (rmeS && (from !== rmeS.id || !profiles.mayMessage(rmeS as any, s as any))) return json(res, { error: 'restricted session: it may only message its parent and its own children, as itself' }, 403);
       if (s.archived) return json(res, { error: `session ${id} is archived` }, 409);
       const fromLabel = state.getSession(from)?.title || from;
       const wrapped = `[Message from ${fromLabel} (peer session)]\n\n${text}`;
@@ -7268,21 +8045,9 @@ export async function handle(
         : [];
       if (!text.trim() && !attachments.length)
         return badRequest(res, 'text or attachments required');
-      // MODS prompt.submit: Claude runs the mods itself; for every other engine the host is the adapter — the
-      // prompt goes through the mods here, before the engine sees it.
-      let sendText = text;
-      if (text.trim() && (await import('./lib/oneshot.js')).sessionEngine(s) !== 'claude') {
-        const mods = await import('./mods.js');
-        if (mods.hasMods()) {
-          const out = await mods.promptSubmit(modsCtx(s), text);
-          if ('drop' in out) {
-            claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: 'Prompt dropped by a mod', body: out.drop });
-            return json(res, { error: `Prompt dropped by a mod: ${out.drop}`, mod: true }, 403);
-          }
-          if (out.text !== text) claude.appendChat(id, { kind: 'ext-card', ext: 'mods', title: 'Prompt rewritten by a mod', body: 'The agent got the rewritten prompt.' });
-          sendText = out.text;
-        }
-      }
+      const modded = await throughMods(s, text);
+      if ('drop' in modded) return json(res, { error: `Prompt dropped by a mod: ${modded.drop}`, mod: true }, 403);
+      const sendText = modded.text;
       try {
         claude.sendMessage(id, sendText, attachments);
       } catch (e) {
@@ -7554,7 +8319,7 @@ export async function handle(
     // ---- VAULT2: the owner's named details (lib/credentials.ts) — names the agent may know, a secure form, a field fill
     if (sub === 'vault/fields' && m === 'GET') {
       // the agent's allowlist (A3) is checked here too, not only in the MCP tool list and the PreToolUse hook
-      if (!policy.toolAllowed(policy.policyFor(sessionAgent(s)), 'vault_fields')) return json(res, { error: "vault_fields is not in this agent's allowlist" }, 403);
+      if (!policy.toolAllowed(profiles.policyForSession(s as any), 'vault_fields')) return json(res, { error: "vault_fields is not in this agent's allowlist" }, 403);
       const site = String(u.searchParams.get('site') || '').trim();
       if (!site) return badRequest(res, 'site required');
       const cr = await import('./lib/credentials.js');
@@ -7658,6 +8423,20 @@ export async function handle(
       const exec = { via, ...(via === 'ext' ? { ext: String(body.ext) } : {}), tool: String(body.tool), args: body.args && typeof body.args === 'object' ? body.args : {} } as import('./lib/outbound.js').OutboundExec;
       return json(res, await fileOutbound(id, exec, body?.why ? String(body.why) : undefined), 202);
     }
+    // send_batch: several messages on one card. Each item is resolved as if its tool had been called directly.
+    if (sub === 'outbound/batch' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (me?.kind === 'session' && me.sessionId !== id) return json(res, { error: 'a session files its own messages only' }, 403);
+      const body = (await readBody(req)) as any;
+      const p = policy.policyFor(sessionAgent(s));
+      const gw = await import('./lib/mcp-gateway.js');
+      const r = await outboundBatchLib.resolve(body?.items, gw.ownerOf(s), (tool, args) => {
+        const v = policy.checkToolCall(p, tool, args, id);
+        return v.allow ? null : v.reason || 'not allowed';
+      });
+      if ('error' in r) return badRequest(res, r.error);
+      return json(res, await fileOutboundBatch(id, r.items, body?.why ? String(body.why) : undefined), 202);
+    }
     if (sub === 'action' && m === 'POST') {
       const { prompt, buttons, kind: rawKind } = (await readBody(req)) as any;
       if (!prompt || !Array.isArray(buttons))
@@ -7666,6 +8445,7 @@ export async function handle(
       // `kind`; a kind the human already auto-approved is answered at once.
       const kind = rawKind !== undefined && rawKind !== null && String(rawKind).trim() ? String(rawKind).trim().toLowerCase() : null;
       if (kind && !agents.ACTION_KIND_RE.test(kind)) return badRequest(res, `invalid kind: ${kind} — lowercase letters, digits, :._- (max 40)`);
+      if (kind && (HOST_KINDS.includes(kind) || (restrictedCaller(req) && HOST_KINDS_RESTRICTED.includes(kind)))) return json(res, { error: `a "${kind}" card is raised by the host only` }, 403);
       const ag = sessionAgent(s) ? agents.getAgent(sessionAgent(s)!) : null;
       const action: Record<string, unknown> = { id: 'act_' + nano(), at: new Date().toISOString(), prompt, buttons, ...(kind ? { kind } : {}) };
       if (kind === 'review') {
@@ -7696,8 +8476,50 @@ export async function handle(
       pushIntervention(id, 'action', String(prompt), 'waiting for your answer');
       return json(res, action, 201);
     }
+    // A restricted session proposes the pull request it opened. GitHub is asked when the owner is shown the card (GET: the card's
+    // facts, never on the session's own record, which it reads: they may be of a repo only the owner sees) and when they confirm it,
+    // never for the session: its answer is the same whatever GitHub would say, so it learns nothing about a private pull request.
+    // Nothing is linked until an admin person confirms the card (below): Approve, Merge and the PR view act on that link.
+    if (sub === 'pull-request' && m === 'GET') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!auth.isAdmin(me) || me?.kind === 'host' || auth.callerSession(req, me)) return json(res, { error: 'admin only' }, 403);
+      const ref = (s.action as any)?.kind === PR_LINK_KIND ? approval.parsePrUrl((s.action as any).prLink?.url) : null;
+      if (!ref) return notFound(res, 'no pull request waits here');
+      const f = await approval.fetchPrProposal(ref);
+      if ('error' in f) return json(res, { error: f.error.slice(0, 200) }, 502);
+      if ((s.metadata as any)?.fork) await restrictedRepo.bringBack(s as any).catch(() => null);
+      const brought = Object.values(((state.getSession(id) as any)?.metadata?.fork?.brought || {}) as Record<string, string>);
+      const { headSha, ...facts } = f;
+      return json(res, { ...facts, matched: brought.includes(headSha) });
+    }
+    if (sub === 'pull-request' && m === 'POST') {
+      if (restrictedCaller(req)?.id !== id) return json(res, { error: 'a restricted session proposes its own pull request; others set metadata.pr' }, 403);
+      const ref = approval.parsePrUrl(((await readBody(req)) as any)?.url);
+      if (!ref) return badRequest(res, 'url required: https://github.com/<owner>/<repo>/pull/<number>');
+      const md: any = s.metadata || {};
+      if (approval.prRefOf(md)?.url === ref.url) return json(res, { ok: true, linked: true });
+      if ((md.prLink?.declined || []).length >= 5) return json(res, { error: 'the owner declined several pull requests of this session: it proposes no more' }, 409);
+      if ((md.prLink?.declined || []).includes(ref.url)) return json(res, { error: 'the owner already said this is not its pull request' }, 409);
+      const waiting = s.action as any;
+      if (waiting?.kind === PR_LINK_KIND && waiting.prLink?.url === ref.url) return json(res, { ok: false, pending: true }, 202);
+      if (waiting) return json(res, { error: 'another card is waiting for the owner in this session: propose it after it is answered' }, 409);
+      // each card is a request to GitHub with the owner's login, once they see it (and another card can take its place, unanswered)
+      const asked = Number(md.prLink?.asked) || 0;
+      if (asked >= PR_LINK_ASKS) return json(res, { error: `this session proposed ${asked} pull requests and none was linked: it proposes no more` }, 409);
+      const now = approval.prRefOf(md);
+      const action = {
+        id: 'act_' + nano(), at: new Date().toISOString(), kind: PR_LINK_KIND, prompt: `Link ${ref.owner}/${ref.repo}#${ref.number} to this session?`,
+        prLink: { url: ref.url, ref: `${ref.owner}/${ref.repo}#${ref.number}`, ...(now ? { replaces: `${now.owner}/${now.repo}#${now.number}` } : {}) },
+        buttons: [{ label: 'Link', value: 'link', style: 'primary' }, { label: 'Not this one', value: 'decline' }],
+      };
+      state.patchSession(id, { action, metadata: { prLink: { ...(md.prLink || {}), asked: asked + 1 } } }, { host: true });
+      claude.appendChat(id, { kind: 'action-request', actionId: action.id, prompt: action.prompt, actionKind: PR_LINK_KIND });
+      pushIntervention(id, 'action', action.prompt, 'waiting for your answer');
+      return json(res, { ok: false, pending: true, note: 'The owner has to confirm it on a card. Go on; a [host] line tells you the answer.' }, 202);
+    }
     if (sub === 'action/answer' && m === 'POST') {
-      const { actionId, value, autoApprove } = (await readBody(req)) as any;
+      const body = (await readBody(req)) as any;
+      const { actionId, value, autoApprove } = body;
       if (value === undefined) return badRequest(res, 'value required');
       // A3: the human's answer goes to the agent's ledger; "auto-approve this
       // kind from now on" adds the kind to agent.json autoApprove.
@@ -7706,8 +8528,37 @@ export async function handle(
         return json(res, { error: 'This request has expired. Use the current action card.' }, 409);
       if (!cur.buttons?.some((b: any) => b.value === value)) return badRequest(res, 'value is not a current action option');
       const cardKind = cur.kind;
-      if (([LOGIN_KIND, LOGIN_SAVE_KIND, SHARE_KIND, OUTBOUND_KIND, CALL_QUESTION_KIND, 'review'].includes(cardKind) && (req as any).auth?.kind === 'session') ||
-        (cardKind === SSO_KIND && ['session', 'host'].includes((req as any).auth?.kind)))
+      // Restricted run mode: the shared-desktop grant is a person's to give, never a session's or the host's.
+      if (cardKind === SHARED_GRANT_KIND) {
+        if ((req as any).auth?.kind !== 'user' && (req as any).auth?.kind !== 'off') return json(res, { error: 'only a person can answer this card' }, 403);
+        state.patchSession(id, { action: null });
+        if (value === 'allow') profiles.grantShared(id);
+        claude.appendChat(id, { kind: 'system', text: value === 'allow' ? 'Shared desktop allowed for 30 minutes.' : 'Shared desktop declined.' });
+        deliverToSession(id, value === 'allow' ? '[host] The owner allowed you onto the shared desktop for 30 minutes — call the tool again.' : '[host] The owner declined the shared desktop. Do not try another way; report that you are blocked.');
+        return json(res, { ok: true });
+      }
+      if (cardKind === PR_LINK_KIND && cur.prLink?.url) {
+        const me = (req as any).auth as import('./auth.js').Principal | null;
+        if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me))) return json(res, { error: 'only the owner (an admin person, not a session) can answer this card' }, 403);
+        const { url, ref: name } = cur.prLink as { url: string; ref: string };
+        const had = (s.metadata as any)?.prLink || {};
+        if (value === 'link') {
+          const ref = approval.parsePrUrl(url)!;
+          const f = await approval.fetchPrProposal(ref); // the base as it is now, not as it was when it was proposed
+          if ('error' in f) return json(res, { error: `GitHub could not be asked about ${url}: ${f.error.slice(0, 200)}. Nothing was linked — try again.` }, 502);
+          if (f.state !== 'OPEN') return json(res, { error: `${url} is not open on GitHub (${f.state.toLowerCase() || 'no state'}). Nothing was linked.` }, 409);
+          if ((state.getSession(id)?.action as any)?.id !== actionId) return json(res, { error: 'This request has expired. Use the current action card.' }, 409);
+          approval.clearPrFactsCache();
+          state.patchSession(id, { action: null, metadata: { pr: url, prBase: f.base, prNumber: ref.number, prLink: { ...had, asked: 0, confirmed: { url, by: principalLabel(me), at: new Date().toISOString() } } } }, { host: true });
+        } else state.patchSession(id, { action: null, metadata: { prLink: { ...had, declined: [...new Set([...(had.declined || []), url])].slice(-20) } } }, { host: true });
+        claude.kickAutoPlay(id);
+        claude.appendChat(id, { kind: 'system', text: value === 'link' ? `⤷ ${name} is linked to this session.` : `⤷ ${name} was not linked.` });
+        try { emitLocal('action.answered', { sessionId: id, actionId: cur.id, kind: PR_LINK_KIND, value: String(value) }); } catch {}
+        deliverToSession(id, value === 'link' ? `[host] The owner linked ${url} to this session.` : `[host] The owner did not link ${url}. Do not propose it again.`);
+        return json(res, { ok: true });
+      }
+      if (([LOGIN_KIND, LOGIN_SAVE_KIND, SHARE_KIND, CALL_QUESTION_KIND, 'review'].includes(cardKind) && (req as any).auth?.kind === 'session') ||
+        ([SSO_KIND, OUTBOUND_KIND].includes(cardKind) && ['session', 'host'].includes((req as any).auth?.kind)))
         return json(res, { error: 'only a person can answer this card' }, 403);
       // The review card's Approve ('verified' = cards raised before the rename)
       // is THE approve action — same path as the Changes tab's.
@@ -7719,11 +8570,22 @@ export async function handle(
         if ('error' in r) return json(res, { error: r.error }, r.status);
         const agSlug = sessionAgent(s);
         if (agSlug) ledger.appendActivity(agSlug, { kind: 'action', sessionId: id, detail: String(cur.prompt || '').slice(0, 200), actionKind: 'review', value: 'approve', auto: false, by });
-        state.patchSession(id, { action: null });
+        state.clearAction(id, cur.id);
         try { emitLocal('action.answered', { sessionId: id, actionId: cur.id, kind: 'review', value: 'approve' }); } catch {}
         return json(res, r);
       }
       if (cardKind === 'review' && value === 'request-changes') markChangesRequested(id, principalLabel((req as any).auth));
+      // A batch is claimed on disk before anything else, with the items the owner left ticked: one card, one send.
+      let batchRun: import('./lib/outbound.js').BatchRun | null = null;
+      if (cardKind === OUTBOUND_KIND && cur.outboundBatch && value === 'send') {
+        const picked = outboundLib.pickedItems(body.items, cur.outboundBatch.length);
+        if (!picked) return badRequest(res, 'items must be a non-empty list of item numbers on this card');
+        try {
+          batchRun = outboundBatchLib.claim(cur.id, id, cur.outboundBatch, picked);
+        } catch (e) {
+          return json(res, { error: (e as NodeJS.ErrnoException).code === 'EEXIST' ? 'This card was already sent.' : (e as Error).message }, (e as NodeJS.ErrnoException).code === 'EEXIST' ? 409 : 500);
+        }
+      }
       const agSlug = sessionAgent(s);
       if (agSlug && cur) {
         ledger.appendActivity(agSlug, { kind: 'action', sessionId: id, detail: String(cur.prompt || '').slice(0, 200), actionKind: cur.kind || null, value: String(value), auto: false, by: principalLabel((req as any).auth) });
@@ -7732,39 +8594,38 @@ export async function handle(
           if (a) agents.updateAgent(agSlug, { autoApprove: [...new Set([...(a.autoApprove || []), cur.kind])] });
         }
       }
-      state.patchSession(id, { action: null });
+      state.clearAction(id, cur.id);
+      if (cardKind === OUTBOUND_KIND) state.flushState(); // a restart must not bring an answered send card back
       claude.kickAutoPlay(id); // the hold is gone; if no turn starts below, the queue resumes
       try { emitLocal('action.answered', { sessionId: id, actionId: (cur as any)?.id || null, kind: cur?.kind || null, value: String(value) }); } catch {}
       // A5 (#2): the share card is the ONLY place an agent's public link is minted
       // — the answer carries the link (or the refusal) back into the session.
+      if (cardKind === OUTBOUND_KIND && cur.outboundBatch) {
+        const ob = outboundLib;
+        if (!batchRun) {
+          try {
+            tellSession(id, `[host] The owner chose NOT to send any of the ${cur.outboundBatch.length} messages. Nothing was sent. Do not send them another way.`);
+          } catch (e) {
+            return json(res, { error: (e as Error).message }, 500);
+          }
+          return json(res, { ok: true });
+        }
+        const sending = batchRun.states.filter((x) => x === 'queued').length;
+        claude.appendChat(id, { kind: 'system', text: `Sending ${sending} of ${cur.outboundBatch.length} messages…` });
+        const batch = outboundBatchLib;
+        batch.run(batchRun, (exec) => performOutbound(id, exec)).then((done) => {
+          try { if (state.getSession(id)) tellSession(id, ob.batchReport(done)); } catch (e) { console.error('[outbound] report:', (e as Error).message); }
+          batch.finish(done.id);
+        }).catch((e) => console.error('[outbound] batch:', (e as Error).message));
+        return json(res, { ok: true, sending }, 202);
+      }
       if (cardKind === OUTBOUND_KIND && (cur as any).outbound) {
         const exec = (cur as any).outbound as import('./lib/outbound.js').OutboundExec;
         const ob = await import('./lib/outbound.js');
         const d = ob.describe(exec);
         let line: string;
         if (String(value) === 'send') {
-          // Exactly what the card showed — the stored arguments, nothing re-read.
-          let r: any;
-          try {
-            if (exec.via === 'call' || exec.via === 'sms') {
-              r = await placeOutbound(id, exec);
-            } else if (exec.via === 'whatsapp') {
-              const wp = await import('./whatsapp-proxy.js');
-              r = await wp.callWhatsapp('send_message', exec.args);
-            } else if (exec.via === 'mcp') {
-              const gr = await import('./lib/mcp-grants.js');
-              const out: any = await gr.callTool(String(exec.server || ''), exec.tool, exec.args);
-              r = out?.isError ? { ok: false, error: String((out.content || []).map((c: any) => c.text || '').join('\n') || 'tool error') } : { ok: true, result: out };
-            } else if (exec.via === 'composio') {
-              const cm = await import('./lib/composio-mcp.js');
-              r = await cm.execute(exec.tool, exec.args, { id: String(exec.account || ''), userId: String(exec.user || 'default') });
-            } else {
-              const ext = await import('./extensions.js');
-              r = await ext.callExtTool(String(exec.ext), exec.tool, exec.args);
-            }
-          } catch (e) {
-            r = { ok: false, error: (e as Error).message };
-          }
+          const r = await performOutbound(id, exec);
           line = r?.ok
             ? exec.via === 'call'
               ? `[host] The owner pressed Send: calling ${d.to} now, exactly as the card showed. The outcome, summary and transcript arrive as a card and a "[host] The call … ended" message.`
@@ -7803,7 +8664,6 @@ export async function handle(
         } else {
           line = `[host] The owner does NOT want the SSO sign-in to ${label} in My browser. Use sign_in({site:"${site}"}) instead, or ask them.`;
         }
-        state.patchSession(id, { action: null });
         try { claude.sendMessage(id, line); } catch (e) { return json(res, { error: (e as Error).message }, 500); }
         return json(res, { ok: true });
       }
@@ -7908,7 +8768,7 @@ export async function handle(
       const { actionId } = (await readBody(req)) as any;
       if (!actionId || (state.getSession(id)?.action as any)?.id !== actionId)
         return json(res, { error: 'This request has expired. Use the current action card.' }, 409);
-      state.patchSession(id, { action: null });
+      state.clearAction(id, actionId);
       claude.kickAutoPlay(id); // dismissing the card releases a held queue
       return json(res, { ok: true });
     }
@@ -8023,7 +8883,7 @@ export async function handle(
       const body = (await readBody(req).catch(() => ({}))) as any;
       const url = body?.url ? String(body.url) : undefined;
       if (url) {
-        const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), 'browser_open', { url }, id);
+        const v = policy.checkToolCall(profiles.policyForSession(s as any), 'browser_open', { url }, id);
         if (!v.allow) return json(res, { error: v.reason }, 403);
       }
       try {
@@ -8055,7 +8915,7 @@ export async function handle(
     // Domain allowlist (A3) is enforced here, same as `tabs` does for open_tab.
     if (sub === 'browser/navigate' && m === 'POST') {
       const body = (await readBody(req)) as any;
-      const v = policy.checkToolCall(policy.policyFor(sessionAgent(s)), 'browser_navigate', { url: body?.url }, id);
+      const v = policy.checkToolCall(profiles.policyForSession(s as any), 'browser_navigate', { url: body?.url }, id);
       if (!v.allow) return json(res, { error: v.reason }, 403);
       try {
         return json(res, await browserActions.navigate(id, String(body?.url || '')));
@@ -8180,12 +9040,31 @@ export async function handle(
     if (sub === 'ui' && m === 'POST') {
       const body = (await readBody(req, 256e3)) as any;
       const ui = typeof body.ui === 'string' ? body.ui : '';
-      if (!ui.trim()) return badRequest(res, 'ui (OpenUI Lang source) required');
-      if (ui.length > OPENUI_MAX_CHARS) return badRequest(res, `ui too long (${ui.length} > ${OPENUI_MAX_CHARS} chars)`);
-      if (!/^\s*root\s*=/m.test(ui)) return badRequest(res, 'ui must define `root = Stack([...])`');
+      const bad = uiProblem(ui);
+      if (bad) return badRequest(res, bad);
       const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : undefined;
       const ev = claude.appendChat(id, { kind: 'openui', ui, ...(title ? { title } : {}) });
       return json(res, { ok: true, event_id: ev.id }, 201);
+    }
+    // ---- the side of the session: the agent's own cards (panel-cards.ts) ----
+    if (sub === 'overview' && m === 'GET') return json(res, { cards: s.panelCards || [] });
+    if (parts[3] === 'panel-cards' && parts[4] && (m === 'PUT' || m === 'DELETE')) {
+      const owner = isPerson(req);
+      if (!owner && auth.callerSession(req, (req as any).auth ?? null) !== id) return json(res, { error: 'a session shows its own cards only' }, 403);
+      if (m === 'DELETE') {
+        const left = panelCards.dropCard(s, parts[4], owner);
+        if (left) state.setStanding(id, left);
+        return left ? json(res, { ok: true }) : notFound(res, 'no such card');
+      }
+      const body = (await readBody(req, 256e3)) as any;
+      const ui = typeof body.ui === 'string' ? body.ui : '';
+      const title = brief.cleanLine(body.title, 60);
+      const bad = title ? uiProblem(ui) : 'title required';
+      if (bad) return badRequest(res, bad);
+      const r = panelCards.putCard(s, { id: parts[4], title, ui }, new Date().toISOString());
+      if ('error' in r) return json(res, { error: r.error }, r.status);
+      state.setStanding(id, r.patch);
+      return json(res, { ok: true });
     }
     // ---- Published artifacts (A1) — publish_artifact tool + card buttons ----
     if (sub === 'artifacts' && m === 'GET') return json(res, artifacts.list(id));
@@ -8319,7 +9198,37 @@ export async function handle(
       fs.createReadStream(file).pipe(res);
       return;
     }
+    // The OWNER lets this restricted session work in the folder it was given — a work area, a folder holding repos, or
+    // another session's — instead of a folder of its own (lib/restricted-repo.ts). An admin person only.
+    if (sub === 'folder/use-anyway' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me)))
+        return json(res, { error: 'only the owner (an admin person, not a session) can choose this' }, 403);
+      if (!s.profile) return json(res, { error: 'a Full session needs no override' }, 400);
+      const own = s.metadata?.ownFolder as { origin?: string } | undefined;
+      const target = own?.origin || (untildify((s.metadata?.worktree as string) || s.cwd) as string);
+      let real = target;
+      try { real = fs.realpathSync(target); } catch {}
+      state.setFolderAccepted(id, { path: real, by: principalLabel(me), at: new Date().toISOString() });
+      const r = restrictedRepo.useFolderAnyway(id);
+      return r.ok ? json(res, { ok: true, path: r.path, warning: FOLDER_ANYWAY_WARNING }) : json(res, r, 409);
+    }
+    // The OWNER opens this Full session on a folder a restricted session wrote, knowingly (an admin person only).
+    if (sub === 'taint/open-anyway' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me)))
+        return json(res, { error: 'only the owner (an admin person, not a session) can open a session on such a folder anyway' }, 403);
+      if (s.profile) return json(res, { error: 'a restricted session needs no override' }, 400);
+      const cwd = untildify((s.metadata?.worktree as string) || s.cwd) as string;
+      let real = cwd;
+      try { real = fs.realpathSync(cwd); } catch {}
+      // every written folder the session uses (its cwd and its worktree can differ), and the one it opens on
+      state.setTaintAccepted(id, { path: real, paths: [...new Set([real, ...sandbox.taintedFolders(s as any)])], by: principalLabel(me), at: new Date().toISOString() });
+      return json(res, { ok: true, path: real, warning: 'this session now runs that folder\'s git config, hooks, package scripts and binaries with your rights; host-side git there stays sandboxed' });
+    }
     if (sub === 'interrupt' && m === 'POST') {
+      // Stopping a session stops the helpers that work for it (decision 23). The engine's own stop with its turn.
+      for (const c of state.hostHelpersOf(id)) if (!c.archived && c.claude?.state !== 'idle') claude.interrupt(c.id);
       return json(res, { ok: claude.interrupt(id) });
     }
     // Kill + respawn the claude proc in place (--resume) — worktree, metadata
@@ -8408,6 +9317,39 @@ export async function handle(
         return json(res, { error: error.message }, 500);
       }
     }
+    // The session continues on another engine (server/engine-switch.ts). The owner decides this, never a session.
+    if (sub === 'engine' && (m === 'GET' || m === 'POST')) {
+      const sw = await import('./engine-switch.js');
+      if (m === 'GET') return json(res, sw.engineChoices(id));
+      if (auth.callerSession(req, (req as any).auth ?? null)) return json(res, { error: 'only the owner switches the engine of a session' }, 403);
+      const { engine, model } = (await readBody(req)) as any;
+      try {
+        return json(res, { ok: true, session: state.toWireSession(await sw.switchEngine(id, { engine, model })) });
+      } catch (e) {
+        const { message, status = 500, code } = e as Error & { status?: number; code?: string };
+        return json(res, { error: message, ...(code ? { code } : {}) }, status);
+      }
+    }
+    // Editing a sent message, its versions, and a new session from it (server/rewind.ts). The owner's alone, never a session's.
+    if ((sub === 'edit' && (m === 'GET' || m === 'POST')) || ((sub === 'version' || sub === 'fork') && m === 'POST')) {
+      if (auth.callerSession(req, (req as any).auth ?? null)) return json(res, { error: 'only the owner edits or forks a conversation' }, 403);
+      const rw = await import('./rewind.js');
+      try {
+        if (m === 'GET') return json(res, await rw.editInfo(id, Number(u.searchParams.get('seq'))));
+        const body = (await readBody(req)) as any;
+        if (sub === 'fork') return json(res, state.toWireSession(await rw.forkSession(id, body)), 201);
+        if (sub === 'version') rw.showVersion(id, body);
+        else {
+          const modded = await throughMods(s, typeof body.text === 'string' ? body.text : '');
+          if ('drop' in modded) return json(res, { error: `Prompt dropped by a mod: ${modded.drop}`, mod: true }, 403);
+          await rw.editMessage(id, { seq: body.seq, text: modded.text });
+        }
+        return json(res, { ok: true, session: state.toWireSession(s) });
+      } catch (e) {
+        const { message, status = 500, code, budget } = e as Error & { status?: number; code?: string; budget?: unknown };
+        return json(res, { error: message, ...(code ? { code } : {}), ...(budget ? { budget } : {}) }, status);
+      }
+    }
     if (sub === 'account' && m === 'POST') {
       const { accountId } = (await readBody(req)) as any;
       try {
@@ -8433,7 +9375,7 @@ export async function handle(
         const beforeSeq = Number(u.searchParams.get('before')) || Infinity;
         return json(res, (claude as any).getChatPage(id, { limit, beforeSeq, clip }));
       }
-      const evs = claude.getChat(id, Number(u.searchParams.get('since')) || 0);
+      const evs = claude.chatSince(id, Number(u.searchParams.get('since')) || 0);
       return json(res, clip ? (claude as any).clipEvents(evs, clip) : evs);
     }
     if (sub === 'cleanup' && m === 'GET') {
@@ -8451,7 +9393,7 @@ export async function handle(
     if (sub === 'allocate-port' && m === 'POST') {
       const existing = Number(s.metadata?.port);
       if (Number.isFinite(existing) && existing > 0) return json(res, { port: existing, existing: true });
-      const port = allocatePort();
+      const port = allocatePort(!!(s as any).profile, s.id);
       if (!port) return json(res, { error: 'port pool exhausted' }, 503);
       state.patchSession(id, { metadata: { port } });
       return json(res, { port, existing: false });
@@ -8463,7 +9405,13 @@ export async function handle(
       // missing pointer). An override back-fills metadata.master so the tree links
       // up and later reports resolve on their own.
       const recorded = (s.metadata?.master as string) || null;
-      const master = recorded || (body.master ? String(body.master) : null);
+      let master = recorded || (body.master ? String(body.master) : null);
+      // Restricted run mode: the parent is the host-recorded one — no override, no back-fill — and it is woken only
+      // when the profile may talk to it.
+      if (s.profile) {
+        master = s.profile.parent && s.profile.talkTo.includes('parent') ? s.profile.parent : null;
+        delete body.master;
+      }
       const result = capResult(body);
       const metaPatch: Record<string, unknown> = { result };
       if (!recorded && body.master) metaPatch.master = String(body.master);
@@ -8522,6 +9470,21 @@ export async function handle(
       }
       return json(res, { ok: true, master, delivered: 'queued' });
     }
+    // The helpers of a session (docs/SPEC.md "Sub-agents"): the list, one helper with what it said, and a stop.
+    if (sub === 'subagents' && m === 'GET') return json(res, { subagents: state.subagentsOf(s) });
+    const subm = /^subagents\/([^/]+)(\/stop)?$/.exec(sub);
+    if (subm) {
+      const helper = state.subagentsOf(s).find((x) => x.id === subm[1]);
+      if (!helper) return notFound(res, `no such sub-agent: ${subm[1]}`);
+      if (!subm[2] && m === 'GET')
+        return json(res, { subagent: helper, ...(helper.native ? { events: subagents.helperLog(id, helper.id) } : { session: helper.id }) });
+      if (subm[2] && m === 'POST') {
+        // The engine runs its own helpers inside the session's turn: only stopping the session stops them.
+        if (helper.native) return json(res, { error: 'the engine runs this helper: stop the session to stop it', reason: 'native' }, 409);
+        return json(res, { ok: claude.interrupt(helper.id) });
+      }
+      return notFound(res);
+    }
     // Dispatcher: bounded read for the Orchestration tab — the plan + per-child
     // summaries. NEVER reads a worker's chat (the one hard rule).
     if (sub === 'orchestration' && m === 'GET') {
@@ -8530,7 +9493,7 @@ export async function handle(
         .listSessions({ archived: true })
         .filter((c: any) => c.metadata?.master === id)
         .map(childSummary);
-      return json(res, { id, plan, ...(planError ? { planError } : {}), children });
+      return json(res, { id, plan, ...(planError ? { planError } : {}), children, outputs: outputsOf(s) });
     }
     if (sub === 'open-editor' && m === 'POST') {
       // Open the session's worktree (or cwd) in the local desktop editor. The
@@ -8542,6 +9505,15 @@ export async function handle(
         (untildify(s.metadata?.worktree as string | undefined) as string | null) ||
         (untildify(s.cwd) as string | null);
       if (!dir) return badRequest(res, 'session has no worktree or cwd');
+      // an editor runs what the folder says (tasks, extensions, git config) with the owner's rights: a folder a restricted
+      // session wrote is opened only by a person who was told and confirmed THIS folder
+      if (sandbox.taintedFolders({ cwd: dir }).length) {
+        const me = (req as any).auth as import('./auth.js').Principal | null;
+        if (!(auth.isAdmin(me) && me?.kind !== 'host' && !auth.callerSession(req, me)))
+          return json(res, { error: 'a restricted session wrote this folder: only the owner (an admin person, not a session) can open it in an editor' }, 403);
+        if (((await readBody(req).catch(() => ({}))) as any)?.confirm !== dir)
+          return json(res, { error: `${dir} was written by a restricted session, or was written before under this path. An editor can run its tasks, extensions and git config with your rights.`, reason: 'written', confirm: dir }, 409);
+      }
       const editor = String((cfg as unknown as Record<string, unknown>).editorApp || 'Visual Studio Code');
       const codeBin = isWin ? which('code') : null;
       const cmd =
@@ -8591,6 +9563,8 @@ export async function handle(
       const me = (req as any).auth;
       if (!mayMerge(me, s))
         return json(res, { error: 'only the human (admin) or this session\'s master/controller may merge' }, 403);
+      // a pull request it says it opened waits for the owner: no session merges its work locally meanwhile
+      if (me?.kind === 'session' && (s.action as any)?.kind === PR_LINK_KIND) return json(res, { error: `the owner has not answered yet whether ${(s.action as any).prLink?.ref} is this session's pull request: merge after that`, reason: 'pr-link-waiting' }, 409);
       const body = ((await readBody(req).catch(() => null)) || {}) as any;
       const r = await mergeSession(
         s,
@@ -8606,6 +9580,37 @@ export async function handle(
       const { status, ...payload } = r;
       return json(res, payload, status || 200);
     }
+    // ---- where the session stands (session-state.ts) ----
+    if (sub === 'outcome' && m === 'POST') {
+      const me = (req as any).auth as import('./auth.js').Principal | null;
+      if (auth.callerSession(req, me) !== id && !(auth.isAdmin(me) && !auth.callerSession(req, me))) return json(res, { error: 'a session declares its own outcome only' }, 403);
+      const body = (await readBody(req)) as any;
+      const own = body?.stateId ? ownStates.ownStates().find((x) => x.id === body.stateId) : null;
+      if (body?.stateId && !own) return badRequest(res, `no such state: ${brief.cleanLine(String(body.stateId), 40)}. ${ownStates.describeOwn() || 'The owner has no states of their own.'}`);
+      const kind = own ? KIND_OF_GROUP[own.group] : body?.kind;
+      if (!['needs_answer', 'waiting', 'finished'].includes(kind)) return badRequest(res, 'kind must be needs_answer, waiting or finished');
+      const ask = brief.cleanLine(body.ask, 300);
+      const on = brief.cleanLine(body.on, 200);
+      state.setStanding(id, { outcome: { kind, ...(own ? { stateId: own.id } : {}), ...(ask ? { ask } : {}), ...(on ? { on } : {}), atSeq: claude.chatSeq(id) } });
+      return json(res, { ok: true });
+    }
+    if ((sub === 'seen' || sub === 'title/auto' || sub === 'state') && !isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+    if (sub === 'seen' && m === 'POST') {
+      const at = new Date().toISOString();
+      state.setStanding(id, { seenAt: at });
+      return json(res, { ok: true, seenAt: at });
+    }
+    if (sub === 'title/auto' && m === 'POST') {
+      state.setStanding(id, { titleSource: 'auto' });
+      return json(res, brief.refresh(id, { newName: true, manual: true }));
+    }
+    if (sub === 'state' && m === 'PUT') {
+      const body = (await readBody(req)) as any;
+      const stateId = body?.stateId == null ? null : String(body.stateId);
+      if (stateId && !ownStates.groupOf(stateId)) return badRequest(res, 'no such state');
+      state.setStanding(id, { ownerState: stateId ? { stateId, at: new Date().toISOString() } : null });
+      return json(res, { ok: true, sessionState: state.sessionStateOf(state.getSession(id)!) });
+    }
     // ---- status summary ----
     // Enable + generate (first run reads the whole transcript). body.autoUpdate
     // seeds the checkbox.
@@ -8619,7 +9624,8 @@ export async function handle(
         atSeq: s.statusSummary?.atSeq ?? 0,
       });
       try {
-        return json(res, claude.summarizeSession(id, { full: !s.statusSummary }));
+        state.setBriefOff(id, false);
+        return json(res, brief.refresh(id, { full: !s.brief && !s.statusSummary?.text, manual: true }));
       } catch (e) {
         return badRequest(res, (e as Error).message);
       }
@@ -8627,7 +9633,7 @@ export async function handle(
     // Regenerate now (fold the delta; ?full=true forces a fresh whole-transcript read).
     if (sub === 'summary/update' && m === 'POST') {
       try {
-        return json(res, claude.summarizeSession(id, { full: u.searchParams.get('full') === 'true' }));
+        return json(res, brief.refresh(id, { full: u.searchParams.get('full') === 'true', manual: true }));
       } catch (e) {
         return badRequest(res, (e as Error).message);
       }
@@ -8641,24 +9647,29 @@ export async function handle(
         tldr: typeof body.tldr === 'string' ? body.tldr : undefined,
         atSeq: Number.isFinite(body.atSeq) ? Number(body.atSeq) : s.statusSummary?.atSeq ?? 0,
       });
+      // The list and the side read the brief, so what the agent wrote itself shows there too, until the next call folds it in.
+      const tldr = brief.cleanLine(body.tldr || text, 500);
+      if (s.brief && tldr) state.setStanding(id, { brief: { ...s.brief, tldr, at: new Date().toISOString() } });
       return updated ? json(res, { ok: true }) : notFound(res);
     }
     // Toggle auto-update without regenerating.
     if (sub === 'summary' && m === 'PATCH') {
       const body = (await readBody(req)) as any;
-      let updated: unknown = s.statusSummary ? s : null;
+      let updated: unknown = s.statusSummary || s.brief ? s : null;
       if ('autoUpdate' in body) updated = state.setSummaryAutoUpdate(id, !!body.autoUpdate);
       if (typeof body.lang === 'string') {
-        updated = state.setSummaryLang(id, body.lang === 'en' || body.lang === 'he' ? body.lang : 'auto');
+        updated = state.setSummaryLang(id, body.lang);
         // Regenerate in the new language (full, so a Hebrew brief isn't folded
         // into an English one or vice-versa) so the switch is immediately visible.
-        if (updated) { try { claude.summarizeSession(id, { full: true }); } catch {} }
+        if (updated) { brief.refresh(id, { full: true, manual: true }); }
       }
       return updated ? json(res, { ok: true }) : notFound(res, 'no summary to toggle');
     }
     // Turn the feature off.
     if (sub === 'summary' && m === 'DELETE') {
+      brief.forget(id);
       state.clearStatusSummary(id);
+      state.setBriefOff(id, true);
       return json(res, { ok: true });
     }
     if (sub === 'changes/explain' && m === 'POST') {

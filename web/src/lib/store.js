@@ -11,10 +11,14 @@ import { t } from './i18n.js';
 import { sessionLabel } from '../components/ui.jsx';
 import { applyState, explanationsKey, inflateFrame, nextCursor, planGapFill, stateChatGap, wsQuery, lastSeq, WIRE } from './resume.js';
 import { needsHuman, subscribeGrants } from './vault-grants.js';
+import { createBell } from './attention.js';
+import { needsOwner } from '../components/session-state/look.js';
 
 let state = {
   sessions: [], // includes archived (REST snapshot merges them in)
   folders: [], // rail folders (session.folderId points here)
+  sections: [], // the sections of the list, in their order (server/sections.ts)
+  states: [], // how the session states look, and the owner's own ones (components/session-state)
   agents: [], // A1: the team (GET /__api/agents; 'agents-updated' over WS)
   listeners: [], // deterministic pollers armed by sessions (PR watches etc.)
   triggers: [], // standing trigger rules (Linear-filter producers)
@@ -25,6 +29,7 @@ let state = {
   capsFull: {}, // sessionId -> {rev, caps}: full claude.capabilities (list payloads carry a slim form)
   explanations: {}, // RESUME: sessionId -> {key, data}: changesExplanations fetched for the open session (wire v2 carries stamps)
   chatStale: {}, // RESUME: sessionId -> seq: a loaded chat a reconnect has not gap-filled yet (filled from that seq on open)
+  chatJump: null, // {sessionId, seq, ready}: the message a search hit opens; the chat takes it once the message is on screen
   openSessionId: null, // RESUME: the session on screen — a reconnect refills its chat first
   drafts: {}, // sessionId -> unsent composer draft {text, attachments}
   lastSent: {}, // sessionId -> the draft most recently sent (for Esc-restore)
@@ -55,20 +60,16 @@ let state = {
   accounts: null, // GET /__api/accounts — { activeId, accounts:[…] } (null until loaded)
   accountUsage: {}, // accountId -> usage snapshot (from 'account-usage' broadcasts)
   // Shared desktop UI state — one source of truth for the chat card, the
-  // session side panel and the enlarge modal (they all show the SAME VNC
+  // machine card of the side and the enlarge modal (they all show the SAME VNC
   // connection, see useScreenConnection.js):
   //   controlRequestId — the screen-request the human "took over" (the
   //     interactive modal is open for it, auto-snapshots paused); null = no
   //     takeover in progress. Keyed by request so a stale takeover never
   //     leaks into the next request.
-  //   panel — side-panel visibility: null = closed until the human opens it
-  //     (header chip), true/false = their choice. A screen-request does NOT
-  //     open it: the request renders once, as the chat card — a second copy
-  //     in the panel only narrowed the chat and doubled the live view.
   //   modal — the interactive ScreenModal: false = closed; {} = the plain
   //     global view (rail icon); {sessionId, requestId} = opened by "Take
   //     over" on a request_screen card, so the modal shows Done / Cancel.
-  screen: { controlRequestId: null, panel: null, modal: false },
+  screen: { controlRequestId: null, modal: false },
   // The shared desktop's lease (server/lib/shared-desktop.ts): who holds it, who waits, whether the owner is on it.
   // GET /__api/shared-desktop once, then 'shared-desktop' over WS. null = not loaded.
   sharedDesktop: null,
@@ -84,37 +85,25 @@ function setState(patch) {
 // VAULT4: a grant given, revoked or failed changes who needs the human — recompute without waiting for a session update
 subscribeGrants(() => setState({}));
 
-/* ---------------- "needs attention" detection ---------------------------- */
-// A session needs attention when it has a pending question for the human.
-export function needsAttention(s) {
-  // VAULT4: an open vault card is the human's too — unless this tab's grant is about to fill it
-  return !!(s && (s.action || s.claude?.state === 'awaiting-input' || (s.credentialRequest && needsHuman(s.id, s.credentialRequest))));
-}
+/* ---------------- what rings ---------------------------------------------- */
+// Who waits for the owner is needsOwner (session-state/look.js), with one exception that only this tab knows.
+// VAULT4: a vault card that this tab's grant is about to fill needs nobody, so it must not interrupt.
+export const interruptsOwner = (s) =>
+  needsOwner(s) && !(s.sessionState.reason === 'vault' && s.credentialRequest && !needsHuman(s.id, s.credentialRequest));
 
-// Set of session ids currently needing attention (kept across setState calls).
-let attentionSet = new Set();
-// Callback fired ONCE per (clean → attention) transition, with the session.
-let onAttention = null;
-
+const ring = createBell(interruptsOwner);
+let onAttention = null; // called once for each new request, with the session
 export function setAttentionHandler(fn) {
   onAttention = fn;
 }
-
 function detectAttention() {
-  const next = new Set();
-  for (const s of state.sessions) {
-    if (needsAttention(s)) {
-      next.add(s.id);
-      if (!attentionSet.has(s.id) && onAttention) {
-        try {
-          onAttention(s);
-        } catch {
-          /* never let a beep break the store */
-        }
-      }
+  for (const s of ring(state.sessions)) {
+    try {
+      onAttention?.(s);
+    } catch {
+      /* never let a beep break the store */
     }
   }
-  attentionSet = next;
 }
 
 export function subscribe(fn) {
@@ -126,6 +115,12 @@ export const getState = () => state;
 
 export function useStore() {
   return useSyncExternalStore(subscribe, getState, getState);
+}
+
+/** One value of the store: the component redraws only when that value changes. `pick` must return the same reference for the same state. */
+export function useStoreValue(pick) {
+  const get = () => pick(state);
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 // Per-session composer draft — survives switching away and back to a session.
@@ -289,6 +284,7 @@ export function setChatTap(fn) { chatTap = typeof fn === 'function' ? fn : null;
 
 function appendChat(sessionId, event) {
   if (!sessionId || !event) return;
+  if (event.kind === 'rewind') return void rewindChat(sessionId, event);
   try { chatTap?.(sessionId, event); } catch { /* a listener must never break the chat */ }
   const cur = state.chats[sessionId] || [];
   // A permission request arrives both as a chat event and as its own WS
@@ -580,14 +576,18 @@ export async function ensureChangesExplanations(session) {
 // is marked {clipped:true}; the pane fetches the full row on "more" (see
 // loadFullChatEvent). A working session's 150-event tail was 2–9MB unclipped.
 const CLIP = 1500;
-const chatInflight = new Set();
+const chatInflight = new Map(); // sessionId -> the running request
 
 export async function loadChat(sessionId) {
   if (sessionId && state.chatLoaded[sessionId] && state.chatStale[sessionId] != null) return gapFill(sessionId);
-  if (!sessionId || state.chatLoaded[sessionId] || chatInflight.has(sessionId)) return;
+  if (!sessionId || state.chatLoaded[sessionId]) return;
+  if (!chatInflight.has(sessionId)) chatInflight.set(sessionId, loadChatTail(sessionId));
+  return chatInflight.get(sessionId);
+}
+
+async function loadChatTail(sessionId) {
   // chatLoaded flips only once the page has LANDED — while the request is in
   // flight the pane shows its skeleton (App: loading = !chatLoaded && no rows).
-  chatInflight.add(sessionId);
   try {
     const res = await api.get(`/sessions/${sessionId}/chat?limit=${INITIAL_PAGE}&clip=${CLIP}`);
     const events = Array.isArray(res) ? res : res?.events;
@@ -606,6 +606,42 @@ export async function loadChat(sessionId) {
     chatInflight.delete(sessionId);
   }
 }
+
+// An edited message, or another version of one: the rows after `toSeq` are not part of the chat any more, and which rows
+// take their place only the host knows. The chat is read again, and what the socket delivers meanwhile stays.
+const rereading = new Map(); // sessionId -> seq of the last rewind
+function rewindChat(sessionId, rewind) {
+  const rows = state.chats[sessionId];
+  if (rows) setState({ chats: { ...state.chats, [sessionId]: rows.filter((e) => !(e.seq > rewind.toSeq) && !e.partial) } });
+  if (state.chatLoaded[sessionId]) return rereadChat(sessionId, rewind.seq);
+}
+
+async function rereadChat(sessionId, from) {
+  const busy = rereading.has(sessionId);
+  rereading.set(sessionId, from);
+  if (busy) return;
+  try {
+    for (let done = null; done !== rereading.get(sessionId); ) {
+      done = rereading.get(sessionId);
+      const res = await api.get(`/sessions/${sessionId}/chat?limit=${INITIAL_PAGE}&clip=${CLIP}`);
+      if (done !== rereading.get(sessionId)) continue;
+      const newest = lastSeq(res.events);
+      const { [sessionId]: _s, ...stale } = state.chatStale;
+      setState({
+        chats: { ...state.chats, [sessionId]: foldSetupUpdates([...res.events, ...(state.chats[sessionId] || []).filter((e) => e.partial || (e.seq > newest && e.seq > done))]) },
+        chatStale: stale,
+        chatHasMore: { ...(state.chatHasMore || {}), [sessionId]: res.hasMore },
+        chatOldestSeq: { ...(state.chatOldestSeq || {}), [sessionId]: res.oldestSeq },
+      });
+    }
+  } catch {
+    setState({ chatStale: { ...state.chatStale, [sessionId]: from } }); // read again when the chat is opened or the link is back
+  } finally {
+    rereading.delete(sessionId);
+  }
+}
+
+const rewindIn = (events) => (Array.isArray(events) ? events.findLast((e) => e?.kind === 'rewind') : null);
 
 // The full (unclipped) row for one event — replaces the clipped copy in place.
 const fullInflight = new Set();
@@ -638,12 +674,12 @@ export async function loadFullChatEvent(sessionId, seq) {
 
 const OLDER_PAGE = 200;
 
-export async function loadOlderChat(sessionId) {
+export async function loadOlderChat(sessionId, limit = OLDER_PAGE) {
   if (!sessionId) return false;
   const oldest = (state.chatOldestSeq || {})[sessionId];
   if (oldest == null || oldest <= 1) return false;
   try {
-    const res = await api.get(`/sessions/${sessionId}/chat?limit=${OLDER_PAGE}&before=${oldest}&clip=${CLIP}`);
+    const res = await api.get(`/sessions/${sessionId}/chat?limit=${limit}&before=${oldest}&clip=${CLIP}`);
     const events = Array.isArray(res) ? res : res?.events;
     if (Array.isArray(events) && events.length) {
       const live = state.chats[sessionId] || [];
@@ -658,6 +694,20 @@ export async function loadOlderChat(sessionId) {
     }
   } catch {}
   return false;
+}
+
+const BEFORE_JUMP = 40;
+/** Open the chat at one message, loading back to it when it is older than what is here. ChatPane does the scrolling. */
+export async function jumpToMessage(sessionId, seq) {
+  const jump = { sessionId, seq, ready: false };
+  setState({ chatJump: jump });
+  await loadChat(sessionId);
+  const oldest = (state.chatOldestSeq || {})[sessionId];
+  if (oldest > seq) await loadOlderChat(sessionId, oldest - seq + BEFORE_JUMP);
+  if (state.chatJump === jump) setState({ chatJump: { ...jump, ready: true } });
+}
+export function endChatJump() {
+  if (state.chatJump) setState({ chatJump: null });
 }
 
 export function chatHasMore(sessionId) {
@@ -675,6 +725,8 @@ function gapFill(sid, from = state.chatStale[sid] ?? lastSeq(state.chats[sid])) 
     .get(`/sessions/${sid}/chat?since=${from}&clip=${CLIP}`)
     .then((res) => {
       const events = Array.isArray(res) ? res : res?.events;
+      const rewind = rewindIn(events);
+      if (rewind) return rewindChat(sid, rewind);
       const { [sid]: _done, ...stale } = state.chatStale;
       const patch = { chatStale: stale };
       if (Array.isArray(events) && events.length) {
@@ -735,16 +787,6 @@ export function openScreenRequest(s, sessionId) {
 
 export function hasOpenScreenRequest(session) {
   return !!session?.claude?.screenRequest?.requestId;
-}
-
-// Whether the side panel should be showing — only when the human asked for it.
-// (`sessionId` kept for callers; the answer no longer depends on a request.)
-export function screenPanelOpen(s, _sessionId) {
-  return s.screen.panel === true;
-}
-
-export function setScreenPanel(open) {
-  setState({ screen: { ...state.screen, panel: open } });
 }
 
 // `open`: false, or true (plain GLOBAL view — rail icon only, no sessionId
@@ -1112,7 +1154,9 @@ function onState(r, msg) {
   resumeGap = null;
   const events = stateChatGap(msg, gap);
   let gapDone = null;
-  if (events) {
+  const rewind = rewindIn(events);
+  if (rewind) gapDone = rewindChat(gap.sid, rewind);
+  else if (events) {
     const { [gap.sid]: _f, ...stale } = state.chatStale;
     setState({
       chatStale: stale,
@@ -1266,6 +1310,10 @@ function handleEvent(msg) {
       onState(replaceSnapshot(msg.sessions ? msg : payload), msg.sessions ? msg : payload);
       if (Array.isArray(msg.folders ?? payload?.folders))
         setState({ folders: msg.folders ?? payload.folders });
+      if (Array.isArray(msg.sections ?? payload?.sections))
+        setState({ sections: msg.sections ?? payload.sections });
+      if (Array.isArray(msg.states ?? payload?.states))
+        setState({ states: msg.states ?? payload.states });
       if (Array.isArray(msg.listeners ?? payload?.listeners))
         setState({ listeners: msg.listeners ?? payload.listeners });
       if (Array.isArray(msg.triggers ?? payload?.triggers))
@@ -1273,6 +1321,12 @@ function handleEvent(msg) {
       if (Array.isArray(msg.pending ?? payload?.pending))
         setState({ pending: msg.pending ?? payload.pending });
       if (msg.queue ?? payload?.queue) setState({ queue: msg.queue ?? payload.queue });
+      return;
+    case 'sections-updated':
+      if (Array.isArray(msg.sections ?? payload?.sections)) setState({ sections: msg.sections ?? payload.sections });
+      return;
+    case 'states':
+      if (Array.isArray(msg.states ?? payload?.states)) setState({ states: msg.states ?? payload.states });
       return;
     case 'triggers':
       if (Array.isArray(msg.triggers ?? payload?.triggers))

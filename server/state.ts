@@ -2,14 +2,35 @@ import fs from 'node:fs';
 import { auth } from './auth.js';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { broadcast, emitLocal } from './bus.js';
-import { ladderBadge } from './supervisor.js'; // pure — no cycle
+import { broadcast as busBroadcast, emitLocal, subscribe } from './bus.js';
+import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — no cycle
+import { sessionState, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
+import { factsOf, forgetFacts } from './session-facts.js';
+import { groupOf } from './own-states.js';
+import * as sections from './sections.js';
+import type { PanelCard, PanelCards } from './panel-cards.js';
+import { prRefOf } from './lib/review-approval.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { STATE_SCHEMA } from './lib/state-schemas.js';
-import { pickSessionAccount } from './accounts.js';
-import { providerForEngine } from './lib/providers.js';
+import { listAccounts, pickSessionAccount } from './accounts.js';
+import { providerForEngine, PROVIDER_IDS, PROVIDERS } from './lib/providers.js';
+import { isEngineId } from './lib/engine-driver.js';
+import type { EngineId } from './lib/engine-driver.js';
 import * as funnel from './funnel.js';
+import { forgetChatIndex } from './chat-index.js';
+import { raiseCard, dropCard } from './lib/action-queue.js';
+import type { Card, Cards } from './lib/action-queue.js';
+import { fromHostRun, HELPER_KINDS, masterOf, sortHelpers, stopAll, withAsking, type Subagent } from './lib/subagents.js';
+
+/** A helper's change shows on its session too (lib/subagents.ts): the session's list of helpers, and what it waits for. */
+function broadcast(msg: { type: string; [k: string]: unknown }): void {
+  busBroadcast(msg);
+  if (msg.type !== 'session-updated') return;
+  const master = (msg.session as Session | undefined)?.subagentOf;
+  const p = typeof master === 'string' ? db.sessions.get(master) : null;
+  if (p) busBroadcast({ type: 'session-updated', session: toWireSession(p) });
+}
 
 export { cfg, ensureConfigFile };
 
@@ -51,10 +72,14 @@ interface McpServerHealth {
   disabled?: boolean;
 }
 
-interface ClaudeState {
+export interface ClaudeState {
   /** lib/session-mcp.ts: the MCP servers the engine was last spawned with */
   mcpLoaded?: { at: number; servers: Array<{ name: string; via: string; kind: string }> };
   sessionId: string | null;
+  // The next process does not simply resume `sessionId` (server/rewind.ts). `conversation` + `point`: a copy of that
+  // conversation up to the point. `conversation` alone: that conversation. Neither: a new one. Chat events after `uptoSeq`
+  // go in front of the first message. Gone once the engine answered (claude.js appendChat).
+  startsFrom?: { conversation?: string; point?: string; uptoSeq: number; filesMoved?: boolean } | null;
   state: string;
   permissionMode: string;
   modelChoice?: string | null; // user-picked `claude --model` arg (null = default)
@@ -109,9 +134,9 @@ interface ClaudeState {
   // The request_screen call currently blocking this session (see api.ts
   // handleScreenRequest). Lives on the session (not only in the chat log) so
   // the rail can badge "needs you" on sessions whose chat isn't loaded.
-  screenRequest?: { requestId: string; reason?: string; shared?: boolean } | null;
+  screenRequest?: { requestId: string; reason?: string; shared?: boolean; at?: string } | null;
   // S1: an open request_setup card this session is blocked on (manual/ask mode).
-  setupRequest?: { id: string; capability: string } | null;
+  setupRequest?: { id: string; capability: string; at?: string } | null;
   // Auto-compact threshold (% of the window, and the token count it resolved to).
   autoCompactPct?: number | null;
   autoCompactTokens?: number | null;
@@ -260,7 +285,16 @@ interface TabContent {
   badge?: string;
 }
 
-type Tab = TabSession | TabUrl | TabContent;
+/** One helper's conversation (lib/subagents.ts), as a tab of its session. */
+interface TabSubagent {
+  id: string;
+  type: 'subagent';
+  title: string;
+  sub: string;
+  badge?: string;
+}
+
+type Tab = TabSession | TabUrl | TabContent | TabSubagent;
 
 // A published static artifact (A1, server/artifacts.ts). `path` is the
 // host-relative URL of the CURRENT version (`/__artifacts/<id>/`); older
@@ -298,12 +332,17 @@ export interface PendingPrompt {
   id: string;
   text: string;
   createdAt: string;
+  /** A turn the host's queue holds (profile-limits.ts) until it can start: kept here so a restart does not lose it. Not for auto-play. */
+  turn?: { attachments: { name: string; path: string; type?: string }[]; system?: boolean };
 }
+
+/** The queued prompts that are played as such: a turn the host's queue holds starts by itself. */
+export const playablePrompts = (s: { pendingPrompts?: PendingPrompt[] } | null | undefined): PendingPrompt[] => (s?.pendingPrompts || []).filter((p) => !p.turn);
 
 // A manually-enabled, running status brief for a session (task / progress /
 // current state / "what to do now"). Regenerated by a cheap headless run that
 // folds the previous text with only the transcript delta since `atSeq`, so it
-// stays cheap regardless of conversation length. See claude.js summarizeSession.
+// stays cheap regardless of conversation length. See session-brief.ts.
 export interface StatusSummary {
   text: string;
   tldr?: string; // 2–3 line condensation of `text`, shown as the rail-row tooltip
@@ -313,9 +352,46 @@ export interface StatusSummary {
   atSeq: number; // chat seq the summary already accounts for (the fold cursor)
 }
 
+export interface EngineThread {
+  conversationId: string;
+  uptoSeq: number;
+}
+
+/** Who wrote the name. 'owner' is locked until they release it. Absent = not known, so nothing renames it by itself. */
+export type TitleSource = 'placeholder' | 'auto' | 'agent' | 'owner';
+
+/** What a background call says about the session (session-brief.ts). Text made from untrusted text: shown as text, never acted on. */
+export interface Brief {
+  now: string;
+  tldr: string;
+  goal: string;
+  done: string[];
+  decided: string[];
+  open: string[];
+  next: string;
+  atSeq: number; // the chat seq it covers
+  at: string;
+}
+
 export interface Session {
   id: string;
   title: string;
+  titleSource?: TitleSource;
+  brief?: Brief | null;
+  briefPrefs?: { lang?: 'en' | 'he'; off?: true } | null;
+  outcome?: TurnOutcome | null; // how the agent said its last turn ended; a new turn clears it
+  chatOutcome?: ChatOutcome | null; // how the chat says its last turn ended (session-brief.ts); a new turn, or the end of one, clears it
+  ownerState?: { stateId: string; at: string } | null; // one of the owner's own states, set by hand until the next turn
+  finishedAt?: string | null; // when the last turn ended well
+  seenAt?: string | null; // when the owner last opened the session
+  panelCards?: PanelCard[]; // the agent's own cards beside the chat (panel-cards.ts); the wire carries them without `ui`
+  panelDismissed?: PanelCards['panelDismissed'];
+  sessionState?: SessionState; // wire-only (session-state.ts): computed on every send, never stored
+  // Its helpers (lib/subagents.ts). `engineHelpers` is stored: the engine's own ones. `subagents` is wire-only: those and the
+  // host-run ones, sorted. Two keys, so that a raw record on the socket (a tab broadcast) never replaces the full list.
+  engineHelpers?: Subagent[];
+  subagents?: Subagent[];
+  subagentOf?: string | null; // wire-only: this session is a host-run helper of that one, so the list leaves it out
   color: string;
   status: string;
   cwd: string;
@@ -325,20 +401,26 @@ export interface Session {
   metadata: Record<string, unknown>;
   progress: unknown;
   action: unknown;
+  actionQueue?: unknown[]; // cards waiting behind `action` (lib/action-queue.ts); the wire carries actionQueued instead
+  actionQueued?: number; // wire-only (toWireSession)
   // VAULT1: an open sign-in card (lib/credentials.ts) — which fields, which origin; never a value.
   credentialRequest?: import('./lib/credentials.js').CredentialRequest | null;
   tabs: Tab[];
   activeTabId: string;
   artifacts?: Artifact[];
   claude: ClaudeState;
-  // Agent-engine CLI driving this session — 'claude' (default) or 'codex'; read by pickEngine() (lib/engine-driver.ts).
-  engine?: 'claude' | 'codex';
+  // Agent-engine CLI driving this session — 'claude' (default), 'codex' or 'gemini'; read by pickEngine() (lib/engine-driver.ts).
+  engine?: EngineId;
+  // The conversation each FORMER engine keeps for this session, and the last chat seq it knows (server/engine-switch.ts).
+  engineThreads?: Partial<Record<EngineId, EngineThread>>;
+  switchingEngine?: EngineId | null; // the engine a switch is preparing (transient)
   bg: unknown[];
   pendingPrompts?: PendingPrompt[];
   promptAutoPlay?: boolean;
   autoPlayHold?: 'action' | null; // wire-only (toWireSession): why the queue isn't moving
   sortOrder?: number; // manual flat-mode rail order (set by reorderSessions)
   folderId?: string | null; // rail folder membership (null/absent = root)
+  sectionId?: string | null; // its section (sections.ts) while it is in no folder; absent or not known = the first one
   changesExplaining?: 'pr' | 'uncommitted' | 'work' | null;
   changesExplanations?: Record<string, ChangesExplanation>;
   autoReviewing?: 'pr' | 'uncommitted' | 'work' | null;
@@ -346,6 +428,9 @@ export interface Session {
   inbox?: InboxState;
   statusSummary?: StatusSummary | null;
   summarizing?: boolean; // a summary generation run is in flight (transient)
+  // Restricted run mode (session-profile.ts): the EFFECTIVE profile the host enforces. Absent = a Full session.
+  // Host-owned: set once at creation (resolveProfile below), never through PATCH (not in PATCHABLE).
+  profile?: import('./session-profile.js').SessionProfile;
 }
 
 // A user-defined rail folder. Membership lives on the session (folderId) so a
@@ -357,6 +442,7 @@ export interface Folder {
   name: string;
   collapsed: boolean;
   sortOrder?: number; // shares the root ordering axis with free sessions
+  sectionId?: string | null; // its section (sections.ts); absent or not known = the first one
   controllerSessionId?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -435,6 +521,10 @@ function load(): void {
       delete (s as any).changesExplaining;
       delete (s as any).autoReviewing;
       delete (s as any).summarizing; // transient run flag never survives a restart
+      delete s.switchingEngine;
+      if (s.engineHelpers) s.engineHelpers = stopAll(s.engineHelpers, new Date().toISOString()); // the engine that ran them is gone
+      // Older builds flagged a host page external over a link in its query.
+      for (const t of s.tabs || []) if (t.type === 'url' && isHostPath(t.url || '')) delete t.external;
       db.sessions.set(s.id, s);
     }
     // Rehydrate live listeners; drop ones already finished (self-clean). Force a
@@ -574,14 +664,126 @@ export function slimCapabilities(caps: Record<string, unknown> | undefined): Rec
 //              the queue moves on its own when it ends.
 //   null     — nothing holds it back.
 export function autoPlayHold(s: Session): 'action' | 'busy' | null {
-  if (!s.promptAutoPlay || !(s.pendingPrompts || []).length) return null;
+  if (!s.promptAutoPlay || !playablePrompts(s).length) return null;
   if (s.action) return 'action';
   if (s.claude?.state !== 'idle') return 'busy';
   return null;
 }
 
+const isReported = (s: Session): boolean => ['done', 'blocked', 'error'].includes(String((s.metadata?.result as any)?.state));
+/** The master this session keeps waiting, or null. */
+const keepsWaiting = (s: Session | null | undefined): string | null => {
+  const master = s?.metadata?.master;
+  return s && !s.archived && typeof master === 'string' && master && !isReported(s) ? master : null;
+};
+
+const SWITCH_MS = 60_000; // an account switch takes a second; later than this it did not happen
+
+/** The quota of a session whose last turn hit a limit. */
+function quotaOf(s: Session, errorAt: string): { quotaBackAt: string | null; switchesAccount: boolean } {
+  const provider = providerForEngine(s.engine || 'claude');
+  const { accounts, activeIds } = listAccounts();
+  const pool = accounts.filter((a: any) => a.pool && a.provider === provider);
+  const mine = s.claude?.accountId || activeIds[provider];
+  return {
+    switchesAccount: Date.now() - Date.parse(errorAt) < SWITCH_MS && pool.some((a: any) => a.id !== mine && a.available),
+    quotaBackAt: pool.map((a: any) => a.quarantineUntil).filter(Boolean).sort()[0] || null,
+  };
+}
+
+const exists = (id: string): boolean => db.sessions.has(id);
+/** The host-run helpers of a session (lib/subagents.ts), archived ones too. */
+export const hostHelpersOf = (id: string): Session[] => [...db.sessions.values()].filter((c) => masterOf(c, exists) === id);
+const NEEDS_OWNER_STATES = new Set(['screen', 'ask', 'approve']);
+
+/** What the helpers of a session that wait for the owner ask, so that the session shows it (decision 23). */
+function helperAsks(s: Session, depth: number): NonNullable<Parameters<typeof sessionState>[0]['helpers']> {
+  if (depth > 2) return [];
+  return hostHelpersOf(s.id).filter((c) => !c.archived).flatMap((c) => {
+    const st = sessionStateOf(c, depth + 1);
+    return NEEDS_OWNER_STATES.has(st.state)
+      ? [{ state: st.state as 'screen' | 'ask' | 'approve', reason: st.reason, since: st.since, subagent: { id: c.id, title: c.title || c.id } }]
+      : [];
+  });
+}
+
+/** Every helper of a session, on the wire. */
+export function subagentsOf(s: Session): Subagent[] {
+  const host = hostHelpersOf(s.id);
+  const native = s.engineHelpers || [];
+  if (!host.length && !native.length) return [];
+  const asking = factsOf(s.id).permission?.subagent?.id;
+  return sortHelpers([...withAsking(native, s.claude?.state === 'awaiting-input' ? asking || null : null), ...host.map((c) => fromHostRun(c, sessionStateOf(c)))]);
+}
+
+export function sessionStateOf(s: Session, depth = 0): SessionState {
+  const md = (s.metadata || {}) as Record<string, any>;
+  const live = factsOf(s.id);
+  const waitingOn = md.waitingOn || null;
+  const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && live.approval?.open !== false
+    && ((!!md.branch && md.branch !== md.base) || !!prRefOf(md));
+  return sessionState({
+    view: {
+      id: s.id,
+      archived: s.archived,
+      claudeState: s.claude?.state,
+      lastErrorClass: live.error?.cls || null,
+      accountsExhausted: live.accountsExhausted,
+      budgetExceeded: live.budgetExceeded,
+      escalated: !!md.supervisor?.escalated,
+      escalatedReason: md.supervisor?.reason,
+      hasLiveChildren: !s.archived && [...db.sessions.values()].some((c) => keepsWaiting(c) === s.id),
+      waitingOn,
+      waitingOnChildGone: !!waitingOn && !db.sessions.has(String(waitingOn.sessionId)),
+    },
+    cards: pendingCards(s).map((c) => ({ kind: c.kind, at: c.at as string | undefined })),
+    permission: live.permission,
+    helpers: helperAsks(s, depth),
+    screenRequest: s.claude?.screenRequest,
+    setupRequest: s.claude?.setupRequest,
+    credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
+    approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
+    waitsForReviewers: !!live.approval?.reviewers,
+    recovers: cfg.supervisor?.enabled !== false,
+    errorAt: live.error?.at,
+    ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),
+    escalatedAt: md.supervisor?.at,
+    turnStartedAt: live.turnStartedAt,
+    finishedAt: s.finishedAt,
+    seenAt: s.seenAt,
+    outcome: s.outcome,
+    chatOutcome: s.chatOutcome,
+    ownerState: s.ownerState,
+    heldTurnAt: (s.pendingPrompts || []).find((p) => p.turn)?.createdAt,
+    playsNext: !!s.promptAutoPlay && playablePrompts(s).length > 0 && !s.action && s.claude?.state === 'idle',
+    updatedAt: s.updatedAt,
+  }, { now: Date.now(), ...DEFAULT_THRESHOLDS }, groupOf);
+}
+
+const SCRATCH = /^scratch-\d+$/;
+export const titleSourceOf = (s: Session): TitleSource | undefined => s.titleSource ?? (SCRATCH.test(s.title || '') ? 'placeholder' : undefined);
+
+/** The brief, or what a summary from before briefs says, so that a reader needs one field only. */
+function briefOf(s: Session): Brief | null {
+  const old = s.statusSummary;
+  const b = s.brief || (old && (old.tldr || old.text) ? { now: '', tldr: old.tldr || old.text.slice(0, 400), goal: '', done: [], decided: [], open: [], next: '', atSeq: old.atSeq, at: old.generatedAt } : null);
+  const step = s.claude?.state === 'working' ? ((s.progress as any)?.steps || []).find((x: any) => x?.state === 'active')?.label : null;
+  return b && typeof step === 'string' && step ? { ...b, now: step.slice(0, 120) } : b;
+}
+
+/** One session with nothing left out: the record, and what is computed from it. */
+// Both are sent even when empty: the client merges sessions, so a missing key would keep what it had.
+export function withComputed(s: Session): Session {
+  const helper = HELPER_KINDS.has(String(s.metadata?.kind)) ? { subagentOf: masterOf(s, exists) } : {};
+  const { engineHelpers: _stored, ...rest } = s;
+  return { ...rest, sessionState: sessionStateOf(s), titleSource: titleSourceOf(s), brief: briefOf(s), subagents: subagentsOf(s), ...helper } as Session;
+}
+
 export function toWireSession(s: Session): Session {
-  let out: Session = s;
+  const { brief, panelCards, panelDismissed: _closed, ...computed } = withComputed(s);
+  // An empty list is sent too: the client merges sessions, so a missing key would keep the last card on its screen.
+  const cards = panelCards ? { panelCards: panelCards.map(({ ui: _ui, ...c }) => c as PanelCard) } : {};
+  let out: Session = { ...computed, ...cards, brief: brief ? ({ now: brief.now, tldr: brief.tldr, atSeq: brief.atSeq, at: brief.at } as Brief) : null };
   if (s.claude?.capabilities) out = { ...out, claude: { ...s.claude, capabilities: slimCapabilities(s.claude.capabilities) } };
   // LADDER1: the rail row + chat header badge, derived once here so both agree.
   if (s.claude) {
@@ -596,7 +798,11 @@ export function toWireSession(s: Session): Session {
   // other session keeps its identity on the wire.
   const hold = autoPlayHold(s);
   if (hold === 'action') out = { ...out, autoPlayHold: 'action' };
-  else if (s.promptAutoPlay && (s.pendingPrompts || []).length) out = { ...out, autoPlayHold: null };
+  else if (s.promptAutoPlay && playablePrompts(s).length) out = { ...out, autoPlayHold: null };
+  if (s.actionQueue) {
+    const { actionQueue, ...rest } = out;
+    out = { ...rest, actionQueued: actionQueue!.length };
+  }
   const result = s.metadata?.result as { state?: string; summary?: unknown } | undefined;
   if (
     result &&
@@ -639,30 +845,51 @@ function nextScratchName(): string {
   return `scratch-${max + 1}`;
 }
 
+/**
+ * Where a restricted session's own repo or folder is, and whose folders it may be given (lib/restricted-repo.ts), and what the
+ * owner answered about its pull request (`prLink`): the host
+ * mounts, deletes, fetches and runs git by these. Shown in `metadata` (the cockpit reads them), but only the host writes
+ * them — here, at the two places metadata is ever written — whatever token or tool a patch or a create comes from.
+ */
+export const HOST_METADATA = ['fork', 'ownFolder', 'forkPending', 'boundTo', 'prLink'] as const;
+const withoutHost = (md: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(md).filter(([k]) => !(HOST_METADATA as readonly string[]).includes(k)));
+const onlyHost = (md: Record<string, unknown> | null | undefined): Record<string, unknown> => Object.fromEntries(Object.entries(md || {}).filter(([k, v]) => v !== undefined && (HOST_METADATA as readonly string[]).includes(k)));
+
 export function createSession({
   title,
+  titleSource,
   cwd,
   permissionMode,
   metadata,
+  hostMetadata,
   model,
   effort,
   color,
   engine,
   folderId,
   folderName,
+  profile,
+  parentId,
 }: {
   title?: string;
+  titleSource?: TitleSource; // who wrote `title`; unset = the host named it
   cwd?: string;
   permissionMode?: string;
   metadata?: Record<string, unknown>;
+  /** The host's own (HOST_METADATA keys only): never taken from a caller's body. */
+  hostMetadata?: Record<string, unknown> | null;
   model?: string | null;
   effort?: string | null;
   color?: string | null; // A1: a session born from an agent takes the agent's color
-  engine?: string | null; // 'claude' | 'codex'; unset/unknown = cfg.defaultEngine — see Session.engine
+  engine?: string | null; // 'claude' | 'codex' | 'gemini'; unset/unknown = cfg.defaultEngine — see Session.engine
   folderName?: string | null; // trimmed exact name; create if missing
   folderId?: string | null; // generic creation-time project-folder assignment (any caller) — same field the make-project/dispatch paths patch in after the fact
+  // Restricted run mode: an explicit pick ('<profile id>' | 'full' | an inline spec) and the parent session it is born
+  // under (default: metadata.master). Folded with the folder's / agent's / trigger's / parent's by the resolver.
+  profile?: unknown;
+  parentId?: string | null;
 } = {}): Session {
-  const eng = engine === 'codex' || engine === 'claude' ? engine : defaultEngine();
+  const eng = isEngineId(engine) ? engine : defaultEngine();
   funnel.firstTime('session.first'); // K5 funnel — once per instance
   // pm.first_tree: a master's SECOND child makes it a tree (≥2 children).
   const master = metadata?.master;
@@ -680,6 +907,7 @@ export function createSession({
   const session: Session = {
     id: 'sess_' + nano(),
     title: (title || '').trim() || nextScratchName(),
+    ...(!(title || '').trim() || SCRATCH.test(title!.trim()) ? { titleSource: 'placeholder' as const } : titleSource ? { titleSource } : {}),
     color: color || cfg.palette[db.colorIndex++ % cfg.palette.length],
     status: 'In Progress',
     cwd: cwd || cfg.defaultCwd,
@@ -695,7 +923,8 @@ export function createSession({
       // activity folded). Sessions from before this field existed keep the
       // terminal view (the web treats "unset" as 'full' on desktop).
       chatMode: 'simple',
-      ...(metadata && typeof metadata === 'object' ? metadata : {}),
+      ...(metadata && typeof metadata === 'object' ? withoutHost(metadata) : {}),
+      ...onlyHost(hostMetadata),
     },
     progress: null,
     action: null,
@@ -714,7 +943,8 @@ export function createSession({
       // rate-limited/quarantined, so a new session doesn't start dead-on-arrival.
       // Per PROVIDER: a codex session is pinned to a codex login, never to a
       // Claude token it could not use (server/lib/providers.ts).
-      accountId: pickSessionAccount(providerForEngine(eng)) || null,
+      // An engine with no account provider (gemini: agy's own Google login) is pinned to none.
+      accountId: (PROVIDER_IDS.some((p) => PROVIDERS[p].engine === eng) && pickSessionAccount(providerForEngine(eng))) || null,
       // Seed the session's model from the caller's pick, falling back to the
       // configured default (cfg.defaultModel, 'opus' unless set); 'default'
       // means "no --model choice", so the CLI picks. The per-session dropdown can still override later.
@@ -726,6 +956,19 @@ export function createSession({
     },
     bg: [],
   };
+  // Restricted run mode: every create path lands here, so inheritance cannot be skipped by picking another one.
+  // No source applies → no field at all (a Full session's record is unchanged).
+  if (profileResolver) {
+    const md = session.metadata;
+    const prof = profileResolver({
+      parentId: parentId ?? (typeof md.master === 'string' && md.master ? md.master : null),
+      folderId: session.folderId ?? null,
+      agent: typeof md.agent === 'string' && md.agent ? md.agent : null,
+      triggerId: ([md.cronTriggerId, md.fromTrigger].find((x) => typeof x === 'string' && x) as string | undefined) ?? null,
+      explicit: profile ?? null,
+    });
+    if (prof) session.profile = prof;
+  }
   db.sessions.set(session.id, session);
   touch(session);
   broadcast({ type: 'session-created', session: toWireSession(session) });
@@ -735,8 +978,32 @@ export function createSession({
   return session;
 }
 
+// Restricted run mode: injected by api.ts (session-profile.ts resolveForNewSession) so state.ts has no import cycle.
+export interface ProfileResolverInput {
+  parentId: string | null;
+  folderId: string | null;
+  agent: string | null;
+  triggerId: string | null;
+  explicit: unknown;
+}
+type ProfileResolver = (i: ProfileResolverInput) => import('./session-profile.js').SessionProfile | null;
+let profileResolver: ProfileResolver | null = null;
+/** Host-owned: no PATCH reaches `profile` (profile-api.ts, an admin person). */
+export function setSessionProfile(id: string, profile: import('./session-profile.js').SessionProfile): void {
+  const s = db.sessions.get(id);
+  if (!s?.profile) return;
+  s.profile = profile;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+}
+
+export function setProfileResolver(fn: ProfileResolver | null): void {
+  profileResolver = fn;
+}
+
 const PATCHABLE = new Set([
   'title',
+  'titleSource',
   'color',
   'status',
   'metadata',
@@ -747,16 +1014,41 @@ const PATCHABLE = new Set([
   'folderId',
 ]);
 
+const cardsOf = (s: Session): Cards => ({ action: (s.action as Card) || null, queue: (s.actionQueue as Card[]) || [] });
+function setCards(s: Session, c: Cards): void {
+  s.action = c.action;
+  if (c.queue.length || s.actionQueue) s.actionQueue = c.queue;
+}
+
+/** Every pending card of a session, the shown one first. */
+export function pendingCards(s: Session | null): Card[] {
+  const c = s ? cardsOf(s) : { action: null, queue: [] };
+  return c.action ? [c.action, ...c.queue] : [];
+}
+
+/** Take one card down by id, shown or still waiting — never another card that came up meanwhile. */
+export function clearAction(id: string, actionId: string): void {
+  const s = getSession(id);
+  if (!s) return;
+  const before = s.action;
+  setCards(s, dropCard(cardsOf(s), actionId));
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+  if (s.action !== before) broadcast({ type: `action:${id}`, action: s.action });
+}
+
 export function patchSession(
   id: string,
-  patch: Record<string, unknown> = {}
+  patch: Record<string, unknown> = {},
+  { host = false }: { host?: boolean } = {} // the host's own write of HOST_METADATA (server/index.ts, for lib/restricted-repo.ts)
 ): Session | null {
   const s = getSession(id);
   if (!s) return null;
   for (const [k, v] of Object.entries(patch)) {
     if (!PATCHABLE.has(k)) continue;
     if (k === 'metadata')
-      s.metadata = { ...s.metadata, ...(v as Record<string, unknown> || {}) };
+      s.metadata = { ...s.metadata, ...(host ? (v as Record<string, unknown> || {}) : withoutHost(v && typeof v === 'object' ? v as Record<string, unknown> : {})) };
+    else if (k === 'action') setCards(s, v ? raiseCard(cardsOf(s), v as Card) : dropCard(cardsOf(s)));
     else (s as any)[k] = v;
   }
   // An archived controller can't manage anyone — demote its project folder.
@@ -766,6 +1058,46 @@ export function patchSession(
   if ('action' in patch) broadcast({ type: `action:${id}`, action: s.action });
   if ('progress' in patch)
     broadcast({ type: `progress:${id}`, progress: s.progress });
+  return s;
+}
+
+/**
+ * Host-only: the OWNER chose to open a Full session on a folder a restricted session wrote ("open anyway",
+ * POST /__api/sessions/:id/taint/open-anyway — an admin person only). Not in PATCHABLE: no session can set it.
+ */
+/**
+ * Host-only: the OWNER chose "use this folder anyway" for this restricted session (lib/restricted-repo.ts own folders):
+ * it works in the folder it was given even though that is a work area, holds repos or is another session's. Not in
+ * PATCHABLE: no session can set it.
+ */
+export function setFolderAccepted(id: string, v: { path: string; by: string; at: string } | null): Session | null {
+  const s = getSession(id);
+  if (!s) return null;
+  (s as any).folderAccepted = v;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+  return s;
+}
+
+export function setTaintAccepted(id: string, v: { path: string; paths?: string[]; by: string; at: string } | null): Session | null {
+  const s = getSession(id);
+  if (!s) return null;
+  (s as any).taintAccepted = v;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+  return s;
+}
+
+/**
+ * Host-only: move a session into the folder it really works in — a restricted session's own repo
+ * (lib/restricted-repo.ts). Deliberately not in PATCHABLE: no API caller can repoint a session's folder.
+ */
+export function moveSessionCwd(id: string, cwd: string): Session | null {
+  const s = getSession(id);
+  if (!s) return null;
+  s.cwd = cwd;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
   return s;
 }
 
@@ -781,15 +1113,35 @@ export function setClaude(
   return s;
 }
 
+export function setSwitchingEngine(id: string, engine: EngineId | null): void {
+  const s = getSession(id);
+  if (!s) return;
+  s.switchingEngine = engine;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+}
+
+/** Moves the session to another engine: the engine, its whole `claude` state and the kept conversations change together. */
+export function setEngine(id: string, next: { engine: EngineId; claude: ClaudeState; engineThreads: Session['engineThreads'] }): void {
+  const s = getSession(id);
+  if (!s) return;
+  s.engine = next.engine;
+  s.claude = next.claude;
+  s.engineThreads = next.engineThreads;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+}
+
 // ---- pending prompts --------------------------------------------------------
 
-export function addPendingPrompt(id: string, text: string): PendingPrompt | null {
+export function addPendingPrompt(id: string, text: string, turn?: PendingPrompt['turn']): PendingPrompt | null {
   const s = getSession(id);
   if (!s) return null;
   const p: PendingPrompt = {
     id: 'pp_' + nano(),
     text: String(text),
     createdAt: new Date().toISOString(),
+    ...(turn ? { turn } : {}),
   };
   s.pendingPrompts = [...(s.pendingPrompts || []), p];
   touch(s);
@@ -913,14 +1265,31 @@ export function setSummaryAutoUpdate(id: string, on: boolean): Session | null {
   return s;
 }
 
-// Set the output language preference ('auto' | 'en'). Caller regenerates.
+const summaryLang = (lang: unknown): 'auto' | 'en' | 'he' => (lang === 'en' || lang === 'he' ? lang : 'auto');
+
+export const briefLang = (s: Session): 'auto' | 'en' | 'he' => summaryLang(s.briefPrefs?.lang ?? s.statusSummary?.lang);
+
+// Set the output language preference. Caller regenerates.
 export function setSummaryLang(id: string, lang: 'auto' | 'en' | 'he'): Session | null {
   const s = getSession(id);
-  if (!s || !s.statusSummary) return null;
-  s.statusSummary = { ...s.statusSummary, lang: lang === 'en' ? 'en' : 'auto' };
+  if (!s) return null;
+  const l = summaryLang(lang);
+  const { lang: _old, ...rest } = s.briefPrefs || {};
+  s.briefPrefs = l === 'auto' ? rest : { ...rest, lang: l };
+  if (s.statusSummary) s.statusSummary = { ...s.statusSummary, lang: l };
   touch(s);
   broadcast({ type: 'session-updated', session: toWireSession(s) });
   return s;
+}
+
+/** The owner turned the background call of this session on or off. */
+export function setBriefOff(id: string, off: boolean): void {
+  const s = getSession(id);
+  if (!s || !!s.briefPrefs?.off === off) return;
+  const { off: _old, ...rest } = s.briefPrefs || {};
+  s.briefPrefs = off ? { ...rest, off: true } : rest;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
 }
 
 // Turn the feature off for a session.
@@ -928,6 +1297,7 @@ export function clearStatusSummary(id: string): Session | null {
   const s = getSession(id);
   if (!s) return null;
   s.statusSummary = null;
+  s.brief = null;
   s.summarizing = false;
   touch(s);
   broadcast({ type: 'session-updated', session: toWireSession(s) });
@@ -941,6 +1311,45 @@ export function setSummarizing(id: string, on: boolean): Session | null {
   s.summarizing = !!on;
   broadcast({ type: 'session-updated', session: toWireSession(s) });
   return s;
+}
+
+// ---- where the session stands ------------------------------------------------
+
+/**
+ * The host's own write of the fields the state and the list entry are made of. `updatedAt` stays: the supervisor reads it
+ * as "the session moved", and opening a session or renaming it is not that.
+ */
+export function setStanding(id: string, patch: Partial<Pick<Session, 'title' | 'titleSource' | 'brief' | 'outcome' | 'chatOutcome' | 'ownerState' | 'finishedAt' | 'seenAt' | 'statusSummary' | 'panelCards' | 'panelDismissed'>>): Session | null {
+  const s = getSession(id);
+  if (!s) return null;
+  Object.assign(s, patch);
+  persist();
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
+  return s;
+}
+
+/** A fact outside the record changed (session-facts.ts): send the session again. */
+export function rebroadcast(id: string | null | undefined): void {
+  const s = id ? getSession(id) : null;
+  if (s) broadcast({ type: 'session-updated', session: toWireSession(s) });
+}
+
+// A master's state depends on its sessions, so it is sent again when one of them starts or stops keeping it waiting.
+const waits = new Map<string, string>();
+subscribe((msg: any) => {
+  const id = msg?.type === 'session-deleted' ? msg.id : msg?.type === 'session-created' || msg?.type === 'session-updated' ? msg.session?.id : null;
+  if (typeof id !== 'string') return;
+  const was = waits.get(id) || null;
+  const is = keepsWaiting(getSession(id));
+  if (was === is) return;
+  if (is) waits.set(id, is);
+  else waits.delete(id);
+  rebroadcast(was);
+  rebroadcast(is);
+});
+for (const s of db.sessions.values()) {
+  const master = keepsWaiting(s);
+  if (master) waits.set(s.id, master);
 }
 
 export function addReviewComment(
@@ -1179,14 +1588,32 @@ export function deleteSession(id: string): boolean {
   const s = getSession(id);
   if (!s) return false;
   db.sessions.delete(id);
+  forgetFacts(id);
   // Listeners die with their session.
   for (const l of [...db.listeners.values()])
     if (l.sessionId === id) db.listeners.delete(l.id);
   // A dead controller demotes its project folder (children untouched).
   releaseControllerOf(id);
   persist();
+  forgetChatIndex(id);
   broadcast({ type: 'session-deleted', id });
+  // A deleted helper leaves its session's list. The helpers of a deleted session come back to the list, so none is lost.
+  const master = masterOf(s, exists);
+  const p = master ? db.sessions.get(master) : null;
+  if (p) busBroadcast({ type: 'session-updated', session: toWireSession(p) });
+  for (const c of db.sessions.values()) if (c.metadata?.master === id && HELPER_KINDS.has(String(c.metadata?.kind))) busBroadcast({ type: 'session-updated', session: toWireSession(c) });
   return true;
+}
+
+/** The engine's own helpers of a session (lib/subagents.ts), written by the engine drivers only: no PATCH reaches them. */
+export function setSubagents(id: string, fn: (list: Subagent[]) => Subagent[]): void {
+  const s = getSession(id);
+  if (!s) return;
+  const next = fn(s.engineHelpers || []);
+  if (next === s.engineHelpers) return;
+  s.engineHelpers = next;
+  touch(s);
+  broadcast({ type: 'session-updated', session: toWireSession(s) });
 }
 
 // ---- Folders ----------------------------------------------------------------
@@ -1253,7 +1680,8 @@ export function uniqueFolderName(base: string): string {
 export function createFolder({
   name,
   sortOrder,
-}: { name?: string; sortOrder?: number } = {}): Folder {
+  sectionId,
+}: { name?: string; sortOrder?: number; sectionId?: string | null } = {}): Folder {
   const now = new Date().toISOString();
   const wanted = (name || '').trim() || 'New folder';
   const clash = findFolderByName(wanted);
@@ -1263,6 +1691,7 @@ export function createFolder({
     name: wanted,
     collapsed: false,
     ...(sortOrder != null ? { sortOrder } : {}),
+    ...(sections.asSectionId(sectionId) ? { sectionId: sections.asSectionId(sectionId) } : {}),
     controllerSessionId: null,
     createdAt: now,
     updatedAt: now,
@@ -1304,6 +1733,7 @@ export function deleteFolder(id: string): { folder: Folder; children: Session[] 
   const base = f.sortOrder ?? 1e9;
   children.forEach((s, i) => {
     s.folderId = null;
+    s.sectionId = f.sectionId ?? null;
     s.sortOrder = base + (i + 1) / (children.length + 1);
   });
   db.folders.delete(id);
@@ -1326,55 +1756,85 @@ export function releaseControllerOf(sessionId: string): void {
   }
 }
 
-// Atomic drop application: membership moves + full root order + per-folder
-// internal order, in one call → one consistent broadcast burst (no window
-// where a session is in a folder but not yet placed).
+type RootItem = { type: 'session' | 'folder'; id: string };
+
+/** The items of the root in the order the list shows them: by section, and inside one by sortOrder. */
+function rootInOrder(): (Session | Folder)[] {
+  const rank = new Map(sections.listSections().map((x) => [x.id, x.order]));
+  const key = (x: Session | Folder) => rank.get(sections.sectionOf(x)) ?? 0;
+  return [...db.folders.values(), ...[...db.sessions.values()].filter((s) => !s.archived && !(s.folderId && db.folders.has(s.folderId)))]
+    .sort((a, b) => key(a) - key(b) || (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9));
+}
+
+// Atomic drop application: membership moves + section contents + per-folder internal order + the order of the sections,
+// in one call → one consistent broadcast burst (no window where a session is in a folder but not yet placed).
+// `sections`: the full content of each section that changed. `root`: the older form, one list for the whole root, which
+// says nothing about sections.
 export function railReorder({
   root = [],
+  sections: contents = {},
+  sectionOrder,
   folders = {},
   moves = [],
 }: {
-  root?: { type: 'session' | 'folder'; id: string }[];
+  root?: RootItem[];
+  sections?: Record<string, RootItem[]>;
+  sectionOrder?: string[];
   folders?: Record<string, string[]>;
   moves?: { sessionId: string; folderId: string | null }[];
 }): void {
-  const touched = new Set<string>();
+  const now = new Date().toISOString();
+  const place = (x: { folderId?: string | null; sectionId?: string | null; sortOrder?: number }) => `${x.folderId ?? ''} ${x.sectionId ?? ''} ${x.sortOrder ?? ''}`;
+  const all = [...db.sessions.values(), ...db.folders.values()];
+  const before = new Map(all.map((x) => [x.id, place(x)]));
+
   for (const mv of moves || []) {
     const s = db.sessions.get(String(mv.sessionId));
     if (!s) continue;
+    const from = s.folderId ? db.folders.get(s.folderId) : null;
     s.folderId = mv.folderId && db.folders.has(mv.folderId) ? mv.folderId : null;
-    touched.add(s.id);
+    if (from && !s.folderId) s.sectionId = from.sectionId ?? null;
   }
-  (root || []).forEach((entry, i) => {
-    if (entry?.type === 'folder') {
-      const f = db.folders.get(String(entry.id));
-      if (f) {
-        f.sortOrder = i;
-        f.updatedAt = new Date().toISOString();
-      }
-    } else if (entry) {
-      const s = db.sessions.get(String(entry.id));
-      if (s) {
-        s.sortOrder = i;
-        touched.add(s.id);
-      }
-    }
+  const item = (e: RootItem | null | undefined) => (e?.type === 'folder' ? db.folders.get(String(e.id)) : e ? db.sessions.get(String(e.id)) : undefined);
+  (root || []).forEach((e, i) => {
+    const x = item(e);
+    if (x) x.sortOrder = i;
   });
   for (const [fid, ids] of Object.entries(folders || {})) {
     (ids || []).forEach((sid, i) => {
       const s = db.sessions.get(String(sid));
-      if (s && s.folderId === fid) {
-        s.sortOrder = i;
-        touched.add(s.id);
-      }
+      if (s && s.folderId === fid) s.sortOrder = i;
     });
   }
-  persist();
-  for (const sid of touched) {
-    const s = db.sessions.get(sid);
-    if (s) broadcast({ type: 'session-updated', session: toWireSession(s) });
+  const bySection = Object.entries(contents || {}).filter(([id]) => sections.asSectionId(id));
+  for (const [id, items] of bySection) {
+    (items || []).forEach((e, i) => {
+      const x = item(e);
+      if (!x || ('folderId' in x && x.folderId && db.folders.has(x.folderId))) return;
+      x.sectionId = id;
+      x.sortOrder = i;
+    });
   }
+  if (Array.isArray(sectionOrder)) broadcast({ type: 'sections-updated', sections: sections.orderSections(sectionOrder) });
+  // One axis for the whole root, in the order of the screen: whoever sorts by sortOrder alone sees the same list.
+  if (bySection.length || Array.isArray(sectionOrder)) rootInOrder().forEach((x, i) => { x.sortOrder = i; });
+
+  const moved = all.filter((x) => before.get(x.id) !== place(x));
+  for (const x of moved) if (db.folders.has(x.id)) x.updatedAt = now;
+  persist();
+  for (const x of moved) if (db.sessions.has(x.id)) broadcast({ type: 'session-updated', session: toWireSession(x as Session) });
   broadcast({ type: 'folders-updated', folders: listFolders() });
+}
+
+/** A section goes, and what was in it goes to the end of the first one. Returns what moved, in order, for an undo. */
+export function deleteSection(id: string): RootItem[] | null {
+  const content = rootInOrder().filter((x) => sections.sectionOf(x) === id).map((x) => ({ type: db.folders.has(x.id) ? 'folder' as const : 'session' as const, id: x.id }));
+  if (!sections.removeSection(id)) return null;
+  const first = sections.sectionOf({});
+  const rest = rootInOrder().filter((x) => sections.sectionOf(x) === first && !content.some((c) => c.id === x.id)).map((x) => ({ type: db.folders.has(x.id) ? 'folder' as const : 'session' as const, id: x.id }));
+  broadcast({ type: 'sections-updated', sections: sections.listSections() });
+  railReorder({ sections: { [first]: [...rest, ...content] } });
+  return content;
 }
 
 // ---- Listeners ----
@@ -1480,14 +1940,31 @@ export function findArtifact(aid: string): { session: Session; artifact: Artifac
 
 // ---- Tabs ----
 
+// A path on the host's own origin (/__ext/…, /__ticket/…). What its query
+// carries — a link handed to an extension page — says nothing about where it lives.
+function isHostPath(url: string): boolean {
+  return /^\/(?!\/)/.test(url);
+}
+
+// Sites that refuse to be framed, by HOST: the same name in another site's path
+// or query does not make that site unembeddable.
+function isUnembeddable(url: string): boolean {
+  try {
+    const { hostname } = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+    return /(^|\.)(chromatic|github)\.com$/.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeTabUrl(url: string | null | undefined): TabNormResult {
   const u = String(url || '');
+  if (isHostPath(u)) return { url: u };
   let m = /linear\.app\/[^/]+\/issue\/([A-Za-z]+-\d+)/.exec(u);
   if (m) return { url: `/__ticket/${m[1].toUpperCase()}` };
   m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(u);
   if (m) return { url: `/__pr/${m[1]}/${m[2]}/${m[3]}`, badge: `#${m[3]}` };
-  if (/(^|\.)chromatic\.com|github\.com/.test(u))
-    return { url: u, external: true };
+  if (isUnembeddable(u)) return { url: u, external: true };
   return { url: u };
 }
 
@@ -1530,6 +2007,7 @@ export function addTab(
     ext,
     tab: extTabId,
     params,
+    sub,
   }: {
     type?: string;
     title?: string;
@@ -1544,10 +2022,13 @@ export function addTab(
     tab?: string;
     /** type 'ext': query params handed to the page */
     params?: Record<string, unknown>;
+    /** type 'subagent': the helper's id */
+    sub?: string;
   } = {}
 ): Tab | null {
   const s = getSession(id);
   if (!s) return null;
+  if (type === 'subagent') return addSubagentTab(s, String(sub || ''), title);
   // EXT: `type:'ext'` is sugar — it is normalised to a url tab pointing at the
   // /__ext mount, so nothing downstream (persistence, WS, the cockpit's url
   // renderer) needs to know a new tab kind exists.
@@ -1595,6 +2076,21 @@ export function addTab(
   s.activeTabId = tab.id;
   touch(s);
   broadcast({ type: 'tab-created', sessionId: id, tab, session: s });
+  return tab;
+}
+
+/** A helper's tab is opened once: asking again shows the one that is there. */
+function addSubagentTab(s: Session, sub: string, title?: string): Tab {
+  const helper = subagentsOf(s).find((x) => x.id === sub);
+  if (!helper) throw new Error(`no such sub-agent: ${sub || '(none)'}`);
+  let tab = s.tabs.find((t): t is TabSubagent => t.type === 'subagent' && t.sub === sub);
+  if (!tab) {
+    tab = { id: 'tab_' + nano(), type: 'subagent', title: String(title || helper.title).slice(0, 120), sub };
+    s.tabs.push(tab);
+    touch(s);
+    // The cockpit decides where it shows: beside the chat or as the open tab. So the active tab stays as it is.
+    broadcast({ type: 'tab-created', sessionId: s.id, tab, session: { ...s, activeTabId: s.activeTabId } });
+  }
   return tab;
 }
 

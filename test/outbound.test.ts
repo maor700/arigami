@@ -9,7 +9,8 @@ import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isOutbound, cardPrompt, describe as describeOut } from '../server/lib/outbound.ts';
+import { isOutbound, cardPrompt, batchItem, batchPrompt, batchReport, pickedItems, describe as describeOut } from '../server/lib/outbound.ts';
+import { raiseCard, dropCard } from '../server/lib/action-queue.ts';
 import { tmpDir } from './_tmp.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,6 +31,42 @@ test('the card shows the recipient and the exact text, whatever the tool calls i
   expect(p).toContain('Why: confirm the meeting');
   const sl = describeOut({ via: 'ext', ext: 'slack-web', tool: 'slack_send_message', args: { target: '#general', text: 'hi', thread_ts: '1.2' } });
   expect(sl).toEqual({ channel: 'slack-web · slack_send_message', to: '#general', text: 'hi', rest: { thread_ts: '1.2' } });
+});
+
+test('a second recipient or text field is shown too, never hidden behind the first', () => {
+  const x = { via: 'mcp' as const, server: 'v', tool: 'save_comment', args: { issueId: 'I-1', to: ['a@x.test', 'b@x.test'], body: 'shown', content: 'also sent' } };
+  const p = cardPrompt(x);
+  for (const t of ['I-1', 'a@x.test', 'b@x.test', 'shown', 'also sent']) expect(p).toContain(t);
+  expect(describeOut({ ...x, args: { to: [{ email: 'a@x.test' }], body: 'hi' } }).to).toBe('[{"email":"a@x.test"}]');
+});
+
+test('a batch: every item in the text, ticks validated, a line per item in the report', () => {
+  const items = Array.from({ length: 45 }, (_, i) => batchItem({ via: 'mcp', server: 'v', tool: 'save_comment', args: { issueId: `I-${i}`, body: `text ${i}!` } }));
+  const p = batchPrompt(items, 'why');
+  for (let i = 0; i < 45; i++) expect(p).toContain(`${i + 1}. v · save_comment to I-${i}\ntext ${i}!`);
+  expect(pickedItems(undefined, 3)).toEqual([0, 1, 2]);
+  expect(pickedItems([2, 0], 3)).toEqual([0, 2]);
+  for (const bad of [[], [3], [1, 1], [0.5], ['1'], {}, 'all', true]) expect(pickedItems(bad, 3)).toBe(null);
+  const run = { id: 'a', sessionId: 's', items: items.slice(0, 4), states: ['sent', 'failed', 'skipped', 'sending'] as any, errors: { 1: 'no' } };
+  const r = batchReport(run, true).split('\n');
+  expect(r[0]).toContain('approved 3 of 4');
+  expect(r.slice(1, 5).map((l) => /— ([A-Z ]+)/.exec(l)![1].trim())).toEqual(['SENT', 'FAILED', 'NOT SENT', 'UNKNOWN']);
+});
+
+test('the card queue: nothing pending is lost, an agent question replaces only its own older one', () => {
+  const ob = (id: string) => ({ id, kind: 'outbound' });
+  const q = (id: string) => ({ id, prompt: id });
+  let c = raiseCard({ action: null, queue: [] }, ob('a'));
+  c = raiseCard(c, ob('b')); // waits its turn
+  c = raiseCard(c, q('q1')); // comes up front
+  c = raiseCard(c, q('q2')); // replaces q1
+  c = raiseCard(c, { id: 'l', kind: 'login', prompt: 'x' });
+  const ids = (x: any) => [x.action?.id, ...x.queue.map((y: any) => y.id)];
+  expect(ids(c)).toEqual(['l', 'q2', 'a', 'b']);
+  expect(ids(dropCard(c, 'a'))).toEqual(['l', 'q2', 'b']); // a waiting card
+  expect(ids(dropCard(c, 'gone'))).toEqual(['l', 'q2', 'a', 'b']);
+  expect(ids(dropCard(dropCard(c)))).toEqual(['a', 'b']);
+  expect(ids(raiseCard(raiseCard({ action: null, queue: [] }, q('q')), ob('a')))).toEqual(['a', 'q']);
 });
 
 async function mcpCall(env: Record<string, string>, modulePath: string, tool: string, args: Record<string, unknown>) {

@@ -9,6 +9,7 @@ export type {
   JsonSchema,
   Manifest,
   ManifestTab,
+  ManifestCard,
   ManifestListener,
   ManifestTool,
   ManifestToolMcp,

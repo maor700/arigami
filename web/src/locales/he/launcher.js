@@ -141,6 +141,7 @@ export const strings = {
   'launcher.options.engine': 'מנוע',
   'launcher.options.engineClaudeDesc': 'Claude Code של Anthropic — מנוע ברירת המחדל',
   'launcher.options.engineCodexDesc': 'Codex CLI של OpenAI',
+  'launcher.options.engineGeminiDesc': 'Gemini של Google, דרך Antigravity CLI ‏(agy)',
   'launcher.options.codexModelDefaultDesc': 'המודל שקודקס בוחר בעצמו',
   'launcher.options.noSkill': 'בלי מיומנות — צ׳אט ריק',
 
@@ -355,6 +356,9 @@ export const strings = {
   'launcher.account.typeCodexHome': 'כניסת codex של המכונה הזו',
   'launcher.account.typeChatgpt': 'כניסת ChatGPT',
   'launcher.account.typeApiKey': 'מפתח API',
+  'launcher.account.usageAfterRun': 'השימוש יופיע אחרי ההרצה הבאה של {provider}.',
+  'launcher.account.typeGeminiHome': 'כניסת agy של המכונה הזו',
+  'launcher.account.localOnlyBody': '{provider} רץ על הכניסה של המכונה הזו עצמה. היכנסו פעם אחת עם ה-CLI שלו על המארח (`agy`) והחשבון יופיע כאן לבד.',
   // providers (the add-account chooser + the card badge)
   'launcher.account.providerLabel': 'ספק',
   'launcher.account.providerHint':
@@ -369,13 +373,28 @@ export const strings = {
   'launcher.account.codexStep1': 'פתחו את דף הכניסה',
   'launcher.account.codexStep1b': ' והיכנסו בתור חשבון ה-ChatGPT שאתם רוצים להוסיף.',
   'launcher.account.codexStep2':
-    'אחרי הכניסה הדפדפן ינחת על דף שלא נטען (הכתובת שלו מתחילה ב-http://localhost:1455/…). העתיקו את הכתובת הזו והדביקו כאן:',
-  'launcher.account.codexCallbackPlaceholder': 'http://localhost:1455/auth/callback?code=…&state=…',
+    'אחרי הכניסה הדפדפן ינחת על דף שאולי לא ייטען (הכתובת שלו מתחילה ב-http://127.0.0.1 או ב-http://localhost). העתיקו את כל הכתובת משורת הכתובת והדביקו כאן:',
+  'launcher.account.codexCallbackPlaceholder': 'הדביקו כאן את כתובת הדף',
   'launcher.account.codexCallbackHint':
     'אם הדפדפן על אותה מכונה כמו ה-host, הכניסה מסתיימת לבד — אין מה להדביק. הקישור תקף כ-15 דקות.',
   'launcher.account.codexVerifying': 'מחובר — קורא את פרטי החשבון…',
   'launcher.account.codexStarting': 'מפעיל codex login…',
   'launcher.account.codexDone': 'חשבון Codex נוסף',
+  'launcher.account.geminiBrowser': '🔓 כניסה עם Google',
+  'launcher.account.geminiAddBody': 'Gemini רץ על ה-Antigravity CLI ‏(agy) של המכונה הזו ועל כניסת ה-Google האחת שלו. היכנסו כאן עם Google — ה-CLI שומר את הכניסה, שום דבר לא נשמר ב-Arigami.',
+  'launcher.account.geminiStep1': 'פתחו את דף הכניסה',
+  'launcher.account.geminiStep1b': ' ואשרו עם חשבון ה-Google שעליו Gemini ירוץ.',
+  'launcher.account.geminiStep2': 'Google מציגה אז קוד אישור. העתיקו אותו והדביקו למטה.',
+  'launcher.account.geminiCodePlaceholder': 'קוד אישור (4/0A…)',
+  'launcher.account.geminiStarting': 'מפעיל את ההתחברות של ה-Antigravity CLI…',
+  'launcher.account.geminiVerifying': 'הקוד נשלח — ממתין שה-CLI יסיים להתחבר…',
+  'launcher.account.geminiDone': 'Gemini מחובר',
+  'launcher.account.signInAgain': 'כניסה מחדש',
+  'launcher.account.renewedToast': 'נכנסת מחדש — החשבון נשאר במקומו',
+  'launcher.account.makeActiveTitle': 'להפוך את "{name}" לחשבון {provider} הפעיל?',
+  'launcher.account.makeActiveBody': 'סשנים שעוקבים אחרי החשבון הפעיל יעברו אליו, ואלה שרצים יופעלו מחדש.',
+  'launcher.account.makeActiveConfirm': 'קביעה כפעיל',
+  'launcher.account.notNow': 'לא עכשיו',
   'launcher.account.codexPasteTitle': 'הדבקת מפתח API של OpenAI',
   'launcher.account.codexPasteBody':
     'מפתח API מ-platform.openai.com. הוא נבדק מול ה-API לפני השמירה, והשימוש מחויב לפי בקשה למפתח הזה — לא לתוכנית ChatGPT.',
@@ -385,7 +404,7 @@ export const strings = {
   'launcher.account.windowDays': 'חלון של {n} ימים',
   'launcher.account.coolingDown': 'בהתקררות · מתאפס בעוד {time}',
   'launcher.account.atSessionLimit': 'הגיע למגבלת הסשן',
-  'launcher.account.tokenInvalid': 'טוקן לא תקין — הוסיפו מחדש',
+  'launcher.account.tokenInvalid': 'טוקן לא תקין — היכנסו מחדש',
   'launcher.account.usageNeedsRelogin': 'השימוש דורש כניסה מחדש (scope טוקן ישן)',
   'launcher.account.notSignedIn': 'לא מחובר',
   'launcher.account.unavailable': 'לא זמין',
@@ -395,7 +414,7 @@ export const strings = {
   'launcher.account.usageSession': 'סשן (5 שע׳)',
   'launcher.account.usageWeek': 'שבוע (כל המודלים)',
   'launcher.account.usageHidden':
-    'השימוש מוסתר עבור הטוקן הזה — הסירו והוסיפו מחדש את החשבון כדי להעניק את scope הכניסה החדש',
+    'השימוש מוסתר עבור הטוקן הזה — היכנסו מחדש כדי להעניק את scope הכניסה החדש',
   'launcher.account.checkingUsage': 'בודק שימוש…',
   'launcher.account.setActive': 'קביעה כפעיל',
   'launcher.account.inPool': 'ב-pool להחלפה אוטומטית',
@@ -437,6 +456,8 @@ export const strings = {
   'launcher.account.thisAccount': 'החשבון הזה',
   'launcher.account.removeConfirmBody':
     'סשנים עליו יחזרו לחשבון הפעיל בהפעלה מחדש הבאה שלהם.',
+  'launcher.account.removeLocalBody':
+    'זה מסתיר מ-Arigami את ההתחברות של המחשב עצמו בלי לנתק אותה. היא תחזור כשהמחשב הזה יתחבר מחדש.',
   'launcher.account.removeConfirm': 'הסרת חשבון',
   'launcher.account.removedToast': 'החשבון הוסר',
   'launcher.account.startAuthError': 'לא ניתן היה להתחיל את האימות',
@@ -459,7 +480,7 @@ export const strings = {
   'launcher.mcp.checkNow': 'בדיקה עכשיו',
   'launcher.mcp.statusHint':
     'השרתים ש-{engine} של הסשן הזה עלה איתם, וכל אחד נבדק במקום שבאמת מגיש אותו: Arigami, ההגדרות של המנוע עצמו, או קריאה חיה לכלי. חיבור מחדש מפעיל מחדש את תהליך {engine} של הסשן, וכך הוא מקבל גם שירותים שחוברו מאז שעלה.',
-  'launcher.firstRun.needEngineTitle': 'קודם מחברים את Claude או את Codex',
-  'launcher.firstRun.needEngineBody': 'Arigami עונה דרך Claude או דרך Codex — מחברים את מה שיש לך (מספיק אחד). זה לוקח כדקה.',
-  'launcher.firstRun.needEngineBtn': 'חיבור Claude או Codex',
+  'launcher.firstRun.needEngineTitle': 'קודם מחברים את Claude, את Codex או את Gemini',
+  'launcher.firstRun.needEngineBody': 'Arigami עונה דרך Claude, Codex או Gemini — מחברים את מה שיש לך (מספיק אחד). זה לוקח כדקה.',
+  'launcher.firstRun.needEngineBtn': 'חיבור מנוע AI',
 };
