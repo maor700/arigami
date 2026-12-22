@@ -462,11 +462,22 @@ function Cockpit() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The session on screen before this one, kept in this browser tab only. When the session on screen is deleted, it opens again.
+  const shown = useRef({ now: selectedId, before: null });
+  useEffect(() => {
+    if (selectedId && selectedId !== shown.current.now) shown.current = { now: selectedId, before: shown.current.now };
+  }, [selectedId]);
+  const nextAfterDelete = (gone) => {
+    const left = active.filter((s) => s.id !== gone);
+    const { before } = shown.current;
+    return (left.some((s) => s.id === before) ? before : left[0]?.id) ?? null;
+  };
+
   // keep a valid selection. Guard the reset with `sessions.length` so a
   // deep-linked #/session/<id> isn't nulled during the initial empty phase
   // before the sessions list has loaded.
   useEffect(() => {
-    if (selectedId && sessions.length && !sessions.some((s) => s.id === selectedId)) setSelectedId(null);
+    if (selectedId && sessions.length && !sessions.some((s) => s.id === selectedId)) setSelectedId(nextAfterDelete(selectedId));
     if (!selectedId && active.length > 0) setSelectedId(active[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions, selectedId]);
@@ -1195,7 +1206,7 @@ function Cockpit() {
           session={dialogSession}
           onClose={() => setDialog(null)}
           onDeleted={(id) => {
-            if (selectedId === id) setSelectedId(null);
+            if (selectedId === id) setSelectedId(nextAfterDelete(id));
           }}
         />
       )}
