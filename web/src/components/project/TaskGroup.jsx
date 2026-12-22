@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronRight, CircleDashed, CircleSlash, GitPullRequest, MoreHorizontal } from 'lucide-react';
+import { Check, ChevronRight, CircleDashed, CircleSlash, MoreHorizontal } from 'lucide-react';
 import { api } from '../../lib/api.js';
 import { goToRequest, goToSession } from '../../lib/go.js';
 import { useT } from '../../lib/i18n.js';
@@ -9,7 +9,7 @@ import { answerPermission } from '../../lib/store.js';
 import { relTime } from '../../lib/time.js';
 import { toastError } from '../../lib/toast.js';
 import { MergePanel } from '../MergeCard.jsx';
-import { EngineLogo, nowText, StateWord, stateOf } from '../session-state/index.js';
+import { EngineLogo, nowText, StateWord, stateOf, StatusMark } from '../session-state/index.js';
 import { Button } from '../ui/button.jsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu.jsx';
 
@@ -64,7 +64,9 @@ function Task({ row, narrow, onStop, onRetry }) {
   const need = group === 'need';
   const state = stateOf(session);
   const answer = (behavior) => answerPermission(session.id, request.requestId, behavior).catch((e) => toastError(e));
-  const run = () => (request ? answer('allow') : state === 'merge' ? setMerging((v) => !v) : goToRequest(session));
+  // The merge panel is for work that the owner approved here. One that was approved on GitHub is merged on its page.
+  const mergesHere = state === 'merge' && session.sessionState.reason !== 'merge-ready';
+  const run = () => (request ? answer('allow') : mergesHere ? setMerging((v) => !v) : goToRequest(session));
   const open = session ? () => goToSession(session.id) : null;
 
   const line = request ? null
@@ -91,8 +93,8 @@ function Task({ row, narrow, onStop, onRetry }) {
     ? <span data-task-request="" dir="auto" className="ui-start min-w-0 flex-1 truncate text-xs text-foreground"><b className="font-medium">{request.tool}</b>{request.summary && <> · <bdi dir="ltr" className="font-mono">{request.summary}</bdi></>}</span>
     : <span dir="auto" className={`ui-start min-w-0 flex-1 text-xs text-muted-foreground ${need ? 'line-clamp-2' : 'truncate'}`}>{line}</span>;
   const action = need && session && (
-    <Button variant="outline" size={narrow ? 'xs' : 'sm'} data-task-action={state} aria-expanded={state === 'merge' ? merging : undefined} onClick={run} className="shrink-0">
-      {t(request ? 'chat.orchApprove' : session.sessionState?.reason === 'review' ? 'project.act.review' : ACTION[state] || 'project.act.open')}
+    <Button variant="outline" size={narrow ? 'xs' : 'sm'} data-task-action={state} aria-expanded={mergesHere ? merging : undefined} onClick={run} className="shrink-0">
+      {t(request ? 'chat.orchApprove' : session.sessionState?.reason === 'review' ? 'project.act.review' : (state !== 'merge' || mergesHere) && ACTION[state] || 'project.act.open')}
     </Button>
   );
   const menu = <Menu row={row} request={request} answer={answer} onStop={onStop} onRetry={onRetry} />;
@@ -102,13 +104,13 @@ function Task({ row, narrow, onStop, onRetry }) {
       {narrow ? (
         // Beside the chat there is no room for columns: the state sits by the name, and the action by what it answers.
         <div className="py-2 ps-2.5 pe-1">
-          <div className="flex items-start gap-2">{name}<span className="mt-px flex shrink-0 items-center gap-1">{mark}{menu}</span></div>
+          <div className="flex items-start gap-2">{name}<span className="mt-px flex shrink-0 items-center gap-1">{session && <StatusMark session={session} iconOnly />}{mark}{menu}</span></div>
           {(line || request || action) && <div className="mt-1 flex items-center gap-2 pe-1.5">{sub}{action}</div>}
         </div>
       ) : (
         <div className="flex min-h-14 items-center gap-3 py-2 ps-3.5 pe-2">
           <span className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="flex">{name}</span>{(line || request) && <span className="flex">{sub}</span>}</span>
-          {session?.metadata?.prNumber && <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground tabular-nums"><GitPullRequest className="size-3" /><bdi>{session.metadata.prNumber}</bdi></span>}
+          {session && <span className="flex shrink-0 text-xs text-muted-foreground"><StatusMark session={session} /></span>}
           {session && group !== 'finished' && <EngineLogo engine={session.engine} />}
           {mark}{action}{menu}
         </div>

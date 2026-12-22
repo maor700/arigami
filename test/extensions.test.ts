@@ -203,6 +203,44 @@ test('cards: a page under ui/ is validated and listed; a bad id, a missing title
   expect(o.cards).toEqual([{ id: 'deploys', title: 'Deploys', entry: 'ui/card.html', height: 120 }, { id: 'plain', title: 'Plain', entry: 'ui/card.html', height: null }]);
 });
 
+test('statuses: the manifest is validated, a hook and a listener set one on a session, and an extension that is off shows none', () => {
+  const dir = tmp();
+  const mk = (name: string, statuses: unknown[]) => {
+    const d = path.join(dir, name);
+    fs.mkdirSync(path.join(d, 'ui'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'ui', 'deploy.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>');
+    fs.writeFileSync(path.join(d, 'ui', 'deploy.png'), 'x');
+    fs.writeFileSync(path.join(d, 'secret.svg'), 'x');
+    fs.writeFileSync(path.join(d, 'manifest.json'), JSON.stringify({ name, title: 'Deploys', version: '0.1.0', apiVersion: 1, statuses }));
+    return JSON.stringify(d);
+  };
+  const good = mk('good', [
+    { id: 'live', name: { en: 'Deployed', he: 'נפרס' }, icon: 'ui/deploy.svg', color: 'ok' },
+    { id: 'broken', name: { en: 'Deploy failed' }, icon: './ui/deploy.svg', color: 'err', priority: 80 },
+  ]);
+  const same = { id: 'same', name: { en: 'x', he: 'x' }, icon: 'ui/deploy.svg', color: 'ok' };
+  const bad = mk('bad', [{ id: 'No Good', name: { he: 'x' }, icon: 'secret.svg', color: '#ff0000', priority: 900 }, { ...same, icon: 'ui/deploy.png' }, { ...same, icon: 'ui/none.svg' }]);
+  const o = run(dir, load + `const g=await ext.validateExtension(${good});const b=await ext.validateExtension(${bad});` +
+    `await ext.addExtension(${good});await ext.reload();const st=await import('./server/state.ts');` +
+    "const id=st.createSession({title:'s',cwd:process.env.ARIGAMI_DIR}).id;const wire=()=>st.toWireSession(st.getSession(id));" +
+    "const hook=ext.hookCtx('good');const listener=ext.listenerCtx('good',new AbortController().signal,'l1',id);" +
+    "const sets=[hook.setStatus(id,{id:'live',text:'v1.2',url:'https://example.com/d/1'})];const live=wire();" +
+    "sets.push(listener.setStatus({id:'broken'}));const broken=wire().statuses.map((s)=>[s.id,s.priority]);" +
+    "sets.push(hook.setStatus(id,{id:'other'}),hook.setStatus('sess_none',{id:'live'}),ext.listenerCtx('good',new AbortController().signal).setStatus({id:'live'}));" +
+    "await ext.patchExtension('good',{enabled:false});const off=wire().statuses;await ext.patchExtension('good',{enabled:true});const on=wire().statuses.map((s)=>s.id);" +
+    "sets.push(ext.hookCtx('good').setStatus(id,null));" +
+    "emit({g:{ok:g.ok,warnings:g.warnings},b:b.errors,count:ext.listExtensions().find((x)=>x.name==='good').contributions.statuses,has:hook.has('statuses'),sets,live:live.statuses,state:live.sessionState.state,broken,off,on,cleared:wire().statuses});");
+  expect(o.g.ok).toBe(true);
+  expect(o.g.warnings).toEqual([expect.stringContaining('statuses[broken].name.he is missing')]);
+  for (const part of ['id "No Good"', 'name.en is required', 'statuses[No Good].icon must be an .svg under ui/', 'color must be one of dim, ok', 'priority must be a number from 0 to 100', 'statuses[same].icon must be an .svg', 'the id is there twice', 'ui/none.svg']) expect(o.b.join(' | ')).toContain(part);
+  expect([o.count, o.has]).toEqual([2, true]);
+  expect(o.sets).toEqual([true, true, false, false, false, true]);
+  expect(o.live).toEqual([{ id: 'live', text: 'v1.2', url: 'https://example.com/d/1', at: expect.any(String), source: 'ext:good', title: 'Deploys', name: { en: 'Deployed', he: 'נפרס' }, icon: expect.stringMatching(/^\/__ext\/good\/deploy\.svg\?v=\d/), color: 'ok', priority: 50 }]);
+  expect(o.state).toBe('quiet'); // a status never waits for the owner
+  expect(o.broken).toEqual([['broken', 80]]);
+  expect([o.off, o.on, o.cleared]).toEqual([[], ['broken'], []]);
+});
+
 // ---------------------------------------------------------------------------
 // load: what each contribution turns into
 // ---------------------------------------------------------------------------
@@ -227,7 +265,7 @@ test('loading hello contributes a tool server, a skill, a listener type, a gate 
   expect(o.e.name).toBe('hello');
   expect(o.e.state).toBe('loaded');
   expect(o.e.enabled).toBe(true);
-  expect(o.e.contributions).toEqual({ tools: 1, listeners: 1, docs: 1, tabs: 1, cards: 0, hooks: 2, gates: 1, channels: 0, webhooks: 1 });
+  expect(o.e.contributions).toEqual({ tools: 1, listeners: 1, docs: 1, tabs: 1, cards: 0, statuses: 0, hooks: 2, gates: 1, channels: 0, webhooks: 1 });
 
   // --mcp-config entry: one tool declaration → the server is named `ext-<name>`
   expect(Object.keys(o.servers)).toEqual(['ext-hello']);

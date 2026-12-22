@@ -30,6 +30,7 @@ export const strings = {
   'ext.c.docs': '{n} סקילים',
   'ext.c.tabs': '{n} טאבים',
   'ext.c.cards': '{n} כרטיסים ליד השיחה',
+  'ext.c.statuses': '{n} סטטוסים לסשן',
   'ext.c.hooks': '{n} hooks',
   'ext.c.gates': '{n} שערים',
   'ext.c.channels': '{n} ערוצים',

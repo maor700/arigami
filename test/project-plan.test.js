@@ -21,6 +21,7 @@ test('a task whose branch waits for a merge is not finished', () => {
   expect(at({ review: { state: 'approved' } }, 'wait')).toBe('work'); // other reviewers are left
   expect(at({}, 'approve')).toBe('need'); // the review card is still open
   expect(at({ review: { state: 'approved' }, merged: { sha: 'x' } }, 'quiet')).toBe('finished');
+  expect(at({ branch: null }, 'merge')).toBe('need'); // only a pull request, approved on GitHub
   expect(at({}, 'quiet')).toBe('finished'); // merged by an integration worker: nothing waits for the owner
   expect(at({ review: { state: 'approved' }, archived: true }, 'quiet')).toBe('finished');
 });
