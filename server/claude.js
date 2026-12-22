@@ -462,7 +462,7 @@ function envInt(name, dflt) {
 const REWIND_NEEDLE = Buffer.from('"kind":"rewind"');
 function scanChat(file) {
   let fd;
-  try { fd = fs.openSync(file, 'r'); } catch { return { lines: 0, hasRewind: false }; }
+  try { fd = fs.openSync(file, 'r'); } catch { return { lines: 0, hasRewind: false }; } // host-only: the chat log (scanChat gets chatFile(id))
   try {
     const CHUNK = 64 * 1024;
     const keep = REWIND_NEEDLE.length - 1;
@@ -471,7 +471,7 @@ function scanChat(file) {
     let lines = 0;
     let hasRewind = false;
     for (;;) {
-      const read = fs.readSync(fd, buf, carry, CHUNK, null);
+      const read = fs.readSync(fd, buf, carry, CHUNK, null); // host-only: the chat log
       if (read <= 0) break;
       const end = carry + read;
       let i = carry - 1;
