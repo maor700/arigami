@@ -379,7 +379,8 @@ test('the agent opens a pull request: the status comes with the second look, whe
     const a = on('feat/new');
     cl.appendChat(a, { kind: 'tool-use', toolUseId: 'x', name: 'Bash', input: { command: 'git push -u origin HEAD' } });
     cl.appendChat(a, { kind: 'tool-result', toolUseId: 'x', content: url(3) });
-    await until(() => looked().length === 1); await quiet();
+    // the new branch and the push each start a lookup, and on a slow machine they are two
+    await until(() => looked().length); await quiet();
     const first = gh(a) ?? null;
     github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }] } } });
     secondLook();
