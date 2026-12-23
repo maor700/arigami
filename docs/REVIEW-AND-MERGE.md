@@ -45,17 +45,14 @@ merge that work (`merge_session` answers `pr-link-waiting`) while the card waits
 owner and a Full session set the pointers as ever.
 
 A session "has a pull request" when `metadata.pr` holds a PR URL, or when it
-has both `metadata.repo` and `metadata.prNumber`. When a session has a
-`metadata.branch` and none of these, the host links the pull request of that
-branch by itself (`server/pr-status.ts`). It must be in the repository of
-`origin`, not from a fork, and not merged or closed before the session started.
-The newest open one wins. A link that is set stays, and `metadata.pr: null`
-keeps the session without one. A restricted session is never linked this way.
+has both `metadata.repo` and `metadata.prNumber`.
 
-The status of the pull request is read when a tool call that can change GitHub
-ends (and again 5 s later), at the end of a turn, after a merge from the
-cockpit, when the owner opens the session, and every 30 s. A closed one is read
-every 5 min, and a merged one is not read again.
+A session with a `metadata.branch` and no link still shows the status of the
+pull request of that branch: `server/pr-status.ts` finds it in the repository
+of `origin` (not from a fork, and not one that ended before the session
+started; the newest open one wins). That is for the status only. It never sets
+`metadata.pr`, so Approve and Merge act as for a session without a pull
+request. Set `metadata.pr` to link it. `metadata.pr: null` turns the search off.
 
 The author and the viewer come from `gh`: the PR's author, and the login of the
 host's `gh` token.

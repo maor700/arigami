@@ -11,11 +11,10 @@ const GH = `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path'), dir = __dirname, args = process.argv.slice(2);
 const v = Object.fromEntries(args.filter((a) => /^[orn]\\d+=/.test(a)).map((a) => a.split('=')));
 const asked = Object.keys(v).filter((k) => k[0] === 'o').map((k) => [k.slice(1), v[k] + '/' + v['r' + k.slice(1)] + '#' + v['n' + k.slice(1)]]);
-const forStatus = args.some((a) => a.includes('viewerDidAuthor'));
 const branches = args.some((a) => a.includes('headRefName:'));
-if (forStatus) fs.appendFileSync(path.join(dir, 'asked'), JSON.stringify(asked.map((a) => a[1])) + '\\n');
-const { prs, down, remaining = 4000, repos = {} } = JSON.parse(fs.readFileSync(path.join(dir, 'github.json'), 'utf8'));
-if (down) { process.stderr.write('gh: HTTP 502'); process.exit(1); }
+if (!branches) fs.appendFileSync(path.join(dir, 'asked'), JSON.stringify(asked.map((a) => a[1])) + '\\n');
+const { prs, down, remaining = 4000, repos = {}, headers = '' } = JSON.parse(fs.readFileSync(path.join(dir, 'github.json'), 'utf8'));
+if (down) { process.stdout.write('HTTP/2.0 502 Bad Gateway\\r\\n' + headers + '\\r\\n'); process.stderr.write('gh: HTTP 502'); process.exit(1); }
 const data = { rateLimit: { cost: 1, remaining, resetAt: new Date(Date.now() + 9e6).toISOString() }, viewer: { login: 'octo-dev' } }, errors = [];
 if (branches) {
   const b = Object.fromEntries(args.filter((a) => /^b\\d+=/.test(a)).map((a) => [a.slice(1, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
@@ -25,7 +24,7 @@ if (branches) {
     data['p' + i] = { defaultBranchRef: { name: 'main' }, open: { nodes: all.filter((p) => !p.closedAt) }, ended: { nodes: all.filter((p) => p.closedAt) } };
   }
 } else for (const [i, key] of asked) { data['p' + i] = prs[key] ? { pullRequest: prs[key] } : null; if (!prs[key]) errors.push({ type: 'NOT_FOUND', path: ['p' + i], message: 'no' }); }
-console.log(JSON.stringify({ data, ...(errors.length ? { errors } : {}) }));
+console.log('HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: ' + remaining + '\\r\\n\\r\\n' + JSON.stringify({ data, ...(errors.length ? { errors } : {}) }));
 process.exit(errors.length ? 1 : 0);
 `;
 const pr = (n: number, more: Record<string, unknown> = {}) => ({ ...(recorded.data as any)[`p${n - 1}`].pullRequest, ...more });
@@ -36,12 +35,22 @@ const SETUP = `
   const every = [], later = [], second = [];
   const realTimeout = globalThis.setTimeout;
   globalThis.setInterval = (fn, ms) => { every.push({ fn, ms }); return { unref() {} }; };
-  globalThis.setTimeout = (fn, ms, ...a) => { if (ms === 15000) { later.push(fn); return { unref() {} }; } if (ms === 5000 && String(fn).includes('refreshPrStatus')) { second.push(fn); return { unref() {} }; } if (ms === 500) ms = 50; return realTimeout(fn, ms, ...a); };
+  const hold = (list, fn) => { list.push(fn); return { unref() {}, fn }; };
+  globalThis.setTimeout = (fn, ms, ...a) => {
+    if (ms === 15000) return hold(later, fn);
+    if (String(fn).includes('refresh(id)')) return ms === 7000 ? hold(second, fn) : realTimeout(fn, ms ? 60 : 0);
+    return realTimeout(fn, ms === 500 ? 50 : ms, ...a);
+  };
+  const realClear = globalThis.clearTimeout;
+  globalThis.clearTimeout = (t) => { const i = second.indexOf(t?.fn); if (i >= 0) second.splice(i, 1); else realClear(t); };
   let skew = 0;
   const now = Date.now;
   Date.now = () => now() + skew;
   const st = await import('./server/state.ts');
-  const ps = await import('./server/pr-status.ts');
+  const act = await import('./server/session-activity.ts');
+  const prs = await import('./server/pr-status.ts');
+  const start = () => { act.startActivity(); prs.startPrStatus(); };
+  const secondLook = () => second.splice(0).forEach((fn) => fn());
   const dir = process.env.FAKE_GH;
   const github = (x) => fs.writeFileSync(dir + '/github.json', JSON.stringify(x));
   const asked = () => { try { return fs.readFileSync(dir + '/asked', 'utf8').trim().split('\\n').map((l) => JSON.parse(l)); } catch { return []; } };
@@ -52,7 +61,9 @@ const SETUP = `
   const until = async (fn) => { for (let i = 0; i < 140; i++) { if (await fn()) return; await Bun.sleep(25); } throw new Error('not in time: ' + fn); };
   const looked = () => { try { return fs.readFileSync(dir + '/looked', 'utf8').trim().split('\\n').map((l) => JSON.parse(l)); } catch { return []; } };
   const quiet = () => Bun.sleep(400);
-  const slow = () => every.find((t) => t.fn.name === 'sweep').fn();
+  const slow = () => every.find((t) => t.ms === 10000).fn();
+  const listen = (id, n, more = {}) => st.addListener({ sessionId: id, type: 'github-pr', params: { owner: 'acme', repo: 'web', number: n }, fireOn: ['approved', 'new_review'], watermark: { headSha: 'abc' }, intervalSec: 30, nextPollAt: 0, ttlAt: Date.now() + 9e9, label: 'x', ...more });
+  const poll = () => every.find((t) => t.ms === 5000 && String(t.fn).includes('ticking')).fn();
 `;
 function run(body: string, github: unknown = { prs: ALL }): any {
   const dir = tmpDir('pr-status-');
@@ -69,7 +80,7 @@ function run(body: string, github: unknown = { prs: ALL }): any {
 test('many sessions, one query: each gets the stage of its pull request, and only a merge that is ready waits for the owner', () => {
   const o = run(`
     const old = make('old', 3);
-    ps.startPrStatus();
+    start();
     const ids = [1, 2, 4, 5, 6, 7, 8].map((n) => make('s' + n, n));
     const plain = make('plain');
     const first = gh(ids[0]) ?? null;
@@ -89,7 +100,7 @@ test('many sessions, one query: each gets the stage of its pull request, and onl
 
 test('another pull request, none, and an archived session', () => {
   const o = run(`
-    ps.startPrStatus();
+    start();
     const a = make('a', 3), b = make('b', 3);
     await until(() => gh(a) && gh(b));
     st.patchSession(a, { metadata: { pr: url(6) } });
@@ -105,62 +116,88 @@ test('another pull request, none, and an archived session', () => {
   expect(o).toEqual({ between: null, moved: 'approved', none: [], archived: 'review', asked: [['acme/web#3'], ['acme/web#6']] });
 });
 
-test('the timer reads again what is open every 30 s, what is closed every 5 min, and leaves what is merged', () => {
+test('the timer: 30 s when something moved, 5 min when nothing did or when it is closed, and never when it is merged', () => {
   const o = run(`
-    ps.startPrStatus();
+    start();
     const a = make('a', 3), m = make('m', 7), c = make('c', 8);
     await until(() => gh(a) && gh(m) && gh(c));
-    slow(); await quiet();
-    const fresh = asked().length;
+    const at = async (s) => { const n = asked().length; skew = s * 1000; slow(); await quiet(); return asked().slice(n).map((l) => l.sort()); };
+    const still = [await at(0), await at(290)];
     github({ prs: { 'acme/web#3': ${JSON.stringify(pr(4, { number: 3 }))}, 'acme/web#8': ${JSON.stringify(pr(2, { number: 8 }))} } });
-    skew = 30000; slow();
-    await until(() => gh(a).stage === 'changes'); await quiet();
-    const closed = gh(c).stage;
-    skew = 6 * 60000; slow();
-    await until(() => gh(c).stage === 'opened');
-    emit({ every: every.find((t) => t.fn.name === 'sweep').ms, fresh, asked: asked().slice(1).map((l) => l.sort()), closed, merged: gh(m).stage });
+    const news = await at(305), stages = [a, c, m].map((id) => gh(id).stage);
+    emit({ still, news, stages, soon: await at(325), next: await at(345), hours: [await at(345 + 3 * 3600), await at(385 + 3 * 3600), await at(410 + 3 * 3600)] });
   `);
-  expect(o).toEqual({ every: 30000, fresh: 1, asked: [['acme/web#3'], ['acme/web#3', 'acme/web#8']], closed: 'closed', merged: 'merged' });
+  const both = ['acme/web#3', 'acme/web#8'];
+  expect(o).toEqual({ still: [[], []], news: [both], stages: ['changes', 'opened', 'merged'], soon: [], next: [both], hours: [[both], [], [both]] });
 });
 
-test('a github-pr listener that fires reads the status at once, and only one time for the same news', () => {
-  const after = pr(6, { number: 3, url: 'https://github.com/acme/web/pull/3', headRefOid: 'abc', baseRepository: { viewerPermission: 'WRITE', name: 'web', owner: { login: 'acme' } }, reviews: { nodes: [{ databaseId: 9, state: 'APPROVED', author: { login: 'dana-l' } }] } });
+const APPROVED = pr(6, { number: 3, url: 'https://github.com/acme/web/pull/3', headRefOid: 'abc', baseRepository: { viewerPermission: 'WRITE', name: 'web', owner: { login: 'acme' } }, reviews: { nodes: [{ databaseId: 9, state: 'APPROVED', author: { login: 'dana-l' } }] } });
+
+test('a github-pr listener and the statuses share one query: each pull request is read one time, and those without a listener come along', () => {
   const o = run(`
     const ls = await import('./server/listeners.ts');
-    ps.startPrStatus();
-    const a = make('a', 3);
-    await until(() => gh(a));
-    st.getSession(a).claude.state = 'working'; // the wake is held, and queued again on every poll
-    st.addListener({ sessionId: a, type: 'github-pr', params: { owner: 'acme', repo: 'web', number: 3 }, fireOn: ['approved', 'new_review'], watermark: { headSha: 'abc' }, intervalSec: 30, nextPollAt: 0, ttlAt: Date.now() + 9e8, label: 'x' });
-    github({ prs: { 'acme/web#3': ${JSON.stringify(after)} } });
+    start();
+    const a = make('a', 3), b = make('b', 3), c = make('c', 4);
+    await until(() => gh(a) && gh(b) && gh(c));
+    for (const id of [a, b]) { st.getSession(id).claude.state = 'working'; listen(id, 3); } // the wake is held
+    github({ prs: { 'acme/web#3': ${JSON.stringify(APPROVED)}, 'acme/web#4': ${JSON.stringify(pr(4))} } });
+    skew = 305000;
     ls.startListenerScheduler();
-    await until(() => gh(a).stage === 'approved');
-    const once = asked().length;
-    skew = 40000; every.find((t) => t.ms === 5000).fn(); await quiet();
-    emit({ once, asked: asked().length, state: wire(a).sessionState.state });
+    await until(() => gh(a).stage === 'approved'); slow(); await quiet();
+    const first = asked().slice(1);
+    skew = 345000; poll(); await quiet(); slow(); await quiet();
+    emit({ first, next: asked().slice(2), stages: [gh(a).stage, gh(b).stage], state: wire(a).sessionState.state });
   `);
-  expect(o).toEqual({ once: 2, asked: 2, state: 'merge' });
+  expect(o).toEqual({ first: [['acme/web#3', 'acme/web#4']], next: [['acme/web#3']], stages: ['approved', 'approved'], state: 'merge' });
 });
 
-test('GitHub does not answer: the last status stays. The pull request is gone: the status goes. Little quota is left: nothing is asked', () => {
+test('GitHub does not answer: the last status stays. The pull request is gone: the status goes', () => {
   const o = run(`
-    ps.startPrStatus();
+    start();
     const a = make('a', 3);
     await until(() => gh(a));
+    const look = async (n) => { act.noteOpened(a); await until(() => asked().length === n); await quiet(); };
     github({ down: true, prs: {} });
-    ps.refreshPrStatus(a); await until(() => asked().length === 2); await quiet();
+    skew = 20000; await look(2);
     const down = gh(a)?.stage;
-    github({ prs: {}, remaining: 10 });
-    ps.refreshPrStatus(a); await until(() => !gh(a));
-    ps.refreshPrStatus(a); await quiet();
-    emit({ down, gone: wire(a).statuses, asked: asked().length });
+    github({ prs: {} });
+    skew = 40000; await look(3);
+    emit({ down, gone: wire(a).statuses });
   `);
-  expect(o).toEqual({ down: 'review', gone: [], asked: 3 });
+  expect(o).toEqual({ down: 'review', gone: [] });
+});
+
+test('the quota goes down: the statuses slow down, stop at 1000 points, and wait as long as GitHub says', () => {
+  const moved = { ...ALL, 'acme/web#3': pr(3, { isDraft: true }) };
+  const o = run(`
+    start();
+    const a = make('a', 3);
+    await until(() => gh(a));
+    const at = async (s) => { const n = asked().length; skew = s * 1000; slow(); await quiet(); return asked().length - n; };
+    github({ prs: ${JSON.stringify(moved)}, remaining: 2500 });
+    const out = { first: await at(305), half: [await at(345), await at(370)] };
+    github({ prs: ${JSON.stringify(moved)}, remaining: 999 });
+    out.last = await at(440);
+    out.stopped = [await at(600), await at(3000)];
+    act.noteOpened(a); await quiet();
+    out.all = asked().length;
+    emit(out);
+  `);
+  expect(o).toEqual({ first: 1, half: [0, 1], last: 1, stopped: [0, 0], all: 4 });
+  const held = run(`
+    start();
+    const a = make('a', 3);
+    await until(() => gh(a));
+    github({ down: true, prs: {}, headers: 'Retry-After: 120' + String.fromCharCode(13, 10) });
+    const look = async (s) => { const n = asked().length; skew = s * 1000; act.noteOpened(a); await quiet(); return asked().length - n; };
+    emit([await look(20), await look(60), await look(130)]);
+  `);
+  expect(held).toEqual([1, 0, 0]);
 });
 
 test('GitHub did not compute the conflict yet: the host asks one more time, not for ever', () => {
   const o = run(`
-    ps.startPrStatus();
+    start();
     const a = make('a', 6);
     await until(() => gh(a));
     const first = [gh(a).conflict, wire(a).sessionState.state, later.length];
@@ -173,16 +210,16 @@ test('GitHub did not compute the conflict yet: the host asks one more time, not 
 test('the status is on the disk, and a merged pull request is not read again after a start', () => {
   const o = run(`
     const merged = make('m', 7), open = make('o', 3);
-    ps.startPrStatus();
+    start();
     await until(() => gh(merged) && gh(open));
     st.flushState();
     const kept = JSON.parse(fs.readFileSync(process.env.ARIGAMI_STATE_FILE, 'utf8'));
     fs.rmSync(dir + '/asked');
     const again = Bun.spawnSync(['bun', '--no-env-file', '-e', ${JSON.stringify(`
       const st = await import('./server/state.ts');
-      const ps = await import('./server/pr-status.ts');
+      const prs = await import('./server/pr-status.ts');
       const at = () => st.listSessions().map((s) => st.toWireSession(s).statuses[0]?.id).sort();
-      const before = at(); ps.startPrStatus(); await Bun.sleep(2500);
+      const before = at(); prs.startPrStatus(); await Bun.sleep(2500);
       console.log(JSON.stringify({ before, after: at() })); process.exit(0);
     `)}], { cwd: process.cwd(), env: process.env });
     emit({ kept: JSON.stringify(kept).includes('sourceStatuses'), again: JSON.parse(again.stdout.toString().trim().split('\\n').pop()), asked: asked() });
@@ -221,7 +258,7 @@ const ENGINES = `
 for (const [name, line] of Object.entries(LINES)) for (const call of ['shell', 'mcp'] as const) {
   test(`${name}, ${call}: a call that can change GitHub reads the status when it ends, and again for the new state`, () => {
     const o = run(`${ENGINES}
-      ps.startPrStatus();
+      start();
       const a = on('${name.split(' ')[0]}');
       app.stateOf(a).threadId = 't'; g.stateOf(a).sessionId = 'g1';
       await until(() => gh(a)?.stage === 'changes');
@@ -230,17 +267,17 @@ for (const [name, line] of Object.entries(LINES)) for (const call of ['shell', '
       ${line(call, 'end')} await until(() => asked().length === 2); await quiet();
       const old = gh(a).stage;
       github({ prs: { 'acme/web#4': ${JSON.stringify(ASKED)} } });
-      second.forEach((fn) => fn());
+      secondLook();
       await until(() => gh(a).stage === 'rereview');
-      emit({ running, old, asked: asked().length, timers: second.length });
+      emit({ running, old, asked: asked().length });
     `);
-    expect(o).toEqual({ running: 1, old: 'changes', asked: 3, timers: 1 });
+    expect(o).toEqual({ running: 1, old: 'changes', asked: 3 });
   });
 }
 
 test('the end of a turn reads the status, on every engine. A question in the middle of one, or a local command, does not', () => {
   const o = run(`${ENGINES}
-    ps.startPrStatus();
+    start();
     const ids = ['claude', 'codex', 'gemini'].map(on);
     await until(() => ids.every(gh));
     const seen = await Promise.all(ids.map(async (id) => {
@@ -260,35 +297,45 @@ test('the end of a turn reads the status, on every engine. A question in the mid
 test('the host merges or changes a pull request, and the owner opens a session', () => {
   const o = run(`
     const bus = await import('./server/bus.js');
-    ps.startPrStatus();
+    start();
     const a = make('a', 3), b = make('b', 4);
     await until(() => gh(a) && gh(b));
     const news = [];
     const step = async (fn) => { const n = asked().length; fn(); await quiet(); news.push(asked().slice(n)); };
     await step(() => bus.emitLocal('merge.done', { sessionId: a, pr: 3 }));
     await step(() => bus.emitLocal('merge.done', { sessionId: b })); // a local merge
-    await step(() => ps.notePrWrite({ owner: 'Acme', repo: 'web', number: 4 }));
-    await step(() => ps.prStatusOpened(a));
+    await step(() => prs.notePrWrite({ owner: 'Acme', repo: 'web', number: 4 }));
+    await step(() => act.noteOpened(a));
     skew = 20000;
-    await step(() => ps.prStatusOpened(a));
+    await step(() => act.noteOpened(a));
     emit(news);
   `);
   expect(o).toEqual([[['acme/web#3']], [], [['acme/web#4']], [], [['acme/web#3']]]);
 });
 
-test('a restricted session cannot make the host read in a loop', () => {
-  const o = run(`
-    ps.startPrStatus();
-    const a = make('a', 3);
+test('many calls in one turn give six reads and the one at its end, and the next turn starts again', () => {
+  const o = run(`${ENGINES}
+    start();
+    const a = on('claude');
     await until(() => gh(a));
-    st.getSession(a).profile = { id: 'p' };
-    for (let i = 0; i < 3; i++) { ps.noteGithubWrite(a); await quiet(); }
-    emit({ asked: asked().length, again: second.length });
+    const push = (i) => { cl.appendChat(a, { kind: 'tool-use', toolUseId: 'x' + i, name: 'Bash', input: { command: 'git push' } }); cl.appendChat(a, { kind: 'tool-result', toolUseId: 'x' + i, content: '' }); };
+    const from = asked().length, reads = () => asked().length - from;
+    st.setClaude(a, { state: 'working' });
+    for (let i = 0; i < 30; i++) push(i);
+    await quiet();
+    const together = [reads(), second.length];
+    for (let i = 30; i < 40; i++) { push(i); await Bun.sleep(300); }
+    secondLook(); await quiet();
+    const turn = reads();
+    st.setClaude(a, { state: 'idle' }); await quiet();
+    const end = reads();
+    push(40); await quiet();
+    emit({ together, turn, end, next: reads() });
   `);
-  expect(o).toEqual({ asked: 2, again: 1 });
+  expect(o).toEqual({ together: [1, 1], turn: 6, end: 7, next: 8 });
 });
 
-// ---- the link to the pull request of the branch ---------------------------------------------------------------------------
+// ---- the pull request that is found by the branch --------------------------------------------------------------------------
 
 const REPO = `
   const git = (dir, ...a) => Bun.spawnSync(['git', '-C', dir, ...a]);
@@ -300,7 +347,7 @@ const REPO = `
 `;
 const url = (n: number) => `https://github.com/acme/web/pull/${n}`;
 
-test('a session gets the pull request of its branch: the newest open one, of its own repository, that did not end before it started', () => {
+test('a session shows the pull request of its branch, and metadata.pr does not change: the newest open one, of its own repository, that did not end before it started', () => {
   const o = run(`${REPO}
     github({ prs: ${JSON.stringify(ALL)}, repos: {
       'acme/web': {
@@ -314,45 +361,82 @@ test('a session gets the pull request of its branch: the newest open one, of its
     st.getSession(guarded[0]).profile = { id: 'p' };
     st.patchSession(guarded[1], { metadata: { fork: { originGitDir: '/x' } } }, { host: true });
     const got = [on('feat/new'), on('feat/two'), on('feat/after')];
-    ps.startPrStatus();
+    start();
     await until(() => got.every(gh)); await quiet();
-    emit({ got: got.map((id) => [link(id), gh(id).stage]), none: none.map((id) => link(id) ?? null), kept: kept.map((id) => link(id) ?? null), guarded: guarded.map((id) => link(id) ?? null), looked: looked().flat().sort() });
+    emit({ got: got.map((id) => [gh(id).url, gh(id).stage, gh(id).branch, 'pr' in st.getSession(id).metadata]), none: [...none, ...guarded].flatMap((id) => wire(id).statuses), kept: kept.map((id) => [link(id) ?? null, gh(id)?.url ?? null, gh(id)?.branch ?? null]), looked: looked().flat().sort() });
   `);
-  expect(o.got).toEqual([[url(3), 'review'], [url(4), 'changes'], [url(8), 'closed']]);
-  expect(o.none).toEqual([null, null, null, null, null, null, null]);
-  expect(o.kept).toEqual([url(1), null, null]);
-  expect(o.guarded).toEqual([null, null]);
+  expect(o.got).toEqual([[url(3), 'review', 'feat/new', false], [url(4), 'changes', 'feat/two', false], [url(8), 'closed', 'feat/after', false]]);
+  expect(o.none).toEqual([]);
+  expect(o.kept).toEqual([[url(1), url(1), null], [null, null, null], [null, null, null]]);
   expect(o.looked).toEqual(['acme/web:feat/after', 'acme/web:feat/fork', 'acme/web:feat/new', 'acme/web:feat/none', 'acme/web:feat/old', 'acme/web:feat/two', 'acme/web:main']);
 });
 
-test('the agent opens a pull request: the link and the status come with the second look, when GitHub has it', () => {
+test('the agent opens a pull request: the status comes with the second look, when GitHub has it', () => {
   const o = run(`${REPO}
     const cl = await import('./server/claude.js');
     github({ prs: ${JSON.stringify(ALL)} });
-    ps.startPrStatus();
+    start();
     const a = on('feat/new');
     cl.appendChat(a, { kind: 'tool-use', toolUseId: 'x', name: 'Bash', input: { command: 'git push -u origin HEAD' } });
     cl.appendChat(a, { kind: 'tool-result', toolUseId: 'x', content: url(3) });
     await until(() => looked().length === 1); await quiet();
-    const first = link(a) ?? null;
+    const first = gh(a) ?? null;
     github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }] } } });
-    second.forEach((fn) => fn());
+    secondLook();
     await until(() => gh(a));
-    emit({ first, link: link(a), stage: gh(a).stage });
+    emit({ first, url: gh(a).url });
   `);
-  expect(o).toEqual({ first: null, link: url(3), stage: 'review' });
+  expect(o).toEqual({ first: null, url: url(3) });
 });
 
-test('a link that is set while GitHub answers is not changed', () => {
+test('metadata.pr wins over the pull request that was found, also while GitHub answers, and null turns the search off', () => {
   const o = run(`${REPO}
-    github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }] } } });
-    ps.startPrStatus();
+    github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }], 'feat/next': [{ url: url(4) }] } } });
+    start();
     const a = on('feat/new');
-    ps.refreshPrStatus(a);
     await until(() => looked().length === 1);
     st.patchSession(a, { metadata: { pr: url(1) } });
     await until(() => gh(a)); await quiet();
-    emit([link(a), gh(a).stage]);
+    const seen = [[link(a), gh(a).stage]];
+    const b = on('feat/new');
+    await until(() => gh(b));
+    st.patchSession(b, { metadata: { pr: url(6) } }); await until(() => gh(b)?.stage === 'approved');
+    seen.push([gh(b).stage, gh(b).branch ?? null]);
+    st.patchSession(b, { metadata: { pr: null } }); await quiet();
+    seen.push(wire(b).statuses);
+    const c = on('feat/new');
+    await until(() => gh(c));
+    st.patchSession(c, { metadata: { branch: 'feat/next' } }); await until(() => gh(c)?.stage === 'changes');
+    seen.push(gh(c).branch);
+    emit(seen);
   `);
-  expect(o).toEqual([url(1), 'draft']);
+  expect(o).toEqual([[url(1), 'draft'], ['approved', null], [], 'feat/next']);
+});
+
+test('a found pull request leaves Approve as it is for a branch, and it is still known after a start', () => {
+  const o = run(`${REPO}
+    const ra = await import('./server/lib/review-approval.ts');
+    github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(6) }] } } });
+    start();
+    const a = on('feat/new');
+    await until(() => gh(a));
+    st.flushState();
+    fs.rmSync(dir + '/asked'); fs.rmSync(dir + '/looked');
+    Bun.spawnSync(['bun', '--no-env-file', '-e', ${JSON.stringify("const p = await import('./server/pr-status.ts'); p.startPrStatus(); await Bun.sleep(2500); process.exit(0);")}], { cwd: process.cwd(), env: process.env });
+    emit({ ref: ra.prRefOf(st.getSession(a).metadata), state: wire(a).sessionState.reason, asked: asked(), looked: looked() });
+  `);
+  expect(o).toEqual({ ref: null, state: 'merge-ready', asked: [['acme/web#6']], looked: [] });
+});
+
+test('without an open pull request nothing is asked, for any time', () => {
+  const o = run(`${REPO}
+    github({ prs: ${JSON.stringify(ALL)} });
+    start();
+    on('feat/none'); make('m', 7); make('plain');
+    await until(() => looked().length && asked().length); await quiet();
+    const n = [asked().length, looked().length];
+    for (let h = 1; h < 6; h++) { skew = h * 3600000; slow(); await quiet(); }
+    emit([n, [asked().length, looked().length]]);
+  `);
+  expect(o).toEqual([[1, 1], [1, 1]]);
 });

@@ -745,9 +745,7 @@ function gapFill(sid, from = state.chatStale[sid] ?? lastSeq(state.chats[sid])) 
 export function setOpenSession(id) {
   if (state.openSessionId === (id || null)) return;
   state = { ...state, openSessionId: id || null };
-  if (!id) return;
-  const s = state.sessions.find((x) => x.id === id);
-  if (!s || s.metadata?.pr || s.metadata?.prNumber || s.metadata?.branch) api.post(`/sessions/${id}/opened`).catch(() => {});
+  if (id) api.post(`/sessions/${id}/opened`).catch(() => {});
 }
 
 export async function answerPermission(sessionId, requestId, behavior, message) {

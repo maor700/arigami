@@ -10,7 +10,7 @@ import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
 import type { PanelCard, PanelCards } from './panel-cards.js';
 import { prRefOf } from './lib/review-approval.js';
-import { GITHUB, onSourceChange, statusesForWire, toStore, type SessionStatus, type StatusInput, type StoredStatus } from './session-statuses.js';
+import { onSourceChange, statusesForWire, toStore, type SessionStatus, type StatusInput, type StoredStatus } from './session-statuses.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { STATE_SCHEMA } from './lib/state-schemas.js';
@@ -724,7 +724,7 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
   const waitingOn = md.waitingOn || null;
-  const gh = s.sourceStatuses?.[GITHUB];
+  const ready = Object.values(s.sourceStatuses || {}).find((x) => x.mergeReady);
   const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && live.approval?.open !== false
     && ((!!md.branch && md.branch !== md.base) || !!prRefOf(md));
   return sessionState({
@@ -749,7 +749,7 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
     approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
     waitsForReviewers: !!live.approval?.reviewers,
-    mergeReadyAt: gh?.pr?.yourMerge && !md.merged ? gh.at : null,
+    mergeReadyAt: ready && !md.merged ? ready.at : null,
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,
     ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),

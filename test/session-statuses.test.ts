@@ -39,3 +39,11 @@ test('the highest priority is first, and a source that is gone does not show', (
   expect(said).toEqual([SRC, SRC]);
   expect(statusesForWire(undefined)).toEqual([]);
 });
+
+test('only a built-in source can say that a merge is ready for the owner', () => {
+  declareStatuses(SRC, 'Builds', defs());
+  const said = { id: 'fine', mergeReady: true, at: 'T' };
+  expect(toStore(SRC, said)).toEqual({ id: 'fine', at: 'T' });
+  expect(toStore(GITHUB, { ...said, id: 'approved' })).toMatchObject({ mergeReady: true });
+  expect(toStore(GITHUB, { id: 'approved', mergeReady: false })).not.toHaveProperty('mergeReady');
+});

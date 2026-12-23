@@ -207,6 +207,7 @@ Domain events (payloads are frozen for v1):
 | event | payload |
 |---|---|
 | `session.created` | `{ sessionId, title, cwd, agent }` |
+| `session.activity` | `{ sessionId, kind, tool?, action? }` · needs the permission `events:session.activity` |
 | `listener.fired` | `{ listenerId, sessionId, type, summary }` |
 | `review.approved` | `{ sessionId, by, branch }` |
 | `merge.done` | `{ sessionId, branch, base, sha, strategy }` |
@@ -215,6 +216,10 @@ Domain events (payloads are frozen for v1):
 | `setup.done` | `{ capability, ok, owner }` |
 | `incident` | `{ sessionId, action, outcome }` |
 | `webhook.received` | `{ kind, customId, body }` |
+
+`session.activity` says that something can have changed outside: `kind` is `'outside'` (a command or an outside tool of the agent
+ended, with `tool` and `action`: `'command'` or `'mcp'`), `'turn-ended'` or `'opened'` (the owner opened the session). The command
+itself is not in it. It comes often, so wait a few seconds before you ask your service. On a host without it, `ctx.has('activity')` is false.
 
 A hook that throws is written to the extension's log and to the incident file —
 it never stops the host. A **gate** that throws or times out (5 min) **fails

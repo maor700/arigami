@@ -151,7 +151,7 @@ ownerState?     {stateId, at}   set by hand; a new turn clears it
 statuses        [{source, title, id, name, icon, color, priority, text?, url?, at, pr?}]   what GitHub and the extensions say, the highest
                 priority first (server/session-statuses.ts). `source` is 'github' or 'ext:<name>'. Kept as `sourceStatuses`, by source,
                 without the looks. `pr` (GitHub only): {number, stage, round, reached[], waitsFor, ci, conflict, yourMerge}. Of all these only
-                `pr.yourMerge` reaches `sessionState`: merge/merge-ready
+                `mergeReady` (from a built-in source only) reaches `sessionState`: merge/merge-ready. `pr.branch`: found by the branch, not linked
 finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
 brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
                 a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
@@ -159,7 +159,7 @@ brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id:
 
 ```
 POST   /__api/sessions/:id/seen              the owner opened it → clears `done`                       (a person)
-POST   /__api/sessions/:id/opened            the owner looks at it now → reads its GitHub status        (a person)
+POST   /__api/sessions/:id/opened            the owner looks at it now → session.activity 'opened'      (a person)
 POST   /__api/sessions/:id/outcome           {kind, stateId?, ask?, on?}                               (the session itself: turn_outcome)
 PUT    /__api/sessions/:id/state             {stateId|null} one of the owner's own states, until the next turn   (a person)
 POST   /__api/sessions/:id/title/auto        release the owner's name and write a new one              (a person)

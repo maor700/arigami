@@ -72,7 +72,8 @@ import {
   provisionChildWorktree,
 } from './git.js';
 import { mergeBranch, baseStatus, mergeMessage } from './merge.js';
-import * as prWatch from './pr-status.js';
+import { notePrWrite } from './pr-status.js';
+import { noteOpened } from './session-activity.js';
 import * as approval from './lib/review-approval.js';
 import fs from 'node:fs';
 
@@ -6761,7 +6762,7 @@ export async function handle(
           } else if (op === 'disable-auto') await gmod.disableAuto(owner, repo, num);
           else if (op === 'update-branch') await gmod.updateBranch(owner, repo, num, body.rebase === true);
           else await gmod.markReady(owner, repo, num);
-          prWatch.notePrWrite({ owner, repo, number: Number(num) });
+          notePrWrite({ owner, repo, number: Number(num) });
           return json(res, { ok: true });
         } catch (e) {
           return json(res, { error: (e as Error).message }, 502);
@@ -9603,7 +9604,7 @@ export async function handle(
       return json(res, { ok: true, seenAt: at });
     }
     if (sub === 'opened' && m === 'POST') {
-      prWatch.prStatusOpened(id);
+      noteOpened(id);
       return json(res, { ok: true });
     }
     if (sub === 'title/auto' && m === 'POST') {

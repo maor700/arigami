@@ -586,6 +586,9 @@ server.listen(cfg.port, cfg.bind, () => {
         .then((m: any) => m.startListenerScheduler())
         .catch((e: any) => console.error('[host] listener scheduler failed to start:', e?.message));
     });
+  import('./session-activity.js')
+    .then((m) => m.startActivity())
+    .catch((e: any) => console.error('[host] session activity failed to start:', e?.message));
   import('./pr-status.js')
     .then((m) => m.startPrStatus())
     .catch((e: any) => console.error('[host] pull request status failed to start:', e?.message));

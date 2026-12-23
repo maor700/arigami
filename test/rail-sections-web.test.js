@@ -189,13 +189,13 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
     await p.open(state({ sessions: [session('a'), session('d', { sessionState: { state: 'done', reason: 'turn-ended', since: '2026-01-01T10:00:00Z' } })] }));
     expect(p.writes()).toEqual([]);
     await p.click(row('d'));
-    expect(p.writes()).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
+    expect(p.writes().filter((c) => !c.path.endsWith('/opened'))).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
   });
 
-  test('the host hears that the owner opened a session that has a branch or a pull request', async () => {
-    await p.open(state({ sessions: [session('a'), session('b', { metadata: { branch: 'feat/x' } }), session('c', { metadata: { pr: 'https://github.com/acme/web/pull/3' } })] }));
-    for (const id of ['b', 'a', 'c']) await p.click(row(id));
-    expect(p.writes().map((c) => c.path)).toEqual(['/sessions/b/opened', '/sessions/c/opened']);
+  test('the host hears that the owner opened a session', async () => {
+    await p.open(state({ sessions: [session('a'), session('b')] }));
+    for (const id of ['b', 'a', 'b']) await p.click(row(id));
+    expect(p.writes().map((c) => c.path)).toEqual(['/sessions/b/opened', '/sessions/a/opened', '/sessions/b/opened']);
   });
 
   test('the home chat of an agent that is "done" counts as read on the page of the agent, and only in its home tab', async () => {

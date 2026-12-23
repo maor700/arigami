@@ -109,7 +109,8 @@ if (inFreshProcess(import.meta.url, 'rail behaviour')) {
       expect(rows()).toEqual(['kid', 'x']);
       p.forget();
       await p.click(folderHead('p1'));
-      expect(p.writes()).toEqual([]);
+      expect(p.writes()).toEqual([{ method: 'POST', path: '/sessions/boss/opened', body: {} }]);
+      p.forget();
       expect(location.hash).toBe('#/session/boss');
       expect(folderHead('p1').getAttribute('aria-current')).toBe('true');
       await p.click(folderHead('p1').querySelector('button[aria-expanded]'));
