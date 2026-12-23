@@ -130,7 +130,8 @@ stored. All the others are optional on the record, so an older host starts on th
 
 ```
 sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
-   state        screen | ask | approve | fail | work | wait | done | quiet, by priority. The first four wait for the owner
+   state        screen | ask | approve | fail | work | wait | done | finished | quiet, by priority. The first four wait for the owner
+                done = a new answer: it goes when the owner reads it. finished = all the work is done: it stays until the next message
    reason       a code the cockpit turns into a sentence (StateReason)
    stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
    subagent     {id, title}: the helper of the session that waits for the owner (sourceEvent 'subagent' for a helper the host
@@ -141,22 +142,26 @@ sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
                 its messages often need no decision, or got one on the service itself
                 a turn that ended: what the chat says (chatOutcome, sourceEvent 'chat') decides over what the agent declared;
                 until the chat is read, the declaration (or nothing: 'done' until seen) holds. While a turn runs, neither counts
-                merged work is completed: done/merged, also after the owner opened it, when a source says `completed` or the host merged
-                (`metadata.merged`). What needs the owner, a running turn and a chat that waits since the merge come first
-                an open pull request decides nothing here: its icon says where it is, and the chat says who acts. A branch that the
-                owner approved and that has no pull request: approve/merge-pending. A host up to 0.38 sends `merge` for it
+                only the chat can say `finished`. The agent's own "finished" is about its last request, so it gives done/answered.
+                With sessions of its own that still work, a session is not finished either
+                an own state of the group "done" stays like `finished`, set by hand or by the agent. The chat takes the agent's one
+                away only when it says that the session asks or waits
+                a pull request decides nothing here, also when it is merged: its icon says where it is, and the chat says who acts.
+                A branch that the owner approved and that has no pull request: approve/merge-pending. A host up to 0.38 sends `merge` for it
 titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
 outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
-chatOutcome?    {kind, ask?, on?, atSeq, at}   how the chat says the last turn ended (the background call of the name and the
-                summary reads it). atSeq = the end of that turn. A new turn, or the end of one, clears it. Shown like `outcome`:
-                `ask` or `on` is the line of the row. At the start of the host, sessions that are not archived, stand idle and
-                ended a turn in the last 7 days get the call for it, one after the other (not with ARIGAMI_BRIEF=0)
+chatOutcome?    {kind:'needs_answer'|'waiting'|'answered'|'finished', whole?, ask?, on?, atSeq, at}   how the chat says the last turn
+                ended (the background call of the name and the summary reads it). atSeq = the end of that turn. A new turn, or the end
+                of one, clears it. Shown like `outcome`: `ask` or `on` is the line of the row. `whole`: a `finished` about all the work
+                of the session. Without it (a host up to 0.38 wrote it), it counts as `answered`. At the start of the host, sessions
+                that are not archived, stand idle and ended a turn in the last 7 days get the call for it, one after the other (not
+                with ARIGAMI_BRIEF=0)
 ownerState?     {stateId, at}   set by hand; a new turn clears it
 statuses        [{source, title, id, name, icon, color, priority, text?, url?, at, pr?}]   what GitHub and the extensions say, the highest
                 priority first (server/session-statuses.ts). `source` is 'github' or 'ext:<name>'. Kept as `sourceStatuses`, by source,
                 without the looks. `pr` (GitHub only): {number, stage, round, reached[], waitsFor, ci, conflict, yourMerge, branch?}.
                 `branch`: found by the branch, not linked
-finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt, and always for merged work
+finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt. 'finished' stays, and its name is bold for that time
 brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
                 a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
 ```
@@ -274,9 +279,14 @@ changes only when the model says that the goal did. A failed call changes nothin
 
 When a turn ended since the last call, the same call also says where it stands for the owner (`chatOutcome`): `needs_answer` with
 `ask` when the last agent message asks the owner to choose, decide, approve or reply; `waiting` with `on` when it waits for something
-else; or `finished`. These rules are fixed in the code, not a block of the owner, because the state reads them. When nothing new is
-there to name or to summarize, the call asks only this, with the prose of the last turn. The answer counts only while that turn is
-still the last one.
+else; `answered` when the agent answered and the work of the session is still open; or `finished` when nothing of the whole goal is
+left. These rules are fixed in the code, not a block of the owner, because the state reads them. When nothing new is there to name or
+to summarize, the call asks only this, with the last summary and the prose of the last turn, and the model first writes the goal and
+what is left of it. The answer counts only while that turn is still the last one.
+
+A wrong `finished` is the worst mistake, so the host takes the safe side: `finished` counts as `answered` when the same answer names
+something that is left, or when the call held only the last turn of a longer chat and no summary. A `needs_answer` without a question
+counts as `answered`, unless the agent itself said that it asked.
 
 An edit of a message takes out the summary that covers what was cut off, and the next call writes it from the start. Each version of
 the message keeps its own summary, its own declared outcome and what its chat said, and a flip brings them back. An answer that read a cut-off part is dropped.

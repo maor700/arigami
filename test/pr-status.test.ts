@@ -77,7 +77,7 @@ function run(body: string, github: unknown = { prs: ALL }): any {
   return r.out[0];
 }
 
-test('many sessions, one query: each gets the stage of its pull request, and only a merged one completes its session', () => {
+test('many sessions, one query: each gets the stage of its pull request, and none of them sets the state of its session', () => {
   const o = run(`
     const old = make('old', 3);
     start();
@@ -85,14 +85,12 @@ test('many sessions, one query: each gets the stage of its pull request, and onl
     const plain = make('plain');
     const first = gh(ids[0]) ?? null;
     await until(() => [old, ...ids].every(gh));
-    emit({ first, asked: asked(), stages: ids.map((id) => [gh(id).stage, gh(id).round, wire(id).sessionState.state]), plain: wire(plain).statuses,
-      merged: wire(ids[5]).sessionState, keys: 'sourceStatuses' in wire(old), line: wire(old).statuses[0] });
+    emit({ first, asked: asked(), stages: ids.map((id) => [gh(id).stage, gh(id).round, wire(id).sessionState.state]), plain: wire(plain).statuses, keys: 'sourceStatuses' in wire(old), line: wire(old).statuses[0] });
   `);
   expect(o.first).toBeNull();
   expect(o.asked).toHaveLength(1);
   expect(o.asked[0].sort()).toEqual(Object.keys(ALL).sort());
-  expect(o.stages).toEqual([['draft', 0, 'quiet'], ['opened', 0, 'quiet'], ['changes', 0, 'quiet'], ['rereview', 2, 'quiet'], ['approved', 2, 'quiet'], ['merged', 0, 'done'], ['closed', 0, 'quiet']]);
-  expect(o.merged).toMatchObject({ state: 'done', reason: 'merged', since: '2026-01-08T10:00:00Z' });
+  expect(o.stages).toEqual([['draft', 0, 'quiet'], ['opened', 0, 'quiet'], ['changes', 0, 'quiet'], ['rereview', 2, 'quiet'], ['approved', 2, 'quiet'], ['merged', 0, 'quiet'], ['closed', 0, 'quiet']]);
   expect(o.plain).toEqual([]);
   expect(o.keys).toBe(false);
   expect(o.line).toMatchObject({ source: 'github', title: 'GitHub', id: 'review', color: 'warn', url: 'https://github.com/acme/web/pull/3', at: '2026-01-02T10:00:00Z' });

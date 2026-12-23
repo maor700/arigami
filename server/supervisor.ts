@@ -68,8 +68,8 @@ export interface SessionView {
   escalated?: boolean;
   escalatedReason?: string;
 
-  /** Nobody owes anything now: the work is merged, the chat says that it waits, or an approved pull request goes its way. */
-  rests?: 'completed' | 'waiting' | 'approved' | null;
+  /** Nobody owes anything now: the chat says that it waits or that all the work is done, or an approved pull request goes its way. */
+  rests?: 'waiting' | 'finished' | 'approved' | null;
 
   // --- orchestration
   master?: string | null; // metadata.master — this session owes that one a report

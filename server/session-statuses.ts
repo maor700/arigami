@@ -23,11 +23,6 @@ export interface StatusInput {
   at?: string;
   /** Only the GitHub source has it. */
   pr?: PrStatus;
-  /**
-   * true: the work of the session is merged, so the session is completed. false: it is not, and this source shows where it is.
-   * Absent: the source does not know. An extension cannot say it.
-   */
-  completed?: boolean;
 }
 export type StoredStatus = StatusInput & { at: string };
 export type SessionStatus = StoredStatus & { source: string; title: string } & Omit<StatusDef, 'id'>;
@@ -77,7 +72,7 @@ export function toStore(source: string, input: StatusInput, had?: StoredStatus):
   const text = String(input.text ?? '').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, TEXT_MAX);
   const url = cleanUrl(input.url);
   const at = input.at || (had?.id === id ? had.at : new Date().toISOString());
-  return { id, ...(text ? { text } : {}), ...(url ? { url } : {}), at, ...(input.pr ? { pr: input.pr } : {}), ...(typeof input.completed === 'boolean' && !source.startsWith('ext:') ? { completed: input.completed } : {}) };
+  return { id, ...(text ? { text } : {}), ...(url ? { url } : {}), at, ...(input.pr ? { pr: input.pr } : {}) };
 }
 
 /** The statuses of a session as the cockpit gets them, the highest priority first. */

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { broadcast as busBroadcast, emitLocal, subscribe } from './bus.js';
 import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — no cycle
-import { KIND_OF_GROUP, sessionState, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
+import { sessionState, turnKind, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
 import { factsOf, forgetFacts } from './session-facts.js';
 import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
@@ -720,31 +720,18 @@ export function subagentsOf(s: Session): Subagent[] {
   return sortHelpers([...withAsking(native, s.claude?.state === 'awaiting-input' ? asking || null : null), ...host.map((c) => fromHostRun(c, sessionStateOf(c)))]);
 }
 
-/** When the work of the session was merged: a source says so, or the host did it. */
-export function mergedAt(s: Session): string | null {
-  const said = Object.values(s.sourceStatuses || {});
-  const done = said.find((x) => x.completed);
-  if (done) return done.at;
-  const merged = s.metadata?.merged as { at?: string } | null | undefined;
-  if (!merged) return null;
-  const at = String(merged.at || s.updatedAt);
-  // The session went on with the next pull request.
-  return said.some((x) => x.completed === false && Date.parse(x.at) > Date.parse(at)) ? null : at;
-}
-
 /** When the owner approved, if nothing but the merge is left. A session with a pull request shows that on the pull request. */
 export function mergeLeftSince(s: Session): string | null {
   const md = (s.metadata || {}) as Record<string, any>;
   const left = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && factsOf(s.id).approval?.current !== false
-    && !!md.branch && md.branch !== md.base && !prRefOf(md) && !Object.values(s.sourceStatuses || {}).some((x) => x.completed !== undefined);
+    && !!md.branch && md.branch !== md.base && !prRefOf(md) && !Object.values(s.sourceStatuses || {}).some((x) => x.pr);
   return left ? String(md.review.at || s.updatedAt) : null;
 }
 
-/** The chat of the last turn says that something else must happen first. */
-export function saysItWaits(s: Session): boolean {
-  if (s.chatOutcome) return s.chatOutcome.kind === 'waiting';
-  const group = s.outcome?.stateId ? groupOf(s.outcome.stateId) : null;
-  return (group ? KIND_OF_GROUP[group] : s.outcome?.kind) === 'waiting';
+/** The last turn left nothing to do for now: it waits for something, or all the work is done. */
+export function restsAs(s: Session): 'waiting' | 'finished' | null {
+  const kind = turnKind(s.outcome, s.chatOutcome, groupOf)?.kind;
+  return kind === 'waiting' || kind === 'finished' ? kind : null;
 }
 
 export function sessionStateOf(s: Session, depth = 0): SessionState {
@@ -772,7 +759,6 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     setupRequest: s.claude?.setupRequest,
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
     approvedAt: mergeLeftSince(s),
-    mergedAt: mergedAt(s),
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,
     ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),

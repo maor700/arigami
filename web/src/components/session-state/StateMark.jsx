@@ -1,11 +1,11 @@
-import { CircleAlert, CircleCheck, CircleDashed, CircleDotDashed, CirclePause, Clock, Eye, Flag, GitMerge, MessageCircleQuestionMark, Monitor, Phone, Send, ShieldQuestionMark, Star, UserRound } from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleDashed, CircleDotDashed, CirclePause, Clock, Eye, Flag, GitMerge, MessageCircleQuestionMark, MessageSquareText, Monitor, Phone, Send, ShieldQuestionMark, Star, UserRound } from 'lucide-react';
 import { useStoreValue } from '../../lib/store.js';
 import { useT } from '../../lib/i18n.js';
 import Ago from './Ago.jsx';
 import { lookOf, reasonText } from './look.js';
 
 // The closed list of icon names (server/own-states.ts ICONS).
-export const STATE_ICONS = { screen: Monitor, ask: MessageCircleQuestionMark, approve: ShieldQuestionMark, merge: GitMerge, fail: CircleAlert, work: CircleDashed, wait: CircleDotDashed, done: CircleCheck, clock: Clock, pause: CirclePause, eye: Eye, send: Send, phone: Phone, user: UserRound, flag: Flag, star: Star };
+export const STATE_ICONS = { screen: Monitor, ask: MessageCircleQuestionMark, approve: ShieldQuestionMark, merge: GitMerge, fail: CircleAlert, work: CircleDashed, wait: CircleDotDashed, answer: MessageSquareText, done: CircleCheck, clock: Clock, pause: CirclePause, eye: Eye, send: Send, phone: Phone, user: UserRound, flag: Flag, star: Star };
 
 /** The bare icon, in the text colour. `spin`: the session works now. */
 export function StateGlyph({ icon, spin = false, className = 'size-4' }) {

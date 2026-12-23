@@ -4,7 +4,7 @@
 import { classify, type SessionView, type Thresholds } from './supervisor.js';
 
 /** By priority: when two apply, the first one shows. */
-export const STATE_ORDER = ['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'quiet'] as const;
+export const STATE_ORDER = ['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'finished', 'quiet'] as const;
 export type StateName = (typeof STATE_ORDER)[number];
 export type StateGroup = 'need' | 'progress' | 'done';
 
@@ -19,13 +19,13 @@ export type StateReason =
   | 'turn-failed' | 'limit' | 'auth' | 'process-died' | 'escalated'
   | 'turn' | 'queued' | 'recovering'
   | 'declared' | 'sessions' | 'slot'
-  | 'finished' | 'turn-ended' | 'merged'
+  | 'answered' | 'turn-ended' | 'finished'
   | 'owner'
   | 'idle' | 'archived';
 
 export type StateEvent =
   | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'credential-request' | 'budget'
-  | 'review-approved' | 'merge' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
+  | 'review-approved' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
   | 'turn-outcome' | 'chat' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'subagent' | 'none';
 
 export interface SessionState {
@@ -40,7 +40,10 @@ export interface SessionState {
   subagent?: { id: string; title: string };
 }
 
+/** How the agent says its turn ended. */
 export type OutcomeKind = 'needs_answer' | 'waiting' | 'finished';
+/** How the chat says it. answered: the agent answered, and the work of the session is still open. finished: nothing of it is left. */
+export type ChatKind = OutcomeKind | 'answered';
 export interface TurnOutcome {
   kind: OutcomeKind;
   stateId?: string;
@@ -50,7 +53,9 @@ export interface TurnOutcome {
 }
 /** How the chat says the last turn ended, read by the background call. `atSeq`: the end of the turn it read. */
 export interface ChatOutcome {
-  kind: OutcomeKind;
+  kind: ChatKind;
+  /** With `finished`: it is about all the work of the session. A host up to 0.38 did not write it, and meant the last request. */
+  whole?: true;
   ask?: string;
   on?: string;
   atSeq: number;
@@ -72,8 +77,6 @@ export interface StateFacts {
   credential?: { kind: 'sign-in' | 'vault'; at?: string | null } | null;
   /** The owner approved a branch that has no pull request, and the merge is theirs to press. */
   approvedAt?: string | null;
-  /** The work of the session is merged. */
-  mergedAt?: string | null;
   /** The host itself will act on a dead process, a dead login or an empty account pool. */
   recovers?: boolean;
   errorAt?: string | null;
@@ -101,10 +104,23 @@ export interface StateFacts {
 /** The group of one of the owner's states, or null when it no longer exists. */
 export type GroupOf = (stateId: string) => StateGroup | null;
 
-const BY_GROUP: Record<StateGroup, StateName> = { need: 'ask', progress: 'wait', done: 'done' };
-const BY_KIND: Record<OutcomeKind, StateName> = { needs_answer: 'ask', waiting: 'wait', finished: 'done' };
-const KIND_REASON: Record<OutcomeKind, StateReason> = { needs_answer: 'needs-answer', waiting: 'declared', finished: 'finished' };
+const BY_GROUP: Record<StateGroup, StateName> = { need: 'ask', progress: 'wait', done: 'finished' };
+const BY_KIND: Record<ChatKind, StateName> = { needs_answer: 'ask', waiting: 'wait', answered: 'done', finished: 'finished' };
+const KIND_REASON: Record<ChatKind, StateReason> = { needs_answer: 'needs-answer', waiting: 'declared', answered: 'answered', finished: 'finished' };
 export const KIND_OF_GROUP: Record<StateGroup, OutcomeKind> = { need: 'needs_answer', progress: 'waiting', done: 'finished' };
+
+/**
+ * How the last turn ended. The chat decides, and until it is read the agent's declaration holds. An agent says "finished" about
+ * its last request, so by itself that is only an answer. One of the owner's own states stays where the chat does not deny it.
+ */
+export function turnKind(said: TurnOutcome | null | undefined, chat: ChatOutcome | null | undefined, groupOf: GroupOf): { kind: ChatKind; by: 'chat' | 'agent'; stateId?: string } | null {
+  const heard = chat && (chat.kind === 'finished' && !chat.whole ? 'answered' : chat.kind);
+  const group = said?.stateId ? groupOf(said.stateId) : null;
+  const kind = said && (group ? KIND_OF_GROUP[group] : said.kind);
+  if (group && kind && (!heard || heard === kind || (heard === 'answered' && kind === 'finished'))) return { kind, by: 'agent', stateId: said!.stateId };
+  if (heard && (heard !== kind || heard === 'finished')) return { kind: heard, by: 'chat' };
+  return kind ? { kind: kind === 'finished' ? 'answered' : kind, by: 'agent' } : null;
+}
 
 /** request_action without a kind is a question. With one it names the action that waits: "send-email", "review", "outbound". */
 const cardAsks = (kind: string | null | undefined): boolean => !kind || kind === 'call-question';
@@ -154,28 +170,19 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   else if (f.playsNext) add('work', 'queued', null, 'queue');
   if (f.heldTurnAt && !running) add('wait', 'slot', f.heldTurnAt, 'queue');
 
-  // A session can go on after its merge. What a turn from before the merge said is over, unless it asks the owner.
-  const over = !!f.mergedAt && !(f.finishedAt && Date.parse(f.finishedAt) > Date.parse(f.mergedAt));
-  const unseen = !over && !!f.finishedAt && !(f.seenAt && f.seenAt >= f.finishedAt);
-  // A declaration says how the turn ended, so it counts only once the turn did.
-  const said = running ? null : f.outcome;
-  const heard = running ? null : f.chatOutcome;
-  const group = said?.stateId ? groupOf(said.stateId) : null;
-  const saidKind = said && (group ? KIND_OF_GROUP[group] : said.kind);
-  // The chat decides. The agent's own declaration stays only where it agrees, because it can name one of the owner's states.
-  if (heard && heard.kind !== saidKind) {
-    if (heard.kind === 'needs_answer' || (heard.kind === 'waiting' ? !over : unseen)) add(BY_KIND[heard.kind], KIND_REASON[heard.kind], f.finishedAt, 'chat');
-  } else if (said) {
-    const state = group ? BY_GROUP[group] : BY_KIND[said.kind];
-    if (state === 'ask' || (state === 'wait' ? !over : unseen)) add(state, KIND_REASON[saidKind!], f.finishedAt, 'turn-outcome', group ? said.stateId : undefined);
+  const unseen = !!f.finishedAt && !(f.seenAt && f.seenAt >= f.finishedAt);
+  const ownsWork = v.hasLiveChildren || (!!v.waitingOn && !v.waitingOnChildGone);
+  // How the turn ended counts only once it did.
+  const last = running ? null : turnKind(f.outcome, f.chatOutcome, groupOf);
+  if (last) {
+    // With sessions that still work, something is left.
+    const kind = last.kind === 'finished' && ownsWork ? 'answered' : last.kind;
+    if (kind !== 'answered' || unseen) add(BY_KIND[kind], KIND_REASON[kind], f.finishedAt, last.by === 'chat' ? 'chat' : 'turn-outcome', last.stateId);
   } else if (unseen && !running) add('done', 'turn-ended', f.finishedAt, 'turn-end');
 
-  if (f.mergedAt) add('done', 'merged', f.mergedAt, 'merge');
-
-  // A manager that answered the owner is "done" until they read it, and goes back to "waits for its sessions" after.
-  const saidFinished = found.some((x) => x.state === 'done' && x.reason === 'finished');
-  const ownsWork = v.hasLiveChildren || (!!v.waitingOn && !v.waitingOnChildGone);
-  if (ownsWork && !running && !saidFinished) add('wait', 'sessions', v.waitingOn?.since, 'child-session');
+  // A manager that answered the owner has a new answer until they read it, and goes back to "waits for its sessions" after.
+  const answered = found.some((x) => x.reason === 'answered');
+  if (ownsWork && !running && !answered) add('wait', 'sessions', v.waitingOn?.since, 'child-session');
 
   const best = STATE_ORDER.map((s) => found.find((x) => x.state === s)).find(Boolean);
   const manual = f.ownerState ? groupOf(f.ownerState.stateId) : null;

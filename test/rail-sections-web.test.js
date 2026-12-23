@@ -192,6 +192,18 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
     expect(p.writes().filter((c) => !c.path.endsWith('/opened'))).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
   });
 
+  test('"finished" is bold until the owner opens the session, and its word stays', async () => {
+    const ended = { sessionState: { state: 'finished', reason: 'finished', since: '2026-01-01T10:00:00Z' }, finishedAt: '2026-01-01T10:00:00Z' };
+    const bold = () => row('d').querySelector('[data-row-title]').className.includes('font-semibold');
+    await p.open(state({ sessions: [session('a'), session('d', ended)] }));
+    expect([bold(), row('d').textContent.includes('Finished')]).toEqual([true, true]);
+    await p.click(row('d'));
+    const seen = () => p.writes().filter((c) => c.path === '/sessions/d/seen').length;
+    expect(seen()).toBe(1);
+    await p.pushSession(session('d', { ...ended, seenAt: '2026-01-01T10:05:00Z' }));
+    expect([bold(), row('d').textContent.includes('Finished'), seen()]).toEqual([false, true, 1]);
+  });
+
   test('the host hears that the owner opened a session', async () => {
     await p.open(state({ sessions: [session('a'), session('b')] }));
     for (const id of ['b', 'a', 'b']) await p.click(row(id));

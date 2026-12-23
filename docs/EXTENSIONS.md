@@ -279,8 +279,6 @@ host. Nothing that the agent says changes it. The rules for a source, this one o
   opened the session. The source decides if that is about its service, and reads it again.
 * Read in the background, and use as little of the service as you can. GitHub's status shares one query with the `github-pr`
   listeners, slows down for a quiet pull request and as the quota goes down, and stops at 1000 points so that agents can work.
-* A source says with `completed` if the work of the session is merged. Then the session is "Completed". Only a built-in source can
-  say it: from an extension it is dropped.
 
 A status never counts as "waiting for you". The state of a session says who acts now, and a status says where the work is.
 

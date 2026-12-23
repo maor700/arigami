@@ -1,4 +1,4 @@
-// The state of a session that the owner approved here, and of one whose work is merged. A pull request says itself where it is.
+// The state of a session that the owner approved here. A pull request says itself where it is, and a merge sets no state.
 import { test, expect } from 'bun:test';
 import path from 'node:path';
 import recorded from './fixtures/github/pr-stages.json';
@@ -30,7 +30,7 @@ function run(body: string): any {
     // what the record holds when the host starts: an approval from before the push, and what the chat said after it
     const make = (metadata, kind = 'waiting') => {
       const id = st.createSession({ title: 'x', cwd: process.env.ARIGAMI_DIR, metadata: { branch: 'feat/x', base: 'main', review: { state: 'approved', at }, ...metadata } }).id;
-      st.setStanding(id, { finishedAt: at, chatOutcome: { kind, atSeq: 1, at } });
+      st.setStanding(id, { finishedAt: at, chatOutcome: { kind, whole: kind === 'finished' || undefined, atSeq: 1, at } });
       return id;
     };
     const mark = (id) => { const s = st.toWireSession(st.getSession(id)).sessionState; return s.state + ':' + s.reason; };
@@ -39,7 +39,7 @@ function run(body: string): any {
   return r.out[0];
 }
 
-test('an approval from before the push: a session with a pull request shows what its chat says, and a merged one is completed', () => {
+test('an approval from before the push: a session with a pull request shows what its chat says, also when it is merged', () => {
   const o = run(`
     const ids = names.map((_, i) => make({ pr: url(i + 1) }));
     const before = ids.map(mark);
@@ -50,7 +50,7 @@ test('an approval from before the push: a session with a pull request shows what
     emit({ waits, before, after: Object.fromEntries(names.map((n, i) => [n, mark(ids[i])])), asks: mark(make({ pr: url(4) }, 'needs_answer')) });
   `);
   expect(new Set(o.before)).toEqual(new Set(['wait:declared']));
-  expect(o.after).toEqual(Object.fromEntries(Object.keys(ANSWERS).map((n) => [n, n === 'merged' ? 'done:merged' : 'wait:declared'])));
+  expect(o.after).toEqual(Object.fromEntries(Object.keys(ANSWERS).map((n) => [n, 'wait:declared'])));
   expect(o.asks).toBe('ask:needs-answer');
   expect(o.waits).toEqual([]);
 });
@@ -58,37 +58,33 @@ test('an approval from before the push: a session with a pull request shows what
 test('no pull request: the merge is left. One that was found by the branch says it itself, now and after the next start', () => {
   const o = run(`
     const none = make({}), found = make({});
-    const stage = (n) => ({ id: 'changes', url: url(n), pr: { number: n, url: url(n), stage: 'changes', branch: 'feat/x' }, completed: false });
+    const stage = (n) => ({ id: 'changes', url: url(n), pr: { number: n, url: url(n), stage: 'changes', branch: 'feat/x' } });
     const before = mark(found);
     st.setSessionStatus(found, 'github', stage(4));
     const after = mark(found);
     st.flushState();
     const kept = JSON.parse(await Bun.file(process.env.ARIGAMI_STATE_FILE).text());
-    emit({ none: mark(none), before, after, kept: JSON.stringify(kept).includes('"completed":false'), link: 'pr' in st.getSession(found).metadata });
+    emit({ none: mark(none), before, after, kept: JSON.stringify(kept).includes('"branch":"feat/x"}'), link: 'pr' in st.getSession(found).metadata });
   `);
   expect(o).toEqual({ none: 'approve:merge-pending', before: 'approve:merge-pending', after: 'wait:declared', kept: true, link: false });
 });
 
-test('merged here: completed also after the owner opened it, until a turn after the merge waits or the next pull request comes', () => {
+test('a merge sets no state: a merged session shows what its chat says, before and after the owner reads it', () => {
   const o = run(`
-    const t = (h) => '2026-01-01T' + h + ':00:00.000Z';
-    const id = make({ merged: { at: t(10) } });
-    const out = [mark(id)];
-    const now = (patch) => { st.setStanding(id, patch); out.push(mark(id)); };
-    now({ seenAt: t(11) });
-    now({ finishedAt: t(12), chatOutcome: { kind: 'waiting', atSeq: 2, at: t(12) } });
-    now({ finishedAt: t(13), chatOutcome: { kind: 'finished', atSeq: 3, at: t(13) } });
-    now({ seenAt: t(14) });
-    st.setSessionStatus(id, 'github', { id: 'review', at: t(15), url: url(3), completed: false });
-    out.push(mark(id));
-    st.setSessionStatus(id, 'github', { id: 'merged', at: t(16), url: url(3), completed: true });
-    out.push(mark(id));
+    const out = {};
+    for (const kind of ['answered', 'finished', 'waiting']) {
+      const id = make({ merged: { at: '2026-01-01T10:00:00.000Z' } }, kind);
+      st.setSessionStatus(id, 'github', { id: 'merged', at, url: url(7), pr: { number: 7, url: url(7), stage: 'merged' } });
+      out[kind] = [mark(id)];
+      st.setStanding(id, { seenAt: '2026-01-01T11:00:00.000Z' });
+      out[kind].push(mark(id));
+    }
     emit(out);
   `);
-  expect(o).toEqual(['done:merged', 'done:merged', 'wait:declared', 'done:finished', 'done:merged', 'quiet:idle', 'done:merged']);
+  expect(o).toEqual({ answered: ['done:answered', 'quiet:idle'], finished: ['finished:finished', 'finished:finished'], waiting: ['wait:declared', 'wait:declared'] });
 });
 
-test('the supervisor sends no stall nudge to a worker that waits, is completed or was approved', () => {
+test('the supervisor sends no stall nudge to a worker that waits, is finished or was approved', () => {
   const o = run(`
     const { classify, DEFAULT_THRESHOLDS } = await import('./server/supervisor.ts');
     const claude = await import('./server/claude.js');
@@ -96,22 +92,23 @@ test('the supervisor sends no stall nudge to a worker that waits, is completed o
       const id = make({ master: 'm', review: null, ...metadata }, kind);
       claude.appendChat(id, { kind: 'user', text: 'q' });
       claude.appendChat(id, { kind: 'result', text: '' });
-      st.setStanding(id, { finishedAt: at, chatOutcome: { kind, atSeq: 1, at } });
+      st.setStanding(id, { finishedAt: at, chatOutcome: { kind, whole: kind === 'finished' || undefined, atSeq: 1, at } });
       if (stored) st.setSessionStatus(id, 'github', stored);
       const c = classify(sup.viewOf(st.getSession(id)), { ...DEFAULT_THRESHOLDS, now: Date.now() + 86_400_000 });
       return c.state + ':' + c.reason;
     };
+    const approved = { review: { state: 'approved', at } }, opened = { id: 'opened', pr: { number: 2, url: url(2), stage: 'opened' } };
     emit({
-      nobodyWaits: worker({}, 'finished').split(':')[0],
-      openPr: worker({ pr: url(2) }, 'finished', { id: 'opened', completed: false }).split(':')[0],
-      waits: worker({ pr: url(3) }, 'waiting', { id: 'review', completed: false }),
-      mergedOnGitHub: worker({ pr: url(7) }, 'finished', { id: 'merged', completed: true }),
-      mergedHere: worker({ merged: { at } }, 'finished'),
-      approvedPr: worker({ pr: url(2), review: { state: 'approved', at } }, 'finished', { id: 'opened', completed: false }),
-      approvedBranch: worker({ review: { state: 'approved', at } }, 'finished').split(':')[0],
+      nobodyWaits: worker({}, 'answered').split(':')[0],
+      openPr: worker({ pr: url(2) }, 'answered', opened).split(':')[0],
+      mergedHere: worker({ merged: { at } }, 'answered').split(':')[0],
+      waits: worker({ pr: url(2) }, 'waiting', opened),
+      finished: worker({}, 'finished'),
+      approvedPr: worker({ pr: url(2), ...approved }, 'answered', opened),
+      approvedBranch: worker(approved, 'answered').split(':')[0],
     });
   `);
-  expect(o).toEqual({ nobodyWaits: 'STALLED', openPr: 'STALLED', waits: 'IDLE_OK:waiting', mergedOnGitHub: 'IDLE_OK:completed', mergedHere: 'IDLE_OK:completed', approvedPr: 'IDLE_OK:approved', approvedBranch: 'WAITING_HUMAN' });
+  expect(o).toEqual({ nobodyWaits: 'STALLED', openPr: 'STALLED', mergedHere: 'STALLED', waits: 'IDLE_OK:waiting', finished: 'IDLE_OK:finished', approvedPr: 'IDLE_OK:approved', approvedBranch: 'WAITING_HUMAN' });
 });
 
 test('what the owner changed for the state "merge" of an older host is dropped, and an own state with the icon "merge" stays', () => {
@@ -123,5 +120,5 @@ test('what the owner changed for the state "merge" of an older host is dropped, 
     const list = own.listStates();
     emit({ ids: list.map((s) => s.id), mine: list.find((s) => s.id === 'own_1'), done: list.find((s) => s.id === 'done').name });
   `);
-  expect(o).toEqual({ ids: ['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'own_1'], mine: { id: 'own_1', name: 'In the shop', icon: 'merge', color: 'merge', group: 'progress' }, done: 'In' });
+  expect(o).toEqual({ ids: ['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'finished', 'own_1'], mine: { id: 'own_1', name: 'In the shop', icon: 'merge', color: 'merge', group: 'progress' }, done: 'In' });
 });
