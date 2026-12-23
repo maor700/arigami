@@ -7,7 +7,7 @@ import { buildPrBatchQuery, parsePrBatch, PR_FRAGMENT, type PrBatchResult, type 
 
 /** `events`: with what a listener needs. That costs about ten times more than the status alone. */
 export type PrAsk = PrTarget & { events?: boolean };
-export type PrRead = PrBatchResult<any> | { err: { kind: 'transient'; message: string } };
+export type PrRead = PrBatchResult<any>;
 
 let tell: (t: PrTarget, r: PrRead, viewer: string | null) => void = () => {};
 export function onPrRead(fn: typeof tell): void { tell = fn; }

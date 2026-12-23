@@ -37,7 +37,7 @@ const SETUP = `
   globalThis.setInterval = (fn, ms) => { every.push({ fn, ms }); return { unref() {} }; };
   const hold = (list, fn) => { list.push(fn); return { unref() {}, fn }; };
   globalThis.setTimeout = (fn, ms, ...a) => {
-    if (ms === 15000) return hold(later, fn);
+    if (ms === 15000 || ms === 300000) return hold(later, fn);
     if (String(fn).includes('refresh(id)')) return ms === 7000 ? hold(second, fn) : realTimeout(fn, ms ? 60 : 0);
     return realTimeout(fn, ms === 500 ? 50 : ms, ...a);
   };
@@ -439,4 +439,18 @@ test('without an open pull request nothing is asked, for any time', () => {
     emit([n, [asked().length, looked().length]]);
   `);
   expect(o).toEqual([[1, 1], [1, 1]]);
+});
+
+test('GitHub does not answer when the host looks for the pull request of a branch: it looks again by itself', () => {
+  const o = run(`${REPO}
+    github({ down: true, prs: {} });
+    start();
+    const a = on('feat/new');
+    await until(() => later.length === 1);
+    github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }] } } });
+    later[0]();
+    await until(() => gh(a));
+    emit([gh(a).url, later.length]);
+  `);
+  expect(o).toEqual([url(3), 1]);
 });

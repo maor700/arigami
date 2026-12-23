@@ -97,7 +97,10 @@ async function find(ids: string[]): Promise<void> {
   const { query, vars } = buildBranchQuery(targets);
   const res = await ghGraphql(query, vars);
   budget.spend(Number(res.data?.data?.rateLimit?.cost) || 1);
-  if (!res.ok) return;
+  if (!res.ok) {
+    setTimeout(() => { for (const t of targets) unlinked.add(t.id); plan(GATHER_MS); }, BRANCH_MS).unref?.();
+    return;
+  }
   noteGhRate(rateOf(res.data?.data));
   targets.forEach((t, i) => {
     const s = getSession(t.id);
