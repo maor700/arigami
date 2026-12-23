@@ -18,7 +18,7 @@ if (inFreshProcess(import.meta.url, 'the header and the side of a session')) {
   const project = () => [
     session('pm', { sortOrder: 0, folderId: 'f1' }),
     session('a', { sortOrder: 1, folderId: 'f1', metadata: { master: 'pm' }, ...state('ask'), outcome: { kind: 'needs_answer', ask: 'Which one?' } }),
-    session('b', { sortOrder: 2, folderId: 'f1', metadata: { master: 'pm', branch: 'feat/b' }, ...state('merge') }),
+    session('b', { sortOrder: 2, folderId: 'f1', metadata: { master: 'pm', branch: 'feat/b' }, sessionState: { state: 'approve', reason: 'merge-pending', since: '2026-01-01T10:00:00Z' } }),
   ];
   const open = (extra = {}) => p.open({ hash: '#/session/a', sessions: [session('a', { sortOrder: 0 }), session('b', { sortOrder: 1 })], ...extra });
   const pool = (id) => p.$(`[data-pool-session="${id}"]`);
@@ -34,7 +34,7 @@ if (inFreshProcess(import.meta.url, 'the header and the side of a session')) {
       await p.click(tabs().find((x) => x.textContent === 'Site'));
       expect(p.$('[data-session-header] nav').textContent).toBe('Checkout/Session a');
       await p.menu(p.$('[data-crumb-menu]'));
-      expect(p.$$('[data-crumb-session]').map((x) => [x.dataset.crumbSession, x.textContent])).toEqual([['a', 'Session aQuestion'], ['b', 'Session bMerge']]);
+      expect(p.$$('[data-crumb-session]').map((x) => [x.dataset.crumbSession, x.textContent])).toEqual([['a', 'Session aQuestion'], ['b', 'Session bApprove']]);
       await p.click(p.$('[data-crumb-session="b"]'));
       expect(location.hash).toBe('#/session/b');
       await p.click(p.$('[data-crumb-project]'));
@@ -113,6 +113,14 @@ if (inFreshProcess(import.meta.url, 'the header and the side of a session')) {
       await open({ sessions: [session('a', { ...state('ask'), outcome: { kind: 'needs_answer', ask: 'Which one?' } })] });
       expect(p.$('[data-next-step="ask"]').textContent).toBe('Which one?Show in the chat');
     });
+
+    test('a branch that the owner approved has the merge panel, also from a host that says "merge"', async () => {
+      p.host.replies['/sessions/a/merge/status'] = { kind: 'local', base: 'main', offer: { show: false, reason: 'dirty' } };
+      for (const name of ['approve', 'merge']) {
+        await open({ sessions: [session('a', { metadata: { branch: 'feat/a', review: { state: 'approved' } }, sessionState: { state: name, reason: 'merge-pending', since: '2026-01-01T10:00:00Z' } })] });
+        expect(p.$('[data-next-step="merge"] [data-merge-panel]')).not.toBeNull();
+      }
+    });
   });
 
   describe('a tab beside the chat', () => {
@@ -180,6 +188,7 @@ if (inFreshProcess(import.meta.url, 'the header and the side of a session')) {
       const group = (id) => [...view.querySelectorAll(`[data-task-group="${id}"] [data-task]`)].map((x) => x.dataset.task);
       expect([group('need'), group('next'), group('finished')]).toEqual([['x', 'y'], ['z'], []]);
       expect(view.querySelector('[data-task="x"] [data-task-action]').textContent).toBe('Answer');
+      expect(view.querySelector('[data-task="y"] [data-task-action]').textContent).toBe('Merge');
       expect(view.querySelector('[data-project-outputs]').textContent).toContain('Map of the screens');
       await p.click(view.querySelector('[data-task-open="x"]'));
       expect(location.hash).toBe('#/session/a');

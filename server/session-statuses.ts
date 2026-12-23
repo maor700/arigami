@@ -24,10 +24,10 @@ export interface StatusInput {
   /** Only the GitHub source has it. */
   pr?: PrStatus;
   /**
-   * true: nothing is left but a merge, and it is the owner's to do, so the session waits for them. false: not now, and an approval
-   * in the cockpit does not change that. Absent: the source does not know. An extension cannot say it.
+   * true: the work of the session is merged, so the session is completed. false: it is not, and this source shows where it is.
+   * Absent: the source does not know. An extension cannot say it.
    */
-  mergeReady?: boolean;
+  completed?: boolean;
 }
 export type StoredStatus = StatusInput & { at: string };
 export type SessionStatus = StoredStatus & { source: string; title: string } & Omit<StatusDef, 'id'>;
@@ -77,7 +77,7 @@ export function toStore(source: string, input: StatusInput, had?: StoredStatus):
   const text = String(input.text ?? '').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, TEXT_MAX);
   const url = cleanUrl(input.url);
   const at = input.at || (had?.id === id ? had.at : new Date().toISOString());
-  return { id, ...(text ? { text } : {}), ...(url ? { url } : {}), at, ...(input.pr ? { pr: input.pr } : {}), ...(typeof input.mergeReady === 'boolean' && !source.startsWith('ext:') ? { mergeReady: input.mergeReady } : {}) };
+  return { id, ...(text ? { text } : {}), ...(url ? { url } : {}), at, ...(input.pr ? { pr: input.pr } : {}), ...(typeof input.completed === 'boolean' && !source.startsWith('ext:') ? { completed: input.completed } : {}) };
 }
 
 /** The statuses of a session as the cockpit gets them, the highest priority first. */

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { broadcast as busBroadcast, emitLocal, subscribe } from './bus.js';
 import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — no cycle
-import { sessionState, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
+import { KIND_OF_GROUP, sessionState, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
 import { factsOf, forgetFacts } from './session-facts.js';
 import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
@@ -705,7 +705,7 @@ function helperAsks(s: Session, depth: number): NonNullable<Parameters<typeof se
   if (depth > 2) return [];
   return hostHelpersOf(s.id).filter((c) => !c.archived).flatMap((c) => {
     const st = sessionStateOf(c, depth + 1);
-    return NEEDS_OWNER_STATES.has(st.state)
+    return NEEDS_OWNER_STATES.has(st.state) && st.reason !== 'merge-pending'
       ? [{ state: st.state as 'screen' | 'ask' | 'approve', reason: st.reason, since: st.since, subagent: { id: c.id, title: c.title || c.id } }]
       : [];
   });
@@ -720,19 +720,37 @@ export function subagentsOf(s: Session): Subagent[] {
   return sortHelpers([...withAsking(native, s.claude?.state === 'awaiting-input' ? asking || null : null), ...host.map((c) => fromHostRun(c, sessionStateOf(c)))]);
 }
 
-/** Whether an approval in the cockpit leaves only the merge. A pull request decides that itself, and until it answers nobody knows. */
-export function approvalLeavesMerge(s: Session): boolean {
-  const said = Object.values(s.sourceStatuses || {}).map((x) => x.mergeReady);
-  return !said.includes(false) && (said.includes(true) || !prRefOf(s.metadata));
+/** When the work of the session was merged: a source says so, or the host did it. */
+export function mergedAt(s: Session): string | null {
+  const said = Object.values(s.sourceStatuses || {});
+  const done = said.find((x) => x.completed);
+  if (done) return done.at;
+  const merged = s.metadata?.merged as { at?: string } | null | undefined;
+  if (!merged) return null;
+  const at = String(merged.at || s.updatedAt);
+  // The session went on with the next pull request.
+  return said.some((x) => x.completed === false && Date.parse(x.at) > Date.parse(at)) ? null : at;
+}
+
+/** When the owner approved, if nothing but the merge is left. A session with a pull request shows that on the pull request. */
+export function mergeLeftSince(s: Session): string | null {
+  const md = (s.metadata || {}) as Record<string, any>;
+  const left = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && factsOf(s.id).approval?.current !== false
+    && !!md.branch && md.branch !== md.base && !prRefOf(md) && !Object.values(s.sourceStatuses || {}).some((x) => x.completed !== undefined);
+  return left ? String(md.review.at || s.updatedAt) : null;
+}
+
+/** The chat of the last turn says that something else must happen first. */
+export function saysItWaits(s: Session): boolean {
+  if (s.chatOutcome) return s.chatOutcome.kind === 'waiting';
+  const group = s.outcome?.stateId ? groupOf(s.outcome.stateId) : null;
+  return (group ? KIND_OF_GROUP[group] : s.outcome?.kind) === 'waiting';
 }
 
 export function sessionStateOf(s: Session, depth = 0): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
   const waitingOn = md.waitingOn || null;
-  const ready = Object.values(s.sourceStatuses || {}).find((x) => x.mergeReady);
-  const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && approvalLeavesMerge(s)
-    && ((!!md.branch && md.branch !== md.base) || !!prRefOf(md));
   return sessionState({
     view: {
       id: s.id,
@@ -753,8 +771,8 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     screenRequest: s.claude?.screenRequest,
     setupRequest: s.claude?.setupRequest,
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
-    approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
-    mergeReadyAt: ready && !md.merged ? ready.at : null,
+    approvedAt: mergeLeftSince(s),
+    mergedAt: mergedAt(s),
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,
     ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),

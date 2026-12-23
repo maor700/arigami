@@ -220,7 +220,7 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
   });
 
   test('⌘J goes to the next session that waits, in the order of the list', async () => {
-    await p.open(state({ sessions: [session('a', { sortOrder: 0 }), session('w2', { sortOrder: 1, sectionId: 'sec_b', sessionState: { state: 'merge', reason: 'merge-pending' } }), session('w1', { sortOrder: 9, sessionState: { state: 'fail', reason: 'turn-failed' } })] }));
+    await p.open(state({ sessions: [session('a', { sortOrder: 0 }), session('w2', { sortOrder: 1, sectionId: 'sec_b', sessionState: { state: 'approve', reason: 'merge-pending' } }), session('w1', { sortOrder: 9, sessionState: { state: 'fail', reason: 'turn-failed' } })] }));
     await p.fire(document.body, 'keydown', { key: 'j', ctrlKey: true });
     expect(location.hash).toBe('#/session/w1');
     await p.fire(document.body, 'keydown', { key: 'j', ctrlKey: true });

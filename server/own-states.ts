@@ -90,7 +90,7 @@ function store(next: State[]): void {
 
 const isSystem = (id: string): boolean => SYSTEM.some((s) => s.id === id);
 
-/** The eight system states in their order, then the owner's own in the order they were added. */
+/** The system states in their order, then the owner's own in the order they were added. */
 export function listStates(): State[] {
   const saved = load();
   return [...SYSTEM.map((s) => saved.find((x) => x.id === s.id) || s), ...saved.filter((x) => !isSystem(x.id))];

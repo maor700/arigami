@@ -4,29 +4,28 @@
 import { classify, type SessionView, type Thresholds } from './supervisor.js';
 
 /** By priority: when two apply, the first one shows. */
-export const STATE_ORDER = ['screen', 'ask', 'approve', 'merge', 'fail', 'work', 'wait', 'done', 'quiet'] as const;
+export const STATE_ORDER = ['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'quiet'] as const;
 export type StateName = (typeof STATE_ORDER)[number];
 export type StateGroup = 'need' | 'progress' | 'done';
 
-const NEEDS_OWNER: ReadonlySet<StateName> = new Set(['screen', 'ask', 'approve', 'merge', 'fail']);
+const NEEDS_OWNER: ReadonlySet<StateName> = new Set(['screen', 'ask', 'approve', 'fail']);
 export const needsOwner = (s: StateName): boolean => NEEDS_OWNER.has(s);
 
 /** A code the cockpit turns into a sentence in the owner's language. */
 export type StateReason =
   | 'screen-request'
   | 'question' | 'card' | 'needs-answer'
-  | 'permission' | 'review' | 'setup' | 'over-budget' | 'sign-in' | 'vault'
-  | 'merge-pending' | 'merge-ready'
+  | 'permission' | 'review' | 'setup' | 'over-budget' | 'sign-in' | 'vault' | 'merge-pending'
   | 'turn-failed' | 'limit' | 'auth' | 'process-died' | 'escalated'
   | 'turn' | 'queued' | 'recovering'
   | 'declared' | 'sessions' | 'slot'
-  | 'finished' | 'turn-ended'
+  | 'finished' | 'turn-ended' | 'merged'
   | 'owner'
   | 'idle' | 'archived';
 
 export type StateEvent =
   | 'screen-request' | 'permission-request' | 'action-card' | 'setup-request' | 'credential-request' | 'budget'
-  | 'review-approved' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
+  | 'review-approved' | 'merge' | 'turn-error' | 'supervisor' | 'turn-start' | 'queue'
   | 'turn-outcome' | 'chat' | 'child-session' | 'pull-request' | 'turn-end' | 'owner' | 'subagent' | 'none';
 
 export interface SessionState {
@@ -71,10 +70,10 @@ export interface StateFacts {
   setupRequest?: { at?: string | null } | null;
   /** A sign-in card, or a vault form or field (lib/credentials.ts): the owner fills it, or types it themselves. */
   credential?: { kind: 'sign-in' | 'vault'; at?: string | null } | null;
-  /** The owner approved, and the merge is theirs to press. */
+  /** The owner approved a branch that has no pull request, and the merge is theirs to press. */
   approvedAt?: string | null;
-  /** GitHub says that the pull request is approved and nothing stops the merge, which is the owner's. */
-  mergeReadyAt?: string | null;
+  /** The work of the session is merged. */
+  mergedAt?: string | null;
   /** The host itself will act on a dead process, a dead login or an empty account pool. */
   recovers?: boolean;
   errorAt?: string | null;
@@ -137,8 +136,7 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
     else add('approve', c.kind === 'review' ? 'review' : 'card', c.at, 'action-card');
   }
   if (v.budgetExceeded) add('approve', 'over-budget', null, 'budget');
-  if (f.approvedAt) add('merge', 'merge-pending', f.approvedAt, 'review-approved');
-  if (f.mergeReadyAt) add('merge', 'merge-ready', f.mergeReadyAt, 'pull-request');
+  if (f.approvedAt) add('approve', 'merge-pending', f.approvedAt, 'review-approved');
 
   const sys = classify({ ...v, action: false, screenRequest: false, setupRequest: false, budgetExceeded: false, reviewRequested: false, mergePending: false, queued: 0, claudeState: blocked ? 'working' : v.claudeState, mcpDown: [] }, th);
   const running = blocked || ((v.claudeState === 'working' || v.claudeState === 'restarting') && v.procAlive !== false);
@@ -156,7 +154,9 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   else if (f.playsNext) add('work', 'queued', null, 'queue');
   if (f.heldTurnAt && !running) add('wait', 'slot', f.heldTurnAt, 'queue');
 
-  const unseen = !!f.finishedAt && !(f.seenAt && f.seenAt >= f.finishedAt);
+  // A session can go on after its merge. What a turn from before the merge said is over, unless it asks the owner.
+  const over = !!f.mergedAt && !(f.finishedAt && Date.parse(f.finishedAt) > Date.parse(f.mergedAt));
+  const unseen = !over && !!f.finishedAt && !(f.seenAt && f.seenAt >= f.finishedAt);
   // A declaration says how the turn ended, so it counts only once the turn did.
   const said = running ? null : f.outcome;
   const heard = running ? null : f.chatOutcome;
@@ -164,11 +164,13 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
   const saidKind = said && (group ? KIND_OF_GROUP[group] : said.kind);
   // The chat decides. The agent's own declaration stays only where it agrees, because it can name one of the owner's states.
   if (heard && heard.kind !== saidKind) {
-    if (heard.kind !== 'finished' || unseen) add(BY_KIND[heard.kind], KIND_REASON[heard.kind], f.finishedAt, 'chat');
+    if (heard.kind === 'needs_answer' || (heard.kind === 'waiting' ? !over : unseen)) add(BY_KIND[heard.kind], KIND_REASON[heard.kind], f.finishedAt, 'chat');
   } else if (said) {
     const state = group ? BY_GROUP[group] : BY_KIND[said.kind];
-    if (state !== 'done' || unseen) add(state, KIND_REASON[saidKind!], f.finishedAt, 'turn-outcome', group ? said.stateId : undefined);
+    if (state === 'ask' || (state === 'wait' ? !over : unseen)) add(state, KIND_REASON[saidKind!], f.finishedAt, 'turn-outcome', group ? said.stateId : undefined);
   } else if (unseen && !running) add('done', 'turn-ended', f.finishedAt, 'turn-end');
+
+  if (f.mergedAt) add('done', 'merged', f.mergedAt, 'merge');
 
   // A manager that answered the owner is "done" until they read it, and goes back to "waits for its sessions" after.
   const saidFinished = found.some((x) => x.state === 'done' && x.reason === 'finished');

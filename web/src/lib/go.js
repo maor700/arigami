@@ -43,9 +43,7 @@ export function goToRequest(session) {
   if (subagent && (session.subagents || []).some((x) => x.id === subagent.id && !x.native)) return void openHelper(session, subagent.id);
   const request = state === 'screen' && openScreenRequest(getState(), session.id);
   if (request) return void openScreenTakeover(session.id, request.requestId);
-  const github = reason === 'merge-ready' && (session.statuses || []).find((s) => s.pr);
-  if (github) return void openStatus(session, github);
-  if (reason === 'review' || state === 'merge') return goToSessionTab(session, CHANGES_TAB_ID);
+  if (reason === 'review' || reason === 'merge-pending') return goToSessionTab(session, CHANGES_TAB_ID);
   goToSessionTab(session, chatTabOf(session));
   setTimeout(() => {
     const chat = document.querySelector(`[data-pool-session="${CSS.escape(session.id)}"] .term.thin-scroll`);

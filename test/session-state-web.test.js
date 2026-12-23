@@ -52,6 +52,18 @@ describe('the look of a state', () => {
     expect(look.lookOf(s, [])).toMatchObject({ label: 'Question', icon: 'ask' }); // deleted in the meantime
   });
 
+  test('merged work is completed, and it is no news', () => {
+    const of = (reason) => look.lookOf(at('done', { sessionState: { state: 'done', reason } }), []);
+    expect(of('merged')).toMatchObject({ label: 'Completed', need: false, hot: false });
+    expect(of('finished')).toMatchObject({ label: 'Completed', need: false, hot: true });
+  });
+
+  test('the state "merge" of an older host is an approval when the merge is here, and nothing when a pull request says it', () => {
+    const of = (reason) => look.lookOf(at('merge', { sessionState: { state: 'merge', reason } }), [{ id: 'merge', name: '', icon: 'merge', color: 'merge' }]);
+    expect(of('merge-pending')).toMatchObject({ state: 'approve', label: 'Approve', need: true });
+    expect(of('merge-ready')).toMatchObject({ state: 'quiet', label: '', need: false });
+  });
+
   test('a quiet session and a session from a host that sends no state have no word', () => {
     expect(look.lookOf(at('quiet'), []).label).toBe('');
     expect(look.lookOf({ id: 's' }, [])).toMatchObject({ state: 'quiet', label: '', need: false });

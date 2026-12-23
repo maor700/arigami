@@ -17,8 +17,10 @@ import {
   cfg,
   getSession,
   listSessions,
-  approvalLeavesMerge,
+  mergedAt,
+  mergeLeftSince,
   patchSession,
+  saysItWaits,
   type Session,
 } from './state.js';
 import { broadcast } from './bus.js';
@@ -195,7 +197,8 @@ export function viewOf(s: Session, now = Date.now(), hasLiveChildren = false): S
     screenRequest: !!s.claude?.screenRequest,
     setupRequest: !!s.claude?.setupRequest,
     reviewRequested: s.status === 'In Review' && md.review?.state !== 'approved',
-    mergePending: md.review?.state === 'approved' && !md.merged && !!md.branch && approvalLeavesMerge(s),
+    mergePending: !!mergeLeftSince(s),
+    rests: mergedAt(s) ? 'completed' : saysItWaits(s) ? 'waiting' : md.review?.state === 'approved' ? 'approved' : null,
     budgetExceeded: !!budget?.exceeded,
     lastErrorClass: errClass,
     // A limit we could not route around: the account pool is dry.

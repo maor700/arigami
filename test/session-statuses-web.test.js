@@ -23,7 +23,6 @@ if (inFreshProcess(import.meta.url, 'the statuses of a session')) {
   const open = (sessions, extra) => p.open({ hash: '#/session/a', sessions, ...extra });
   const row = (id) => p.$(`[data-session-row="${id}"] [data-row-pr]`);
   const line = (source) => p.$(`[data-beside] [data-status="${source}"]`);
-  const ready = { sessionState: { state: 'merge', reason: 'merge-ready', since: '2026-01-07T10:00:00Z' } };
 
   test('the colour of each stage is the one that the host declares', () => {
     for (const stage of STAGES) expect([stage, look.STAGE_COLOR[stage]]).toEqual([stage, statusesForWire(github(stage))[0].color]);
@@ -98,21 +97,18 @@ if (inFreshProcess(import.meta.url, 'the statuses of a session')) {
     expect(p.writes().filter((c) => c.path === '/sessions/a/tabs')).toEqual([]);
   });
 
-  test('a merge that is ready: the side and the project view lead to the pull request, not to a merge from here', async () => {
-    p.host.replies['/sessions/a/tabs'] = { id: 't1' };
-    await open([session('a', github('approved'), ready)]);
-    const step = p.$('[data-next-step="merge"]');
-    expect(step.textContent).toContain('Open the pull request');
-    await p.click(step.querySelector('button'));
-    expect(p.writes()[0]).toMatchObject({ path: '/sessions/a/tabs', body: { url: 'https://github.com/acme/web/pull/6' } });
+  test('an approved pull request does not wait for the owner by itself, and a merged one is completed in the project view', async () => {
+    await open([session('a', github('approved'))]);
+    expect(p.$('[data-next-step]')).toBeNull();
+    expect(row('a').querySelector('svg').dataset.prStage).toBe('approved');
 
     const folder = { id: 'f1', name: 'Checkout', collapsed: false, controllerSessionId: 'pm' };
-    p.host.replies['/sessions/pm/orchestration'] = { plan: { task: 'x', nodes: [{ id: 'n', title: 'Pay', state: 'done', worker: 'x', deps: [] }] }, children: [{ id: 'x', branch: null }], outputs: [] };
-    await open([session('pm', {}, { folderId: 'f1' }), session('x', github('approved'), { ...ready, folderId: 'f1', sortOrder: 1, metadata: { master: 'pm' } })], { hash: '#/session/pm', folders: [folder] });
-    const task = p.$('[data-project-view] [data-task="n"]');
-    expect(task.querySelector('[data-row-pr] svg').dataset.prStage).toBe('approved');
-    expect(task.querySelector('[data-task-action="merge"]').textContent).toBe('Open');
-    await p.click(task.querySelector('[data-task-action="merge"]'));
-    expect(p.writes()[0]).toMatchObject({ path: '/sessions/x/tabs', body: { url: 'https://github.com/acme/web/pull/6' } });
+    p.host.replies['/sessions/pm/orchestration'] = { plan: { task: 'x', nodes: [{ id: 'n', title: 'Pay', state: 'done', worker: 'x', deps: [] }] }, children: [{ id: 'x', branch: 'feat/x', review: { state: 'approved' } }], outputs: [] };
+    const merged = { sessionState: { state: 'done', reason: 'merged', since: '2026-01-07T10:00:00Z' } };
+    await open([session('pm', {}, { folderId: 'f1' }), session('x', github('merged'), { ...merged, folderId: 'f1', sortOrder: 1, metadata: { master: 'pm' } })], { hash: '#/session/pm', folders: [folder] });
+    await p.click(p.$('[data-project-view] [data-task-group="finished"] button'));
+    const task = p.$('[data-project-view] [data-task-group="finished"] [data-task="n"]');
+    expect(task.querySelector('[data-row-pr] svg').dataset.prStage).toBe('merged');
+    expect(task.querySelector('[data-task-action]')).toBeNull();
   });
 }

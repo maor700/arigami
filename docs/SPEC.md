@@ -130,7 +130,7 @@ stored. All the others are optional on the record, so an older host starts on th
 
 ```
 sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
-   state        screen | ask | approve | merge | fail | work | wait | done | quiet, by priority. The first five wait for the owner
+   state        screen | ask | approve | fail | work | wait | done | quiet, by priority. The first four wait for the owner
    reason       a code the cockpit turns into a sentence (StateReason)
    stateId      one of the owner's own states: it gives the name, icon and colour; `state` gives the order and the alerts
    subagent     {id, title}: the helper of the session that waits for the owner (sourceEvent 'subagent' for a helper the host
@@ -141,6 +141,10 @@ sessionState {state, reason, since, sourceEvent, stateId?, subagent?}
                 its messages often need no decision, or got one on the service itself
                 a turn that ended: what the chat says (chatOutcome, sourceEvent 'chat') decides over what the agent declared;
                 until the chat is read, the declaration (or nothing: 'done' until seen) holds. While a turn runs, neither counts
+                merged work is completed: done/merged, also after the owner opened it, when a source says `completed` or the host merged
+                (`metadata.merged`). What needs the owner, a running turn and a chat that waits since the merge come first
+                an open pull request decides nothing here: its icon says where it is, and the chat says who acts. A branch that the
+                owner approved and that has no pull request: approve/merge-pending. A host up to 0.38 sends `merge` for it
 titleSource?    'placeholder' | 'auto' | 'agent' | 'owner' ('owner' = locked; absent = not known, nothing renames it by itself)
 outcome?        {kind:'needs_answer'|'waiting'|'finished', stateId?, ask?, on?, atSeq}   how the agent said its last turn ended
 chatOutcome?    {kind, ask?, on?, atSeq, at}   how the chat says the last turn ended (the background call of the name and the
@@ -150,10 +154,9 @@ chatOutcome?    {kind, ask?, on?, atSeq, at}   how the chat says the last turn e
 ownerState?     {stateId, at}   set by hand; a new turn clears it
 statuses        [{source, title, id, name, icon, color, priority, text?, url?, at, pr?}]   what GitHub and the extensions say, the highest
                 priority first (server/session-statuses.ts). `source` is 'github' or 'ext:<name>'. Kept as `sourceStatuses`, by source,
-                without the looks. `pr` (GitHub only): {number, stage, round, reached[], waitsFor, ci, conflict, yourMerge}. Of all these only
-                `mergeReady` (from a built-in source only) reaches `sessionState`. true: merge. false: no merge, also after an approval in the
-                cockpit. Absent while `metadata.pr` is set: no merge yet. `pr.branch`: found by the branch, not linked
-finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
+                without the looks. `pr` (GitHub only): {number, stage, round, reached[], waitsFor, ci, conflict, yourMerge, branch?}.
+                `branch`: found by the branch, not linked
+finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt, and always for merged work
 brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
                 a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
 ```

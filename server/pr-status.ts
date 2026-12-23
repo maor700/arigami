@@ -76,7 +76,7 @@ const ended = (ref: PrRef): boolean => ['merged', 'closed'].includes(String(stag
 
 function show(id: string, p: PrStatus): void {
   const branch = branchOf(getSession(id));
-  setSessionStatus(id, GITHUB, { id: p.stage, url: p.url, at: p.at, pr: branch ? { ...p, branch } : p, mergeReady: p.yourMerge });
+  setSessionStatus(id, GITHUB, { id: p.stage, url: p.url, at: p.at, pr: branch ? { ...p, branch } : p, completed: p.stage === 'merged' });
 }
 
 async function targetOf(id: string): Promise<(BranchTarget & { id: string }) | null> {

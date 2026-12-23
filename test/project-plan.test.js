@@ -4,7 +4,7 @@ import { projectRows, progressOf, outputsOf, resultLine } from '../web/src/lib/p
 
 const node = (id, state, extra = {}) => ({ id, state, deps: [], ...extra });
 const child = (id, extra = {}) => ({ id, title: `Session ${id}`, subtask: null, archived: false, claude_state: 'idle', branch: null, result: null, review: null, merged: null, ...extra });
-const live = (id, state, extra = {}) => ({ id, title: `Live ${id}`, sessionState: { state, reason: 'x' }, ...extra });
+const live = (id, state, extra = {}, reason = 'x') => ({ id, title: `Live ${id}`, sessionState: { state, reason }, ...extra });
 const groups = (data, sessions) => Object.fromEntries(projectRows(data, sessions).map((r) => [r.id, r.group]));
 
 test('the groups follow the session, not only what the plan says', () => {
@@ -16,12 +16,15 @@ test('the groups follow the session, not only what the plan says', () => {
 
 test('a task whose branch waits for a merge is not finished', () => {
   const nodes = [node('a', 'done', { worker: 's1' })];
-  const at = (over, state) => groups({ plan: { nodes }, children: [child('s1', { branch: 'child/a', ...over })] }, [live('s1', state)]).a;
-  expect(at({ review: { state: 'approved' } }, 'merge')).toBe('need');
-  expect(at({ review: { state: 'approved' } }, 'wait')).toBe('work'); // other reviewers are left
+  const at = (over, state, reason, extra) => groups({ plan: { nodes }, children: [child('s1', { branch: 'child/a', ...over })] }, [live('s1', state, extra, reason)]).a;
+  expect(at({ review: { state: 'approved' } }, 'approve', 'merge-pending')).toBe('need');
+  expect(at({ review: { state: 'approved' } }, 'merge', 'merge-pending')).toBe('need'); // a host up to 0.38
+  expect(at({ review: { state: 'approved' } }, 'wait')).toBe('work'); // the pull request is not merged yet
   expect(at({}, 'approve')).toBe('need'); // the review card is still open
   expect(at({ review: { state: 'approved' }, merged: { sha: 'x' } }, 'quiet')).toBe('finished');
-  expect(at({ branch: null }, 'merge')).toBe('need'); // only a pull request, approved on GitHub
+  expect(at({ review: { state: 'approved' } }, 'done', 'merged')).toBe('finished'); // merged on GitHub
+  expect(groups({ plan: { nodes: [node('a', 'running', { worker: 's1' })] }, children: [child('s1'), child('s2')] }, [live('s1', 'done', {}, 'merged'), live('s2', 'done', {}, 'merged')])).toEqual({ a: 'finished', s2: 'finished' }); // before the plan says it, or with no plan
+  expect(at({ branch: null }, 'ask', 'needs-answer', { statuses: [{ pr: { stage: 'approved' } }] })).toBe('need'); // only a pull request: the chat asks for the merge
   expect(at({}, 'quiet')).toBe('finished'); // merged by an integration worker: nothing waits for the owner
   expect(at({ review: { state: 'approved' }, archived: true }, 'quiet')).toBe('finished');
 });

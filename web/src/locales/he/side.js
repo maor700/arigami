@@ -36,7 +36,6 @@ export const strings = {
   'side.brief.rewrite': 'לכתוב מחדש מכל השיחה',
   'side.brief.turnOff': 'כיבוי הסיכום',
   'side.next.show': 'הצגה בשיחה',
-  'side.next.pr': 'לבקשת המיזוג',
   'side.next.review': 'לבדיקת השינויים',
   'side.agentCard.close': 'סגירה לתמיד',
   'side.agentCard.closeTitle': 'לסגור את ״{title}״ לתמיד?',

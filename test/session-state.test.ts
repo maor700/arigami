@@ -19,7 +19,6 @@ const ONE: Record<string, Patch> = {
   screen: { view: { claudeState: 'awaiting-input' }, screenRequest: { at: T(6) } },
   ask: { cards: [{ at: T(6) }] },
   approve: { cards: [{ kind: 'review', at: T(6) }] },
-  merge: { approvedAt: T(6) },
   fail: { view: { lastErrorClass: 'other' }, errorAt: T(6) },
   work: working,
   wait: declared('waiting'),
@@ -41,9 +40,11 @@ describe('each state', () => {
     ['sign-in card', { credential: { kind: 'sign-in', at: T(6) } }, { state: 'approve', reason: 'sign-in', since: T(6), sourceEvent: 'credential-request' }],
     ['vault form or field', { credential: { kind: 'vault', at: T(6) } }, { state: 'approve', reason: 'vault', since: T(6), sourceEvent: 'credential-request' }],
     ['daily budget spent', { view: { budgetExceeded: true } }, { state: 'approve', reason: 'over-budget', sourceEvent: 'budget' }],
-    ['approved, only the merge is left', ONE.merge, { state: 'merge', reason: 'merge-pending', since: T(6), sourceEvent: 'review-approved' }],
-    ['GitHub approved the pull request, the merge is the owner\'s', { mergeReadyAt: T(6) }, { state: 'merge', reason: 'merge-ready', since: T(6), sourceEvent: 'pull-request' }],
-    ['the same after the owner looked at the session', { mergeReadyAt: T(6), finishedAt: T(7), seenAt: T(8) }, { state: 'merge', reason: 'merge-ready' }],
+    ['a branch without a pull request is approved, only the merge is left', { approvedAt: T(6) }, { state: 'approve', reason: 'merge-pending', since: T(6), sourceEvent: 'review-approved' }],
+    ['the work is merged', { mergedAt: T(6) }, { state: 'done', reason: 'merged', since: T(6), sourceEvent: 'merge' }],
+    ['the same after the owner looked at the session', { mergedAt: T(6), finishedAt: T(5), seenAt: T(8) }, { state: 'done', reason: 'merged' }],
+    ['a turn from before the merge that nobody looked at', { mergedAt: T(10), ...declared('finished') }, { state: 'done', reason: 'merged' }],
+    ['a turn after the merge ended, and nobody looked yet', { mergedAt: T(6), ...heard('finished') }, { state: 'done', reason: 'finished' }],
     ['failed turn', ONE.fail, { state: 'fail', reason: 'turn-failed', since: T(6), sourceEvent: 'turn-error' }],
     ['usage limit', { view: { lastErrorClass: 'limit' } }, { state: 'fail', reason: 'limit' }],
     ['usage limit, the quota comes back at a known time', { view: { lastErrorClass: 'limit', accountsExhausted: true }, quotaBackAt: T(50), errorAt: T(6) }, { state: 'wait', reason: 'limit', since: T(6), sourceEvent: 'turn-error' }],
@@ -114,8 +115,16 @@ describe('priority', () => {
     ['a manager that says finished shows it until the owner reads', { ...declared('finished'), view: { hasLiveChildren: true } }, 'done'],
     ['and then waits for its sessions', { ...declared('finished'), seenAt: T(10), view: { hasLiveChildren: true } }, 'wait'],
     ['a request left by a stopped host asks nobody', { screenRequest: { at: T(1) }, permission: { tool: 'Bash', at: T(1) } }, 'quiet'],
-    ['a question wins over a merge that is ready', { ...ONE.ask, mergeReadyAt: T(6) }, 'ask'],
-    ['a merge that is ready wins over a running turn', { ...working, mergeReadyAt: T(6) }, 'merge'],
+    ['a question wins over merged work', { ...ONE.ask, mergedAt: T(7) }, 'ask'],
+    ['a question of the chat wins over merged work, also one from before the merge', { mergedAt: T(20), ...heard('needs_answer') }, 'ask'],
+    ['a running turn wins over merged work', { ...working, mergedAt: T(7) }, 'work'],
+    ['a failed turn wins over merged work', { ...ONE.fail, mergedAt: T(7) }, 'fail'],
+    ['a chat that waits since the merge wins', { mergedAt: T(6), ...heard('waiting') }, 'wait'],
+    ['a declaration that waits since the merge wins', { mergedAt: T(6), ...declared('waiting', 'client') }, 'wait'],
+    ['a chat that waited before the merge does not', { mergedAt: T(20), ...heard('waiting') }, 'done'],
+    ['a declaration that waited before the merge does not', { mergedAt: T(20), ...declared('waiting', 'client') }, 'done'],
+    ['its sessions still work after the merge', { mergedAt: T(20), view: { hasLiveChildren: true } }, 'wait'],
+    ['an approved branch wins over a running turn', { ...working, approvedAt: T(6) }, 'approve'],
     ['an archived session is quiet', { ...ONE.ask, view: { archived: true } }, 'quiet'],
     ['a child that is gone is not waited for', { view: { waitingOn: { sessionId: 'c', since: T(4), what: 'x' }, waitingOnChildGone: true } }, 'quiet'],
     ['tools that are down are not a failed session', { view: { mcpDown: ['x'] } }, 'quiet'],
@@ -142,7 +151,7 @@ describe("the owner's own states", () => {
     for (const p of [{}, ONE.done, ONE.wait, { finishedAt: T(1), seenAt: T(2) }]) expect(at({ ...p, ...set('shipped') })).toMatchObject({ state: 'done', reason: 'owner', since: T(11), stateId: 'shipped', sourceEvent: 'owner' });
   });
   test('a system state that waits for the owner, and a running turn, always win', () => {
-    for (const k of ['screen', 'ask', 'approve', 'merge', 'fail', 'work']) {
+    for (const k of ['screen', 'ask', 'approve', 'fail', 'work']) {
       const s = at({ ...ONE[k], ...set('client') });
       expect<string>(s.state).toBe(k);
       expect(s.stateId).toBeUndefined();
@@ -154,13 +163,13 @@ describe("the owner's own states", () => {
     expect(s).toMatchObject({ state: 'ask', sourceEvent: 'chat' });
     expect(s.stateId).toBeUndefined();
   });
-  test('a declaration, or what the chat says, can never hide an approval, a screen, a merge or a failure', () => {
-    for (const k of ['screen', 'approve', 'merge', 'fail'])
+  test('a declaration, or what the chat says, can never hide an approval, a screen or a failure', () => {
+    for (const k of ['screen', 'approve', 'fail'])
       for (const o of [declared('finished'), declared('waiting', 'client'), declared('finished', 'shipped'), heard('finished'), heard('waiting')])
         expect<string>(at({ ...o, ...ONE[k] }).state).toBe(k);
   });
 });
 
-test('exactly the first five wait for the owner', () => {
-  expect(STATE_ORDER.filter(needsOwner)).toEqual(['screen', 'ask', 'approve', 'merge', 'fail']);
+test('exactly the first four wait for the owner', () => {
+  expect(STATE_ORDER.filter(needsOwner)).toEqual(['screen', 'ask', 'approve', 'fail']);
 });

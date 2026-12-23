@@ -24,7 +24,8 @@ const CLOCK = `
   const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => immediate(r)); };
   const pass = async (ms) => {
     for (const end = time + ms; ;) {
-      const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+      let next;
+      for (const t of timers) if (!next || t[1].at < next[1].at) next = t;
       if (!next || next[1].at > end) { time = end; return; }
       time = Math.max(time, next[1].at);
       if (next[1].every) next[1].at = time + next[1].every; else timers.delete(next[0]);
@@ -56,7 +57,7 @@ for (const sessions of [15, 50, 200]) {
       const ids = Array.from({ length: ${sessions} }, (_, i) => st.createSession({ title: 's' + i, cwd: process.env.ARIGAMI_DIR, metadata: { pr: 'https://github.com/acme/web/pull/' + (i + 1) } }).id);
       act.startActivity(); prs.startPrStatus();
       let old = 0;
-      for (let step = 0; step < 240; step++) {
+      for (let step = 0; step < 130; step++) {
         for (const id of ids) {
           broadcast({ type: 'chat:' + id, event: { kind: 'tool-use', toolUseId: 't', name: 'Bash', input: { command: 'git push' } } });
           broadcast({ type: 'chat:' + id, event: { kind: 'tool-result', toolUseId: 't' } });

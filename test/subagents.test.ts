@@ -30,6 +30,7 @@ describe('lib/subagents', () => {
   test('hostRunState: asks → approve, runs → work, reported → done/fail, archived → stopped', () => {
     expect(hostRunState({ id: 'c' }, st('approve'))).toBe('approve');
     expect(hostRunState({ id: 'c' }, st('screen'))).toBe('approve');
+    expect(hostRunState({ id: 'c', metadata: { result: { state: 'done' } } }, { ...st('approve'), reason: 'merge-pending' })).toBe('done'); // its merge is not an answer that it waits for
     expect(hostRunState({ id: 'c' }, st('work'))).toBe('work');
     expect(hostRunState({ id: 'c' }, st('wait'))).toBe('work');
     expect(hostRunState({ id: 'c', metadata: { result: { state: 'done' } } }, st('done'))).toBe('done');

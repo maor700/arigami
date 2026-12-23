@@ -77,7 +77,7 @@ function run(body: string, github: unknown = { prs: ALL }): any {
   return r.out[0];
 }
 
-test('many sessions, one query: each gets the stage of its pull request, and only a merge that is ready waits for the owner', () => {
+test('many sessions, one query: each gets the stage of its pull request, and only a merged one completes its session', () => {
   const o = run(`
     const old = make('old', 3);
     start();
@@ -86,13 +86,13 @@ test('many sessions, one query: each gets the stage of its pull request, and onl
     const first = gh(ids[0]) ?? null;
     await until(() => [old, ...ids].every(gh));
     emit({ first, asked: asked(), stages: ids.map((id) => [gh(id).stage, gh(id).round, wire(id).sessionState.state]), plain: wire(plain).statuses,
-      ready: wire(ids[4]).sessionState, keys: 'sourceStatuses' in wire(old), line: wire(old).statuses[0] });
+      merged: wire(ids[5]).sessionState, keys: 'sourceStatuses' in wire(old), line: wire(old).statuses[0] });
   `);
   expect(o.first).toBeNull();
   expect(o.asked).toHaveLength(1);
   expect(o.asked[0].sort()).toEqual(Object.keys(ALL).sort());
-  expect(o.stages).toEqual([['draft', 0, 'quiet'], ['opened', 0, 'quiet'], ['changes', 0, 'quiet'], ['rereview', 2, 'quiet'], ['approved', 2, 'merge'], ['merged', 0, 'quiet'], ['closed', 0, 'quiet']]);
-  expect(o.ready).toMatchObject({ reason: 'merge-ready', since: '2026-01-07T10:00:00Z' });
+  expect(o.stages).toEqual([['draft', 0, 'quiet'], ['opened', 0, 'quiet'], ['changes', 0, 'quiet'], ['rereview', 2, 'quiet'], ['approved', 2, 'quiet'], ['merged', 0, 'done'], ['closed', 0, 'quiet']]);
+  expect(o.merged).toMatchObject({ state: 'done', reason: 'merged', since: '2026-01-08T10:00:00Z' });
   expect(o.plain).toEqual([]);
   expect(o.keys).toBe(false);
   expect(o.line).toMatchObject({ source: 'github', title: 'GitHub', id: 'review', color: 'warn', url: 'https://github.com/acme/web/pull/3', at: '2026-01-02T10:00:00Z' });
@@ -146,9 +146,9 @@ test('a github-pr listener and the statuses share one query: each pull request i
     await until(() => gh(a).stage === 'approved'); slow(); await quiet();
     const first = asked().slice(1);
     skew = 345000; poll(); await quiet(); slow(); await quiet();
-    emit({ first, next: asked().slice(2), stages: [gh(a).stage, gh(b).stage], state: wire(a).sessionState.state });
+    emit({ first, next: asked().slice(2), stages: [gh(a).stage, gh(b).stage] });
   `);
-  expect(o).toEqual({ first: [['acme/web#3', 'acme/web#4']], next: [['acme/web#3']], stages: ['approved', 'approved'], state: 'merge' });
+  expect(o).toEqual({ first: [['acme/web#3', 'acme/web#4']], next: [['acme/web#3']], stages: ['approved', 'approved'] });
 });
 
 test('GitHub does not answer: the last status stays. The pull request is gone: the status goes', () => {
@@ -424,9 +424,9 @@ test('a found pull request leaves Approve as it is for a branch, and it is still
     st.flushState();
     fs.rmSync(dir + '/asked'); fs.rmSync(dir + '/looked');
     Bun.spawnSync(['bun', '--no-env-file', '-e', ${JSON.stringify("const p = await import('./server/pr-status.ts'); p.startPrStatus(); await Bun.sleep(2500); process.exit(0);")}], { cwd: process.cwd(), env: process.env });
-    emit({ ref: ra.prRefOf(st.getSession(a).metadata), state: wire(a).sessionState.reason, asked: asked(), looked: looked() });
+    emit({ ref: ra.prRefOf(st.getSession(a).metadata), state: wire(a).sessionState.state, asked: asked(), looked: looked() });
   `);
-  expect(o).toEqual({ ref: null, state: 'merge-ready', asked: [['acme/web#6']], looked: [] });
+  expect(o).toEqual({ ref: null, state: 'quiet', asked: [['acme/web#6']], looked: [] });
 });
 
 test('without an open pull request nothing is asked, for any time', () => {

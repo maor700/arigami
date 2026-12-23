@@ -67,7 +67,7 @@ const NEEDS: ReadonlySet<StateName> = new Set(['screen', 'ask', 'approve']);
 /** Where a host-run helper stands, from its own record and state. */
 export function hostRunState(c: RecordLike, st: SessionState): SubState {
   const reported = String((c.metadata?.result as { state?: string } | undefined)?.state || '');
-  if (!c.archived && NEEDS.has(st.state)) return 'approve';
+  if (!c.archived && NEEDS.has(st.state) && st.reason !== 'merge-pending') return 'approve';
   if (!c.archived && (st.state === 'work' || st.state === 'wait')) return 'work';
   if (reported === 'done') return 'done';
   if (reported === 'error' || reported === 'blocked' || (!c.archived && st.state === 'fail')) return 'fail';
