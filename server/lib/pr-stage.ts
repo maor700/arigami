@@ -19,9 +19,11 @@ export interface PrStatus {
   conflict: boolean | null;
   /** Approved, nothing stops it, and the merge is the task of the login that the host uses. */
   yourMerge: boolean;
+  /** The host found the pull request by this branch of the session. Absent: the session has a link to it (metadata.pr). */
+  branch?: string;
 }
 
-export const PR_STAGE_FRAGMENT = `fragment PrFields on PullRequest {
+export const PR_STAGE_FRAGMENT = `fragment PrStage on PullRequest {
   number url state isDraft createdAt mergedAt closedAt mergeable reviewDecision viewerDidAuthor isInMergeQueue
   author { login }
   autoMergeRequest { enabledAt }

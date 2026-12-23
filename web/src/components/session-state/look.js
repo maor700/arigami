@@ -2,13 +2,15 @@
 // turns it into a name, an icon and a colour, with the owner's own changes to them (GET /__api/states).
 import { t } from '../../lib/i18n.js';
 
-// By priority, the order the host uses. The first five wait for the owner.
-export const STATE_IDS = ['screen', 'ask', 'approve', 'merge', 'fail', 'work', 'wait', 'done'];
-const NEEDS = new Set(STATE_IDS.slice(0, 5));
+// By priority, the order the host uses. The first four wait for the owner.
+export const STATE_IDS = ['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'finished'];
+const NEEDS = new Set(STATE_IDS.slice(0, 4));
 
 export const COLORS = { ask: 'st-ask', approve: 'st-approve', merge: 'st-merge', fail: 'st-fail', work: 'st-work', done: 'st-done', wait: 'st-wait' };
 
-const FIRST_LOOK = STATE_IDS.map((id) => ({ id, name: '', icon: id, color: id === 'screen' ? 'ask' : id }));
+const FIRST_ICON = { done: 'answer', finished: 'done' };
+const FIRST_COLOR = { screen: 'ask', finished: 'done' };
+const FIRST_LOOK = STATE_IDS.map((id) => ({ id, name: '', icon: FIRST_ICON[id] || id, color: FIRST_COLOR[id] || id }));
 const indexes = new WeakMap();
 const NONE = [];
 function indexOf(states) {
@@ -18,8 +20,16 @@ function indexOf(states) {
   return byId;
 }
 
-export const stateOf = (session) => session?.sessionState?.state || 'quiet';
+/** A host up to 0.38 has a state "merge" too. */
+export function stateOf(session) {
+  const { state = 'quiet', reason } = session?.sessionState || {};
+  return state !== 'merge' ? state : reason === 'merge-pending' ? 'approve' : 'quiet';
+}
+/** The owner approved the branch here, and the merge button is what is left. */
+export const mergesHere = (session) => session?.sessionState?.reason === 'merge-pending';
 export const needsOwner = (session) => NEEDS.has(stateOf(session));
+/** The last turn ended with something that the owner did not read. "Finished" stays after that, and "New answer" goes. */
+export const isUnread = (session) => ['done', 'finished'].includes(stateOf(session)) && !!session.finishedAt && !(session.seenAt >= session.finishedAt);
 
 /** The name of a state definition: the owner's, or the cockpit's own word. */
 export const stateName = (def) => def.name || (STATE_IDS.includes(def.id) ? t(`state.${def.id}`) : '');
@@ -35,7 +45,7 @@ export function lookOf(session, states) {
   const byId = indexOf(states);
   const def = (ss?.stateId && byId.get(ss.stateId)) || byId.get(state);
   const label = !def || (def.hidden && !need) ? '' : stateName(def);
-  return { state, label, need, hot: need || (state === 'done' && !!label), icon: def?.icon || state, color: COLORS[def?.color] || COLORS.wait };
+  return { state, label, need, hot: need || (!!label && (state === 'done' || isUnread(session))), icon: def?.icon || state, color: COLORS[def?.color] || COLORS.wait };
 }
 
 /** The host's reason code as a sentence. A code that this cockpit does not know, from a newer host, gives the word of the state. */
@@ -58,7 +68,7 @@ export function nowText(session) {
   const said = saidOutcome(session);
   if (state === 'ask' && said?.ask) return said.ask;
   if (state === 'wait' && said?.on) return said.on;
-  return session.brief?.now || (state !== 'quiet' && state !== 'done' && state !== 'work' ? reasonText(session.sessionState) : '');
+  return session.brief?.now || (state !== 'quiet' && state !== 'done' && state !== 'finished' && state !== 'work' ? reasonText(session.sessionState) : '');
 }
 
 const SCRATCH = /^scratch-\d+$/;

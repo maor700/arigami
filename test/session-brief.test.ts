@@ -232,14 +232,14 @@ describe('where a turn that ended stands, as the chat says it', () => {
         "await until(()=>get(id).chatOutcome);const fin=st.sessionStateOf(get(id));" +
         "emit({before:[before.state,before.reason,before.sourceEvent],after:[w.sessionState.state,w.sessionState.reason,w.sessionState.sourceEvent],chat:w.chatOutcome,end,rules:/choose, decide, approve/.test(p),turn:p.includes('AGENT: I wait for your decision'),schema,cleared,fin:[fin.state,fin.sourceEvent],brief:get(id).brief.tldr});c.killAll()"
     );
-    expect(o.before).toEqual(['done', 'finished', 'turn-outcome']);
+    expect(o.before).toEqual(['done', 'answered', 'turn-outcome']);
     expect(o.after).toEqual(['ask', 'needs-answer', 'chat']);
     expect(o.chat).toMatchObject({ kind: 'needs_answer', ask: 'Upgrade the seat or buy a Pro account?', atSeq: o.end });
     expect(o.chat.on).toBeUndefined();
     expect([o.rules, o.turn]).toEqual([true, true]);
-    expect(o.schema).toEqual({ type: 'string', enum: ['needs_answer', 'waiting', 'finished'] });
+    expect(o.schema).toEqual({ type: 'string', enum: ['needs_answer', 'waiting', 'answered', 'finished'] });
     expect(o.cleared).toEqual([null, 'work']);
-    expect(o.fin).toEqual(['done', 'chat']);
+    expect(o.fin).toEqual(['finished', 'chat']);
     expect(o.brief).toBe('t');
   });
 
@@ -258,9 +258,19 @@ describe('where a turn that ended stands, as the chat says it', () => {
         "const brief={now:'n',tldr:'KEPT',goal:'',done:[],decided:[],open:[],next:'',atSeq:c.chatSeq(id),at:''};st.setStanding(id,{brief});" +
         "reply=()=>({standing:'needs_answer',ask:'A or B?',on:''});b.refresh(id);await until(()=>get(id).chatOutcome);" +
         "const n=calls.length;b.refresh(id);await Bun.sleep(60);" +
-        "emit({fields:calls[0].opts.json.required,turn:calls[0].prompt.includes('OWNER: pick a plan')&&calls[0].prompt.includes('AGENT: A or B?'),added:calls[0].prompt.includes('Added since'),brief:get(id).brief.tldr,state:st.sessionStateOf(get(id)).state,again:calls.length-n})"
+        "emit({fields:calls[0].opts.json.required,turn:calls[0].prompt.includes('OWNER: pick a plan')&&calls[0].prompt.includes('AGENT: A or B?'),added:calls[0].prompt.includes('Added since'),known:calls[0].prompt.includes('KEPT'),brief:get(id).brief.tldr,state:st.sessionStateOf(get(id)).state,again:calls.length-n})"
     );
-    expect(o).toEqual({ fields: ['standing', 'ask', 'on'], turn: true, added: false, brief: 'KEPT', state: 'ask', again: 0 });
+    expect(o).toEqual({ fields: ['goal', 'open', 'standing', 'ask', 'on'], turn: true, added: false, known: true, brief: 'KEPT', state: 'ask', again: 0 });
+  });
+
+  test('that short call says "finished" only when it can know the goal: the last summary, or the whole chat', () => {
+    const o = child(
+      "b.TIMES.settle=100000;b.TIMES.gap=0;reply=()=>({goal:'g',open:[],standing:'finished',ask:'',on:''});" +
+        "const brief=(id)=>({now:'n',tldr:'t',goal:'',done:[],decided:[],open:[],next:'',atSeq:c.chatSeq(id),at:''});" +
+        "const mk=(turns,summary)=>{const id=st.createSession({title:'x',titleSource:'agent'}).id;for(let i=0;i<turns;i++)turn(id,'q'+i,'a');b.forget(id);if(summary)st.setStanding(id,{brief:brief(id)});return id;};" +
+        "const ids=[mk(1),mk(2),mk(2,true)];await b.catchUp();emit(ids.map((id)=>get(id).chatOutcome.kind))"
+    );
+    expect(o).toEqual(['finished', 'answered', 'finished']);
   });
 
   test('a turn that runs, or one that failed, is not asked about', () => {
@@ -282,7 +292,7 @@ describe('where a turn that ended stands, as the chat says it', () => {
         "const old=st.createSession({title:'x',titleSource:'agent'}).id;const ts=Date.now()-8*86400000;for(const [kind,text] of [['user','q'],['assistant-text','A or B?'],['result','']])c.appendChat(old,{kind,text,ts});b.forget(old);get(old).updatedAt=new Date(ts).toISOString();" +
         "const none=st.createSession({}).id;" +
         "const n=await b.catchUp();const got=[fresh,fresh2,archived,working,known,off,old,none].map((id)=>get(id).chatOutcome?.kind??null);" +
-        "const only=calls.every((x)=>x.opts.json.required.join()==='standing,ask,on');" +
+        "const only=calls.every((x)=>x.opts.json.required.join()==='goal,open,standing,ask,on');" +
         "st.setStanding(fresh,{chatOutcome:null});b.TIMES.gap=60000;const inGap=await b.catchUp();b.TIMES.gap=0;cfg.brief={enabled:false};const offHost=await b.catchUp();cfg.brief={};const back=await b.catchUp();" +
         "emit({n,got,max,only,inGap,offHost,back,spinning:!!get(fresh).summarizing})"
     );
@@ -290,12 +300,18 @@ describe('where a turn that ended stands, as the chat says it', () => {
   });
 });
 
-test('the answer about the turn: one of three kinds, its text capped, and only the text of its kind', () => {
+test('the answer about the turn: one of four kinds, its text capped, and only the text of its kind', () => {
   const ask = { name: null, brief: null, standing: { turn: '' } };
   const read = (v: unknown, a: any = ask) => { try { return readAnswer(JSON.stringify(v), a).standing; } catch (e) { return (e as Error).message; } };
   expect(read({ standing: 'needs_answer', ask: `x‮${'y'.repeat(400)}`, on: 'z' })).toEqual({ kind: 'needs_answer', ask: `x ${'y'.repeat(297)}…` });
   expect(read({ standing: 'waiting', ask: 'q', on: 'the CI' })).toEqual({ kind: 'waiting', on: 'the CI' });
-  expect(read({ standing: 'finished', ask: 'q', on: 'w' })).toEqual({ kind: 'finished' });
+  expect(read({ standing: 'answered', ask: 'q', on: 'w' })).toEqual({ kind: 'answered' });
+  expect(read({ standing: 'finished', open: [], ask: 'q', on: 'w' })).toEqual({ kind: 'finished', whole: true });
+  // not sure: "answered"
+  expect(read({ standing: 'finished', open: ['send it'] })).toEqual({ kind: 'answered' });
+  expect(read({ standing: 'finished', open: [] }, { ...ask, standing: { turn: '', noGoal: true } })).toEqual({ kind: 'answered' });
+  expect(read({ standing: 'needs_answer', ask: ' ' })).toEqual({ kind: 'answered' });
+  expect(read({ standing: 'needs_answer', ask: '' }, { ...ask, standing: { turn: '', asked: true } })).toEqual({ kind: 'needs_answer' });
   expect(read({ standing: 'approve' })).toBe('the answer has no standing');
   // with a summary, a bad standing only leaves the state to the declaration
   expect(read({ standing: 'merge', now: 'n', tldr: 't' }, { ...ask, brief: { rules: '', previous: '' } })).toBeNull();

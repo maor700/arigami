@@ -272,12 +272,15 @@ The host keeps the status on the session and sends it to every open cockpit. The
 * **The side of the session** shows a line for each source, with the text, the time and the link.
 * **The project view** shows the same icon next to each task.
 
-The pull request of a session is a built-in source of the same contract. The host reads it from GitHub with its own `gh` login: when
-the pull request of the session changes, when a `github-pr` listener of the session fires, and every five minutes while the
-session is not archived. Nothing that the agent says changes it.
+The pull request of a session is a built-in source of the same contract (`server/pr-status.ts`), read with the `gh` login of the
+host. Nothing that the agent says changes it. The rules for a source, this one or yours:
 
-A status does not count as "waiting for you". There is one exception, and only GitHub has it: the pull request is approved, CI
-passed (or there is no CI), there is no conflict, and the login of the host opened it and can merge it. Then the session is in "Merge".
+* The engine does not know any service. It says `session.activity` (§9): the agent did something outside, a turn ended, or the owner
+  opened the session. The source decides if that is about its service, and reads it again.
+* Read in the background, and use as little of the service as you can. GitHub's status shares one query with the `github-pr`
+  listeners, slows down for a quiet pull request and as the quota goes down, and stops at 1000 points so that agents can work.
+
+A status never counts as "waiting for you". The state of a session says who acts now, and a status says where the work is.
 
 All the fields and rules are in [`sdk/README.md`](../sdk/README.md#statuses).
 
@@ -622,6 +625,7 @@ Available to `hooks.on` (payloads are frozen for `apiVersion: 1`):
 | event | payload |
 |---|---|
 | `session.created` | `{ sessionId, title, cwd, agent }` |
+| `session.activity` | `{ sessionId, kind: 'outside' \| 'turn-ended' \| 'opened', tool?, action?: 'command' \| 'mcp' }` |
 | `listener.fired` | `{ listenerId, sessionId, type, summary, terminal }` |
 | `review.approved` | `{ sessionId, by, branch }` |
 | `merge.done` | `{ sessionId, branch, base, sha, strategy, by }` |
@@ -630,6 +634,8 @@ Available to `hooks.on` (payloads are frozen for `apiVersion: 1`):
 | `setup.done` | `{ capability, ok, owner, sessionId }` |
 | `incident` | `{ sessionId, action, outcome }` |
 | `webhook.received` | `{ kind, customId, event, body }` |
+
+`session.activity` needs the exact permission `events:session.activity` (a glob does not count), and never carries the command.
 
 These are in-process only: `emitLocal` never reaches the WebSocket, so a payload
 a hook needs (a webhook body, for instance) is not broadcast to browsers.

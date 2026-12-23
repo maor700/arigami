@@ -9,11 +9,11 @@ import { answerPermission } from '../../lib/store.js';
 import { relTime } from '../../lib/time.js';
 import { toastError } from '../../lib/toast.js';
 import { MergePanel } from '../MergeCard.jsx';
-import { EngineLogo, nowText, StateWord, stateOf, StatusMark } from '../session-state/index.js';
+import { EngineLogo, mergesHere, nowText, StateWord, stateOf, StatusMark } from '../session-state/index.js';
 import { Button } from '../ui/button.jsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu.jsx';
 
-const ACTION = { ask: 'project.act.answer', approve: 'project.act.open', merge: 'chat.merge', screen: 'screen.takeControl', fail: 'project.act.handle' };
+const ACTION = { ask: 'project.act.answer', approve: 'project.act.open', screen: 'screen.takeControl', fail: 'project.act.handle' };
 
 /** The tool a session asks to use, so the owner can decide from here. Read only while it asks. */
 function usePermission(session) {
@@ -64,9 +64,8 @@ function Task({ row, narrow, onStop, onRetry }) {
   const need = group === 'need';
   const state = stateOf(session);
   const answer = (behavior) => answerPermission(session.id, request.requestId, behavior).catch((e) => toastError(e));
-  // The merge panel is for work that the owner approved here. One that was approved on GitHub is merged on its page.
-  const mergesHere = state === 'merge' && session.sessionState.reason !== 'merge-ready';
-  const run = () => (request ? answer('allow') : mergesHere ? setMerging((v) => !v) : goToRequest(session));
+  const merges = mergesHere(session);
+  const run = () => (request ? answer('allow') : merges ? setMerging((v) => !v) : goToRequest(session));
   const open = session ? () => goToSession(session.id) : null;
 
   const line = request ? null
@@ -93,8 +92,8 @@ function Task({ row, narrow, onStop, onRetry }) {
     ? <span data-task-request="" dir="auto" className="ui-start min-w-0 flex-1 truncate text-xs text-foreground"><b className="font-medium">{request.tool}</b>{request.summary && <> · <bdi dir="ltr" className="font-mono">{request.summary}</bdi></>}</span>
     : <span dir="auto" className={`ui-start min-w-0 flex-1 text-xs text-muted-foreground ${need ? 'line-clamp-2' : 'truncate'}`}>{line}</span>;
   const action = need && session && (
-    <Button variant="outline" size={narrow ? 'xs' : 'sm'} data-task-action={state} aria-expanded={mergesHere ? merging : undefined} onClick={run} className="shrink-0">
-      {t(request ? 'chat.orchApprove' : session.sessionState?.reason === 'review' ? 'project.act.review' : (state !== 'merge' || mergesHere) && ACTION[state] || 'project.act.open')}
+    <Button variant="outline" size={narrow ? 'xs' : 'sm'} data-task-action={state} aria-expanded={merges ? merging : undefined} onClick={run} className="shrink-0">
+      {t(request ? 'chat.orchApprove' : session.sessionState?.reason === 'review' ? 'project.act.review' : merges ? 'chat.merge' : ACTION[state] || 'project.act.open')}
     </Button>
   );
   const menu = <Menu row={row} request={request} answer={answer} onStop={onStop} onRetry={onRetry} />;

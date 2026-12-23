@@ -142,8 +142,8 @@ test("the owner's own states: made, declared, set by hand, refused, deleted", as
 
 test('looks: a state that waits for the owner cannot be hidden, and a reset brings the first look back', async () => {
   const st = async (id: string) => (await call('GET', '/__api/states')).json.states.find((s: any) => s.id === id);
-  expect((await call('GET', '/__api/states')).json.states.map((s: any) => s.id)).toEqual(['screen', 'ask', 'approve', 'merge', 'fail', 'work', 'wait', 'done']);
-  for (const id of ['screen', 'ask', 'approve', 'merge', 'fail']) expect((await call('PATCH', `/__api/states/${id}`, { hidden: true })).status).toBe(400);
+  expect((await call('GET', '/__api/states')).json.states.map((s: any) => s.id)).toEqual(['screen', 'ask', 'approve', 'fail', 'work', 'wait', 'done', 'finished']);
+  for (const id of ['screen', 'ask', 'approve', 'fail']) expect((await call('PATCH', `/__api/states/${id}`, { hidden: true })).status).toBe(400);
   for (const [id, patch] of [['work', { hidden: true }], ['fail', { name: 'Broken', color: 'merge', group: 'done' }]] as const) expect((await call('PATCH', `/__api/states/${id}`, patch)).status).toBe(200);
   expect([(await st('work')).hidden, await st('fail')]).toEqual([true, { id: 'fail', name: 'Broken', icon: 'fail', color: 'merge', group: 'need' }]);
   for (const bad of [{ icon: 'skull' }, { color: '#fff' }]) expect((await call('PATCH', '/__api/states/done', bad)).status).toBe(400);
@@ -159,7 +159,7 @@ test('a session may declare its own outcome, and nothing that is the owner’s',
   const tok = await tokenOf(id);
   const other = await session();
   expect((await call('POST', `/__api/sessions/${other}/outcome`, { kind: 'finished' }, tok)).status).toBe(403);
-  for (const [m, p] of [['POST', `/__api/sessions/${id}/seen`], ['POST', `/__api/sessions/${id}/title/auto`], ['PUT', `/__api/sessions/${id}/state`], ['POST', '/__api/states'], ['DELETE', '/__api/states/work']])
+  for (const [m, p] of [['POST', `/__api/sessions/${id}/seen`], ['POST', `/__api/sessions/${id}/opened`], ['POST', `/__api/sessions/${id}/title/auto`], ['PUT', `/__api/sessions/${id}/state`], ['POST', '/__api/states'], ['DELETE', '/__api/states/work']])
     expect((await call(m, p, { name: 'x' }, tok)).status).toBe(403);
   // the name the owner wrote is locked for the agent, until they release it
   expect((await get(id)).titleSource).toBe('owner');
@@ -226,15 +226,15 @@ test('a spent quota: waits while its reset is ahead, moves to another account wh
   expect(r.out[0]).toEqual({ out: ['wait:limit', 'wait:limit', 'fail:limit', 'work:recovering'], sent: ['fail'] });
 });
 
-test('after an approval: only the merge is left, or the reviewers are; never for somebody else’s pull request or an approval that is out of date', () => {
+test('after an approval: only the merge is left; never for a session with a pull request or an approval that is out of date. A merge sets no state', () => {
   const r = runInChild(
     "const st=await import('./server/state.ts');const f=await import('./server/session-facts.ts');const url='https://github.com/acme/widgets/pull/7';const at='2030-01-01T00:00:00.000Z';" +
-      "const of=(metadata,approval)=>{const s=st.createSession({title:'x',metadata});if(approval)f.noteFacts(s.id,{approval});const x=st.sessionStateOf(s);return x.state+':'+x.reason;};const review={state:'approved',at};const ok={current:true,open:true,reviewers:false};" +
-      "emit([of({branch:'b',review}),of({pr:url,review},ok),of({pr:url,review},{...ok,reviewers:true}),of({pr:url,review},{...ok,current:false}),of({pr:url,review},{...ok,open:false}),of({pr:url,review:{...review,target:'github'}}),of({branch:'b',review,merged:{at}}),of({branch:'b',review:{state:'changes-requested',at}})]);",
+      "const of=(metadata,approval)=>{const s=st.createSession({title:'x',metadata});if(approval)f.noteFacts(s.id,{approval});const x=st.sessionStateOf(s);return x.state+':'+x.reason;};const review={state:'approved',at};const ok={current:true};" +
+      "emit([of({branch:'b',review}),of({pr:url,review},ok),of({branch:'b',review},{current:false}),of({pr:url,review:{...review,target:'github'}}),of({branch:'b',review,merged:{at}}),of({branch:'b',review:{state:'changes-requested',at}})]);",
     { ARIGAMI_DIR: tmpDir('arigami-standing-a-'), ARIGAMI_PORT: '', ARIGAMI_FUNNEL_QUIET: '1' }
   );
   if (!r.ok) throw new Error(r.error);
-  expect(r.out[0]).toEqual(['merge:merge-pending', 'merge:merge-pending', 'wait:reviewers', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle']);
+  expect(r.out[0]).toEqual(['approve:merge-pending', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle', 'quiet:idle']);
 });
 
 test('every card and request the host raises for the owner counts, as the record holds it; the Inbox does not', () => {

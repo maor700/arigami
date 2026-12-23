@@ -312,6 +312,7 @@ export interface ListenerProvider<Args = any, WM = any> {
 /** Domain event names an extension may subscribe to (globs allowed: `merge.*`). */
 export type DomainEvent =
   | 'session.created'
+  | 'session.activity'
   | 'listener.fired'
   | 'review.approved'
   | 'merge.done'

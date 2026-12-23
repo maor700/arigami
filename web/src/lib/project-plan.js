@@ -1,6 +1,6 @@
 // What a project's manager wrote in its plan, joined with the sessions that do the work, as the groups of the project view.
 // Pure: GET /sessions/:id/orchestration and the live sessions in, rows out.
-import { needsOwner, sessionTitle, stateOf } from '../components/session-state/index.js';
+import { mergesHere, needsOwner, sessionTitle, stateOf } from '../components/session-state/index.js';
 
 const ENDED = new Set(['done', 'cancelled']);
 const STUCK = new Set(['blocked', 'error']);
@@ -12,14 +12,15 @@ const fromId = (id) => { const s = String(id || '').replace(/[-_]+/g, ' ').trim(
 /** The owner approved it or is asked to, so the work is not in yet. The host and the reviewers clear this, never the plan. */
 const waitsForMerge = (child, session) => {
   if (!child || child.archived || child.merged) return false;
-  if (session && stateOf(session) === 'merge') return true;
-  if (!child.branch) return false;
+  if (session?.statuses?.some((s) => s.pr?.stage === 'merged')) return false;
+  if (session && mergesHere(session)) return true;
+  if (!child.branch && !session?.statuses?.some((s) => s.pr)) return false;
   return child.review?.state === 'approved' || child.review?.state === 'changes-requested' || (!!session && needsOwner(session));
 };
 
 function groupOf({ node, child, session }) {
-  const state = node?.state ?? (child?.result?.state === 'done' ? 'done' : child?.archived ? 'done' : 'running');
   const live = session && !session.archived ? session : null;
+  const state = node?.state ?? (child?.result?.state === 'done' || child?.archived || stateOf(live) === 'finished' ? 'done' : 'running');
   if (ENDED.has(state) && !waitsForMerge(child, live)) return 'finished';
   if (live && needsOwner(live)) return 'need';
   if (STUCK.has(state) && stateOf(live) !== 'work') return 'need';

@@ -56,7 +56,7 @@ export function noteChatEvent(id: string, ev: ChatEvent, errorClass: (text: stri
   if (awaitsMerge(s)) void import('./api.js').then((m) => m.approvalContext(getSession(id))).catch(() => {});
 }
 
-/** The work moved after the approval, or the reviewers answered: worth another look (it asks GitHub when there is a pull request). */
+/** The work can have moved after the approval: worth another look (it asks GitHub when there is a pull request). */
 const awaitsMerge = (s: Session): boolean => (s.metadata?.review as any)?.state === 'approved' && !s.metadata?.merged;
 
 export function forgetTurns(id: string): void {

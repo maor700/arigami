@@ -68,6 +68,9 @@ export interface SessionView {
   escalated?: boolean;
   escalatedReason?: string;
 
+  /** Nobody owes anything now: the chat says that it waits or that all the work is done, or an approved pull request goes its way. */
+  rests?: 'waiting' | 'finished' | 'approved' | null;
+
   // --- orchestration
   master?: string | null; // metadata.master — this session owes that one a report
   hadTurn?: boolean; // the session has actually run at least one turn
@@ -178,6 +181,8 @@ export function classify(v: SessionView, th: Thresholds): Classification {
   // interrupts nobody but itself (SUP1 — docs/RESILIENCE.md §1).
   if (v.hasLiveChildren) return { state: 'IDLE_OK', reason: 'waiting-on-children' };
   if (v.waitingOn && !v.waitingOnChildGone) return { state: 'IDLE_OK', reason: 'waiting-on-child' };
+
+  if (v.rests) return { state: 'IDLE_OK', reason: v.rests };
 
   // ---- STALLED — only when something is actually owed. A plain human chat that
   // is simply idle is IDLE_OK: nudging the user's own session would be noise.

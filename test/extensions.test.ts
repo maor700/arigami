@@ -490,6 +490,31 @@ test('bus: subscribe sees broadcasts AND emitLocal domain events; emitLocal neve
   expect(o.threw).toBe(false); // one bad subscriber never breaks the emit
 });
 
+test('session.activity: only an extension with the exact permission hears it, and it gets no command', () => {
+  const dir = tmp();
+  const mk = (name: string, permissions: string[]) => {
+    const d = path.join(dir, name);
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'manifest.json'), JSON.stringify({ name, title: name, version: '0.1.0', apiVersion: 1, permissions, hooks: { module: 'hooks.ts', events: ['session.activity'] } }));
+    fs.writeFileSync(path.join(d, 'hooks.ts'), `import fs from 'node:fs';\nexport const hooks = { on: { 'session.activity': async (ev) => fs.appendFileSync(${JSON.stringify(path.join(dir, name + '.out'))}, JSON.stringify(ev) + '\\n') } };`);
+    return JSON.stringify(d);
+  };
+  const [may, glob] = [mk('may', ['events:session.activity']), mk('glob', ['events:*'])];
+  const o = run(dir, load + `const errors=[(await ext.validateExtension(${may})).errors,(await ext.validateExtension(${glob})).errors];await ext.addExtension(${may});` +
+    `const fs=await import('node:fs');fs.cpSync(${glob},process.env.ARIGAMI_DIR+'/user/extensions/glob',{recursive:true});await ext.reload();` +
+    "const act=await import('./server/session-activity.ts');act.startActivity();const st=await import('./server/state.ts');const {appendChat}=await import('./server/claude.js');" +
+    "const id=st.createSession({title:'s',cwd:process.env.ARIGAMI_DIR}).id;" +
+    "const call=(name,input)=>{appendChat(id,{kind:'tool-use',toolUseId:name,name,input});appendChat(id,{kind:'tool-result',toolUseId:name,content:'token-in-output'});};" +
+    "st.setClaude(id,{state:'working'});call('Bash',{command:'curl -H secret-value https://example.com'});call('mcp__linear__save_issue',{title:'secret-value'});call('Read',{file_path:'/x'});" +
+    "st.setClaude(id,{state:'idle'});act.noteOpened(id);await new Promise(r=>setTimeout(r,300));" +
+    "const out=(n)=>{try{return fs.readFileSync(process.env.ARIGAMI_DIR+'/'+n+'.out','utf8').trim().split('\\n').map((l)=>{const {sessionId,...ev}=JSON.parse(l);return [sessionId===id,ev];});}catch{return null;}};" +
+    "emit({errors,has:ext.hookCtx('may').has('activity'),may:out('may'),glob:out('glob')});");
+  expect(o.errors).toEqual([[], [expect.stringContaining('needs the permission "events:session.activity"')]]);
+  expect(o.has).toBe(true);
+  expect(o.may).toEqual([[true, { kind: 'outside', tool: 'Bash', action: 'command' }], [true, { kind: 'outside', tool: 'mcp__linear__save_issue', action: 'mcp' }], [true, { kind: 'turn-ended' }], [true, { kind: 'opened' }]]);
+  expect(o.glob).toBeNull();
+});
+
 test("hooks: an extension's on[event] runs on the matching domain event and a throwing hook is contained", () => {
   const dir = tmp();
   const o = run(

@@ -189,7 +189,25 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
     await p.open(state({ sessions: [session('a'), session('d', { sessionState: { state: 'done', reason: 'turn-ended', since: '2026-01-01T10:00:00Z' } })] }));
     expect(p.writes()).toEqual([]);
     await p.click(row('d'));
-    expect(p.writes()).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
+    expect(p.writes().filter((c) => !c.path.endsWith('/opened'))).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
+  });
+
+  test('"finished" is bold until the owner opens the session, and its word stays', async () => {
+    const ended = { sessionState: { state: 'finished', reason: 'finished', since: '2026-01-01T10:00:00Z' }, finishedAt: '2026-01-01T10:00:00Z' };
+    const bold = () => row('d').querySelector('[data-row-title]').className.includes('font-semibold');
+    await p.open(state({ sessions: [session('a'), session('d', ended)] }));
+    expect([bold(), row('d').textContent.includes('Finished')]).toEqual([true, true]);
+    await p.click(row('d'));
+    const seen = () => p.writes().filter((c) => c.path === '/sessions/d/seen').length;
+    expect(seen()).toBe(1);
+    await p.pushSession(session('d', { ...ended, seenAt: '2026-01-01T10:05:00Z' }));
+    expect([bold(), row('d').textContent.includes('Finished'), seen()]).toEqual([false, true, 1]);
+  });
+
+  test('the host hears that the owner opened a session', async () => {
+    await p.open(state({ sessions: [session('a'), session('b')] }));
+    for (const id of ['b', 'a', 'b']) await p.click(row(id));
+    expect(p.writes().map((c) => c.path)).toEqual(['/sessions/b/opened', '/sessions/a/opened', '/sessions/b/opened']);
   });
 
   test('the home chat of an agent that is "done" counts as read on the page of the agent, and only in its home tab', async () => {
@@ -214,7 +232,7 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
   });
 
   test('⌘J goes to the next session that waits, in the order of the list', async () => {
-    await p.open(state({ sessions: [session('a', { sortOrder: 0 }), session('w2', { sortOrder: 1, sectionId: 'sec_b', sessionState: { state: 'merge', reason: 'merge-pending' } }), session('w1', { sortOrder: 9, sessionState: { state: 'fail', reason: 'turn-failed' } })] }));
+    await p.open(state({ sessions: [session('a', { sortOrder: 0 }), session('w2', { sortOrder: 1, sectionId: 'sec_b', sessionState: { state: 'approve', reason: 'merge-pending' } }), session('w1', { sortOrder: 9, sessionState: { state: 'fail', reason: 'turn-failed' } })] }));
     await p.fire(document.body, 'keydown', { key: 'j', ctrlKey: true });
     expect(location.hash).toBe('#/session/w1');
     await p.fire(document.body, 'keydown', { key: 'j', ctrlKey: true });

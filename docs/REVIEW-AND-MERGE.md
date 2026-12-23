@@ -45,8 +45,17 @@ merge that work (`merge_session` answers `pr-link-waiting`) while the card waits
 owner and a Full session set the pointers as ever.
 
 A session "has a pull request" when `metadata.pr` holds a PR URL, or when it
-has both `metadata.repo` and `metadata.prNumber`. The author and the viewer
-come from `gh`: the PR's author, and the login of the host's `gh` token.
+has both `metadata.repo` and `metadata.prNumber`.
+
+A session with a `metadata.branch` and no link still shows the status of the
+pull request of that branch: `server/pr-status.ts` finds it in the repository
+of `origin` (not from a fork, and not one that ended before the session
+started; the newest open one wins). That is for the status only. It never sets
+`metadata.pr`, so Approve and Merge act as for a session without a pull
+request. Set `metadata.pr` to link it. `metadata.pr: null` turns the search off.
+
+The author and the viewer come from `gh`: the PR's author, and the login of the
+host's `gh` token.
 
 In every mode, Approve also:
 

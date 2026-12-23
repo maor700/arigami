@@ -147,7 +147,7 @@ test('more than one waiting item on the same row shows the count, not the glyph'
 test('a waiting session hidden inside a collapsed folder rolls up onto the folder row', async () => {
   FOLDERS = [{ id: 'f1', name: 'My Folder', collapsed: true, sortOrder: 0 }];
   const sessions = [
-    { id: 's1', title: 'in a folder', folderId: 'f1', metadata: {}, claude: { state: 'idle' }, sessionState: { state: 'merge', reason: 'merge-pending' } },
+    { id: 's1', title: 'in a folder', folderId: 'f1', metadata: {}, claude: { state: 'idle' }, sessionState: { state: 'approve', reason: 'merge-pending' } },
     { id: 's2', title: 'also in the folder', folderId: 'f1', metadata: {}, claude: { state: 'idle' } },
   ];
   const out = await renderRail(sessions);

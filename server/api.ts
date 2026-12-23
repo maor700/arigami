@@ -72,6 +72,8 @@ import {
   provisionChildWorktree,
 } from './git.js';
 import { mergeBranch, baseStatus, mergeMessage } from './merge.js';
+import { notePrWrite } from './pr-status.js';
+import { noteOpened } from './session-activity.js';
 import * as approval from './lib/review-approval.js';
 import fs from 'node:fs';
 
@@ -4022,7 +4024,7 @@ export async function approvalContext(s: any, o: { fresh?: boolean } = {}) {
   const actionAt = reviewCardAt(s);
   const current = approval.approvalCurrent(md, { sha, mode, actionAt });
   // an unreachable GitHub says nothing: the last known facts stay
-  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current, open: !facts || facts.state === 'OPEN', reviewers: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(String(facts?.decision)) } })) state.rebroadcast(s.id);
+  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current } })) state.rebroadcast(s.id);
   return { ref, facts, mode, sha, current };
 }
 
@@ -6760,6 +6762,7 @@ export async function handle(
           } else if (op === 'disable-auto') await gmod.disableAuto(owner, repo, num);
           else if (op === 'update-branch') await gmod.updateBranch(owner, repo, num, body.rebase === true);
           else await gmod.markReady(owner, repo, num);
+          notePrWrite({ owner, repo, number: Number(num) });
           return json(res, { ok: true });
         } catch (e) {
           return json(res, { error: (e as Error).message }, 502);
@@ -9594,11 +9597,15 @@ export async function handle(
       state.setStanding(id, { outcome: { kind, ...(own ? { stateId: own.id } : {}), ...(ask ? { ask } : {}), ...(on ? { on } : {}), atSeq: claude.chatSeq(id) } });
       return json(res, { ok: true });
     }
-    if ((sub === 'seen' || sub === 'title/auto' || sub === 'state') && !isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
+    if ((sub === 'seen' || sub === 'opened' || sub === 'title/auto' || sub === 'state') && !isPerson(req)) return json(res, { error: 'only the owner does this' }, 403);
     if (sub === 'seen' && m === 'POST') {
       const at = new Date().toISOString();
       state.setStanding(id, { seenAt: at });
       return json(res, { ok: true, seenAt: at });
+    }
+    if (sub === 'opened' && m === 'POST') {
+      noteOpened(id);
+      return json(res, { ok: true });
     }
     if (sub === 'title/auto' && m === 'POST') {
       state.setStanding(id, { titleSource: 'auto' });

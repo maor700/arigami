@@ -200,7 +200,7 @@ export const prKey = (t: PrTarget): string => `${t.owner}/${t.repo}#${t.number}`
 // several queries rather than one that GitHub rejects.
 export const PR_BATCH_SIZE = 20;
 
-const PR_FRAGMENT = `fragment PrFields on PullRequest {
+export const PR_FRAGMENT = `fragment PrFields on PullRequest {
   number url state merged mergeable headRefOid
   author { login }
   baseRepository { name owner { login } }
@@ -216,19 +216,19 @@ const PR_FRAGMENT = `fragment PrFields on PullRequest {
 
 // owner/repo/number travel as GraphQL variables, never spliced into the query
 // text — a PR URL is user input and `[^/]+` accepts quotes and braces.
-// `fragment` defines PrFields.
-export function buildPrBatchQuery(targets: PrTarget[], fragment = PR_FRAGMENT): { query: string; vars: Record<string, string | number> } {
+// `fragments` defines what `fieldsOf` names.
+export function buildPrBatchQuery<T extends PrTarget>(targets: T[], fragments = PR_FRAGMENT, fieldsOf: (t: T) => string = () => '...PrFields'): { query: string; vars: Record<string, string | number> } {
   const decl: string[] = [];
   const body: string[] = [];
   const vars: Record<string, string | number> = {};
   targets.forEach((t, i) => {
     decl.push(`$o${i}: String!, $r${i}: String!, $n${i}: Int!`);
-    body.push(`p${i}: repository(owner: $o${i}, name: $r${i}) { pullRequest(number: $n${i}) { ...PrFields } }`);
+    body.push(`p${i}: repository(owner: $o${i}, name: $r${i}) { pullRequest(number: $n${i}) { ${fieldsOf(t)} } }`);
     vars[`o${i}`] = t.owner;
     vars[`r${i}`] = t.repo;
     vars[`n${i}`] = t.number;
   });
-  const query = `query(${decl.join(', ')}) {\n  rateLimit { cost remaining resetAt }\n  viewer { login }\n  ${body.join('\n  ')}\n}\n${fragment}`;
+  const query = `query(${decl.join(', ')}) {\n  rateLimit { cost remaining resetAt }\n  viewer { login }\n  ${body.join('\n  ')}\n}\n${fragments}`;
   return { query, vars };
 }
 

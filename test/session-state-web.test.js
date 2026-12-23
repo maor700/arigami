@@ -52,6 +52,20 @@ describe('the look of a state', () => {
     expect(look.lookOf(s, [])).toMatchObject({ label: 'Question', icon: 'ask' }); // deleted in the meantime
   });
 
+  test('the two ends of a turn: both are bold until they are read, neither waits for the owner, and "Finished" keeps its word after', () => {
+    const of = (state, seenAt) => { const s = at(state, { finishedAt: '2026-01-01T10:00:00Z', seenAt }); const { label, icon, color, need, hot } = look.lookOf(s, []); return [label, icon, color, need, hot, look.isUnread(s)]; };
+    expect(of('done')).toEqual(['New answer', 'answer', 'st-done', false, true, true]);
+    expect(of('finished')).toEqual(['Finished', 'done', 'st-done', false, true, true]);
+    expect(of('finished', '2026-01-01T09:00:00Z')).toEqual(['Finished', 'done', 'st-done', false, true, true]); // read before this turn ended
+    expect(of('finished', '2026-01-01T11:00:00Z')).toEqual(['Finished', 'done', 'st-done', false, false, false]);
+  });
+
+  test('the state "merge" of an older host is an approval when the merge is here, and nothing when a pull request says it', () => {
+    const of = (reason) => look.lookOf(at('merge', { sessionState: { state: 'merge', reason } }), [{ id: 'merge', name: '', icon: 'merge', color: 'merge' }]);
+    expect(of('merge-pending')).toMatchObject({ state: 'approve', label: 'Approve', need: true });
+    expect(of('merge-ready')).toMatchObject({ state: 'quiet', label: '', need: false });
+  });
+
   test('a quiet session and a session from a host that sends no state have no word', () => {
     expect(look.lookOf(at('quiet'), []).label).toBe('');
     expect(look.lookOf({ id: 's' }, [])).toMatchObject({ state: 'quiet', label: '', need: false });

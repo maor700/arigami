@@ -115,6 +115,9 @@ const GATE_NAMES = ['merge.before'];
 /** A gate blocks a human's merge — generous, but never forever. */
 const GATE_TIMEOUT_MS = 5 * 60_000;
 const HOOK_TIMEOUT_MS = 60_000;
+const ACTIVITY = 'session.activity';
+/** It says what the agent does, all day long, so the owner must see it at install. A glob does not count. */
+const mayHearActivity = (m: { permissions?: string[] }): boolean => (m.permissions || []).includes(`events:${ACTIVITY}`);
 const MTIME_POLL_MS = 30_000;
 
 // ---------------------------------------------------------------------------
@@ -551,6 +554,7 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
           if (!GATE_NAMES.includes(g)) warnings.push(`hooks.gates: "${g}" is not a gate this host runs (${GATE_NAMES.join(', ')})`);
           else if (typeof h.gates?.[g] !== 'function') errors.push(`hooks.gates: "${g}" is declared but ${m.hooks.module} exports no such gate`);
         }
+        if (typeof h.on?.[ACTIVITY] === 'function' && !mayHearActivity(m)) errors.push(`hooks.on: "${ACTIVITY}" needs the permission "events:${ACTIVITY}"`);
         for (const ev of m.hooks.events || []) if (typeof h.on?.[ev] !== 'function') warnings.push(`hooks.events: "${ev}" is declared but ${m.hooks.module} has no handler for it`);
       } catch (e) {
         errors.push(`hooks: importing ${m.hooks.module} threw — ${(e as Error).message}`);
@@ -927,6 +931,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
     const h = pickHooks(mod);
     for (const [ev, fn] of Object.entries(h.on || {})) {
       if (typeof fn !== 'function') continue;
+      if (ev === ACTIVITY && !mayHearActivity(manifest)) { extLog(name, `hook ${ev} is off: it needs the permission "events:${ev}"`); continue; }
       entry.unsubs.push(subscribeHook(name, ev, fn as any));
       entry.contributions.hooks++;
     }
@@ -1538,6 +1543,7 @@ function hostHas(feature: string): boolean {
     case 'tabs':
     case 'cards':
     case 'statuses':
+    case 'activity':
       return true;
     case 'daemons':
       return false;

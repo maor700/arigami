@@ -30,8 +30,7 @@ import {
 import {
   classifyGhError,
   diffPr,
-  buildPrBatchQuery,
-  parsePrBatch,
+  snapshotFromGraphql,
   prKey,
   PR_BATCH_SIZE,
   type PrSnapshot,
@@ -82,8 +81,9 @@ import * as slack from './slack.js';
 // extension's provider is dispatched through the registry with a deadline and
 // then rejoins this file's watermark/backoff/wake machinery unchanged.
 import * as registry from './listeners-registry.js';
-import { ghGraphql, ghPausedUntil, ghQuotaLeft, noteGhRate, type GhResult } from './lib/gh-graphql.js';
-import { refreshPrStatus } from './pr-status.js';
+import { ghPausedUntil, ghQuotaLeft, type GhResult } from './lib/gh-graphql.js';
+import { readPrBatch, type PrAsk } from './pr-reader.js';
+import { dueForListeners } from './pr-status.js';
 import { emitLocal, subscribe as subscribeBus } from './bus.js';
 
 const execFileP = promisify(execFile);
@@ -201,24 +201,22 @@ async function pollGithubPrBatch(due: Listener[], now: number): Promise<Map<stri
     g.listeners.push(l);
     byPr.set(k, g);
   }
-  const groups = [...byPr.values()];
-  for (let i = 0; i < groups.length; i += PR_BATCH_SIZE) {
-    const chunk = groups.slice(i, i + PR_BATCH_SIZE);
-    const { query, vars } = buildPrBatchQuery(chunk.map((g) => g.target));
-    const res = await ghGraphql(query, vars);
+  const asks: PrAsk[] = [...[...byPr.values()].map((g) => ({ ...g.target, events: true })), ...dueForListeners(new Set(byPr.keys()))];
+  for (let i = 0; i < asks.length; i += PR_BATCH_SIZE) {
+    const chunk = asks.slice(i, i + PR_BATCH_SIZE);
+    const listenersOf = (a: PrAsk): Listener[] => (a.events ? byPr.get(prKey(a))!.listeners : []);
+    const { res, results, viewer } = await readPrBatch(chunk);
     if (!res.ok) {
       const err = { kind: classifyGhError(res.status, res.stderr), message: res.stderr };
-      for (const g of chunk) for (const l of g.listeners) out.set(l.id, prOutcome(l, undefined, err));
+      for (const a of chunk) for (const l of listenersOf(a)) out.set(l.id, prOutcome(l, undefined, err));
       continue;
     }
-    const { results, rate, viewer } = parsePrBatch(res.data?.data, res.data?.errors, chunk.length);
-    noteGhRate(rate);
     rememberSelfLogin(viewer);
     const me = viewer || (await ghSelfLogin());
-    chunk.forEach((g, j) => {
+    chunk.forEach((a, j) => {
       const r = results[j];
-      for (const l of g.listeners)
-        out.set(l.id, 'snap' in r ? prOutcome(l, r.snap, undefined, me) : prOutcome(l, undefined, r.err));
+      for (const l of listenersOf(a))
+        out.set(l.id, 'snap' in r ? prOutcome(l, snapshotFromGraphql(r.snap)!, undefined, me) : prOutcome(l, undefined, r.err));
     });
     // Stop spending the bucket mid-run: the rest waits for the next tick.
     if (ghPausedUntil(now)) break;
@@ -471,8 +469,6 @@ export function enqueueWake(sessionId: string, text: string, key?: string): void
 
 function enqueue(l: Listener, text: string, nextWatermark: Record<string, unknown>, terminal: boolean): void {
   const was = pending.get(l.id);
-  // The same news is queued again on every poll until the session is idle.
-  if (l.type === 'github-pr' && was?.text !== text) refreshPrStatus(l.sessionId);
   pending.set(l.id, { sessionId: l.sessionId, text, nextWatermark, terminal });
   tryDeliver(l.sessionId);
   if (!was && pending.has(l.id))
@@ -969,7 +965,7 @@ async function tick(): Promise<void> {
     if (pr.length) {
       const resumeAt = ghPausedUntil(now);
       if (resumeAt) {
-        llog(pr[0].id, 'warn', `GitHub quota low (${ghQuotaLeft()} left) — github-pr polling paused until ${new Date(resumeAt).toISOString()}`);
+        llog(pr[0].id, 'warn', `GitHub quota low (${ghQuotaLeft()} left), or GitHub asked to wait — github-pr polling paused until ${new Date(resumeAt).toISOString()}`);
         for (const l of pr) patchListener(l.id, { nextPollAt: resumeAt });
         due = due.filter((l) => l.type !== 'github-pr' || now > l.ttlAt);
       } else {

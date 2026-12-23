@@ -36,7 +36,6 @@ export const strings = {
   'side.brief.rewrite': 'Write it again from the whole conversation',
   'side.brief.turnOff': 'Turn the summary off',
   'side.next.show': 'Show in the chat',
-  'side.next.pr': 'Open the pull request',
   'side.next.review': 'Review the changes',
   'side.agentCard.close': 'Close for good',
   'side.agentCard.closeTitle': 'Close “{title}” for good?',

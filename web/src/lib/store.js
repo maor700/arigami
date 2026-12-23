@@ -743,7 +743,9 @@ function gapFill(sid, from = state.chatStale[sid] ?? lastSeq(state.chats[sid])) 
 
 // RESUME: App tells the store which session is on screen (selection or deep link).
 export function setOpenSession(id) {
-  if (state.openSessionId !== (id || null)) state = { ...state, openSessionId: id || null };
+  if (state.openSessionId === (id || null)) return;
+  state = { ...state, openSessionId: id || null };
+  if (id) api.post(`/sessions/${id}/opened`).catch(() => {});
 }
 
 export async function answerPermission(sessionId, requestId, behavior, message) {

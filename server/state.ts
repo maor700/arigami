@@ -4,13 +4,13 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { broadcast as busBroadcast, emitLocal, subscribe } from './bus.js';
 import { ladderBadge, DEFAULT_THRESHOLDS } from './supervisor.js'; // pure — no cycle
-import { sessionState, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
+import { sessionState, turnKind, type SessionState, type TurnOutcome, type ChatOutcome } from './session-state.js';
 import { factsOf, forgetFacts } from './session-facts.js';
 import { groupOf } from './own-states.js';
 import * as sections from './sections.js';
 import type { PanelCard, PanelCards } from './panel-cards.js';
 import { prRefOf } from './lib/review-approval.js';
-import { GITHUB, onSourceChange, statusesForWire, toStore, type SessionStatus, type StatusInput, type StoredStatus } from './session-statuses.js';
+import { onSourceChange, statusesForWire, toStore, type SessionStatus, type StatusInput, type StoredStatus } from './session-statuses.js';
 import { cfg, ensureConfigFile, defaultEngine } from './lib/config.js';
 import { migrateFile, stamp, SchemaVersionError } from './lib/schema-version.js';
 import { STATE_SCHEMA } from './lib/state-schemas.js';
@@ -705,7 +705,7 @@ function helperAsks(s: Session, depth: number): NonNullable<Parameters<typeof se
   if (depth > 2) return [];
   return hostHelpersOf(s.id).filter((c) => !c.archived).flatMap((c) => {
     const st = sessionStateOf(c, depth + 1);
-    return NEEDS_OWNER_STATES.has(st.state)
+    return NEEDS_OWNER_STATES.has(st.state) && st.reason !== 'merge-pending'
       ? [{ state: st.state as 'screen' | 'ask' | 'approve', reason: st.reason, since: st.since, subagent: { id: c.id, title: c.title || c.id } }]
       : [];
   });
@@ -720,13 +720,24 @@ export function subagentsOf(s: Session): Subagent[] {
   return sortHelpers([...withAsking(native, s.claude?.state === 'awaiting-input' ? asking || null : null), ...host.map((c) => fromHostRun(c, sessionStateOf(c)))]);
 }
 
+/** When the owner approved, if nothing but the merge is left. A session with a pull request shows that on the pull request. */
+export function mergeLeftSince(s: Session): string | null {
+  const md = (s.metadata || {}) as Record<string, any>;
+  const left = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && factsOf(s.id).approval?.current !== false
+    && !!md.branch && md.branch !== md.base && !prRefOf(md) && !Object.values(s.sourceStatuses || {}).some((x) => x.pr);
+  return left ? String(md.review.at || s.updatedAt) : null;
+}
+
+/** The last turn left nothing to do for now: it waits for something, or all the work is done. */
+export function restsAs(s: Session): 'waiting' | 'finished' | null {
+  const kind = turnKind(s.outcome, s.chatOutcome, groupOf)?.kind;
+  return kind === 'waiting' || kind === 'finished' ? kind : null;
+}
+
 export function sessionStateOf(s: Session, depth = 0): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
   const waitingOn = md.waitingOn || null;
-  const gh = s.sourceStatuses?.[GITHUB];
-  const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && live.approval?.open !== false
-    && ((!!md.branch && md.branch !== md.base) || !!prRefOf(md));
   return sessionState({
     view: {
       id: s.id,
@@ -747,9 +758,7 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     screenRequest: s.claude?.screenRequest,
     setupRequest: s.claude?.setupRequest,
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
-    approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
-    waitsForReviewers: !!live.approval?.reviewers,
-    mergeReadyAt: gh?.pr?.yourMerge && !md.merged ? gh.at : null,
+    approvedAt: mergeLeftSince(s),
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,
     ...(live.error?.cls === 'limit' ? quotaOf(s, live.error.at) : {}),

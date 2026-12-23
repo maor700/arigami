@@ -17,7 +17,7 @@ export interface State {
   when?: string;
 }
 
-export const ICONS = ['screen', 'ask', 'approve', 'merge', 'fail', 'work', 'wait', 'done', 'clock', 'pause', 'eye', 'send', 'phone', 'user', 'flag', 'star'] as const;
+export const ICONS = ['screen', 'ask', 'approve', 'merge', 'fail', 'work', 'wait', 'answer', 'done', 'clock', 'pause', 'eye', 'send', 'phone', 'user', 'flag', 'star'] as const;
 export const COLORS = ['ask', 'approve', 'merge', 'fail', 'work', 'done', 'wait'] as const;
 export const MAX_OWN = 20;
 const MAX_NAME = 40;
@@ -25,8 +25,11 @@ const MAX_WHEN = 200;
 
 type SystemId = Exclude<StateName, 'quiet'>;
 const SYSTEM_IDS = STATE_ORDER.filter((s): s is SystemId => s !== 'quiet');
-const groupOfSystem = (id: SystemId): StateGroup => (needsOwner(id) ? 'need' : id === 'done' ? 'done' : 'progress');
-export const SYSTEM: readonly State[] = SYSTEM_IDS.map((id) => ({ id, name: '', icon: id, color: id === 'screen' ? 'ask' : id, group: groupOfSystem(id) }));
+const groupOfSystem = (id: SystemId): StateGroup => (needsOwner(id) ? 'need' : id === 'done' || id === 'finished' ? 'done' : 'progress');
+/** "done" is a new answer, and "finished" has the check mark. */
+const ICON: Partial<Record<SystemId, string>> = { done: 'answer', finished: 'done' };
+const COLOR: Partial<Record<SystemId, string>> = { screen: 'ask', finished: 'done' };
+export const SYSTEM: readonly State[] = SYSTEM_IDS.map((id) => ({ id, name: '', icon: ICON[id] || id, color: COLOR[id] || id, group: groupOfSystem(id) }));
 
 export class StateError extends Error {}
 
@@ -90,7 +93,7 @@ function store(next: State[]): void {
 
 const isSystem = (id: string): boolean => SYSTEM.some((s) => s.id === id);
 
-/** The eight system states in their order, then the owner's own in the order they were added. */
+/** The system states in their order, then the owner's own in the order they were added. */
 export function listStates(): State[] {
   const saved = load();
   return [...SYSTEM.map((s) => saved.find((x) => x.id === s.id) || s), ...saved.filter((x) => !isSystem(x.id))];
