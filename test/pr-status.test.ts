@@ -1,5 +1,5 @@
 // The GitHub status on real sessions: when the host reads it, what it keeps, and what the wire and the state of the session
-// say. `gh` is a script that answers from a file, and the slow timers are run by hand.
+// say. `gh` is a script that answers from a file, the slow timers are run by hand, and the wait that makes one query of many changes is short.
 import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,11 +12,19 @@ const fs = require('node:fs'), path = require('node:path'), dir = __dirname, arg
 const v = Object.fromEntries(args.filter((a) => /^[orn]\\d+=/.test(a)).map((a) => a.split('=')));
 const asked = Object.keys(v).filter((k) => k[0] === 'o').map((k) => [k.slice(1), v[k] + '/' + v['r' + k.slice(1)] + '#' + v['n' + k.slice(1)]]);
 const forStatus = args.some((a) => a.includes('viewerDidAuthor'));
+const branches = args.some((a) => a.includes('headRefName:'));
 if (forStatus) fs.appendFileSync(path.join(dir, 'asked'), JSON.stringify(asked.map((a) => a[1])) + '\\n');
-const { prs, down, remaining = 4000 } = JSON.parse(fs.readFileSync(path.join(dir, 'github.json'), 'utf8'));
+const { prs, down, remaining = 4000, repos = {} } = JSON.parse(fs.readFileSync(path.join(dir, 'github.json'), 'utf8'));
 if (down) { process.stderr.write('gh: HTTP 502'); process.exit(1); }
 const data = { rateLimit: { cost: 1, remaining, resetAt: new Date(Date.now() + 9e6).toISOString() }, viewer: { login: 'octo-dev' } }, errors = [];
-for (const [i, key] of asked) { data['p' + i] = prs[key] ? { pullRequest: prs[key] } : null; if (!prs[key]) errors.push({ type: 'NOT_FOUND', path: ['p' + i], message: 'no' }); }
+if (branches) {
+  const b = Object.fromEntries(args.filter((a) => /^b\\d+=/.test(a)).map((a) => [a.slice(1, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
+  fs.appendFileSync(path.join(dir, 'looked'), JSON.stringify(Object.keys(b).map((i) => v['o' + i] + '/' + v['r' + i] + ':' + b[i])) + '\\n');
+  for (const i of Object.keys(b)) {
+    const all = (repos[v['o' + i] + '/' + v['r' + i]]?.[b[i]] || []).map((p) => ({ isCrossRepository: false, closedAt: null, ...p }));
+    data['p' + i] = { defaultBranchRef: { name: 'main' }, open: { nodes: all.filter((p) => !p.closedAt) }, ended: { nodes: all.filter((p) => p.closedAt) } };
+  }
+} else for (const [i, key] of asked) { data['p' + i] = prs[key] ? { pullRequest: prs[key] } : null; if (!prs[key]) errors.push({ type: 'NOT_FOUND', path: ['p' + i], message: 'no' }); }
 console.log(JSON.stringify({ data, ...(errors.length ? { errors } : {}) }));
 process.exit(errors.length ? 1 : 0);
 `;
@@ -25,10 +33,10 @@ const ALL = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`acme/web#${
 
 const SETUP = `
   const fs = await import('node:fs');
-  const every = [], later = [];
+  const every = [], later = [], second = [];
   const realTimeout = globalThis.setTimeout;
   globalThis.setInterval = (fn, ms) => { every.push({ fn, ms }); return { unref() {} }; };
-  globalThis.setTimeout = (fn, ms, ...a) => { if (ms === 15000) { later.push(fn); return { unref() {} }; } return realTimeout(fn, ms, ...a); };
+  globalThis.setTimeout = (fn, ms, ...a) => { if (ms === 15000) { later.push(fn); return { unref() {} }; } if (ms === 5000 && String(fn).includes('refreshPrStatus')) { second.push(fn); return { unref() {} }; } if (ms === 500) ms = 50; return realTimeout(fn, ms, ...a); };
   let skew = 0;
   const now = Date.now;
   Date.now = () => now() + skew;
@@ -41,9 +49,10 @@ const SETUP = `
   const make = (title, n) => st.createSession({ title, cwd: process.env.ARIGAMI_DIR, metadata: n ? { pr: url(n) } : {} }).id;
   const wire = (id) => st.toWireSession(st.getSession(id));
   const gh = (id) => wire(id).statuses.find((s) => s.source === 'github')?.pr;
-  const until = async (fn) => { for (let i = 0; i < 200; i++) { if (await fn()) return; await Bun.sleep(25); } throw new Error('not in time: ' + fn); };
-  const quiet = () => Bun.sleep(900);
-  const slow = () => every.find((t) => t.ms === 300000).fn();
+  const until = async (fn) => { for (let i = 0; i < 140; i++) { if (await fn()) return; await Bun.sleep(25); } throw new Error('not in time: ' + fn); };
+  const looked = () => { try { return fs.readFileSync(dir + '/looked', 'utf8').trim().split('\\n').map((l) => JSON.parse(l)); } catch { return []; } };
+  const quiet = () => Bun.sleep(400);
+  const slow = () => every.find((t) => t.fn.name === 'sweep').fn();
 `;
 function run(body: string, github: unknown = { prs: ALL }): any {
   const dir = tmpDir('pr-status-');
@@ -96,19 +105,22 @@ test('another pull request, none, and an archived session', () => {
   expect(o).toEqual({ between: null, moved: 'approved', none: [], archived: 'review', asked: [['acme/web#3'], ['acme/web#6']] });
 });
 
-test('the slow timer reads again what is open, and leaves what is merged', () => {
+test('the timer reads again what is open every 30 s, what is closed every 5 min, and leaves what is merged', () => {
   const o = run(`
     ps.startPrStatus();
-    const a = make('a', 3), m = make('m', 7);
-    await until(() => gh(a) && gh(m));
+    const a = make('a', 3), m = make('m', 7), c = make('c', 8);
+    await until(() => gh(a) && gh(m) && gh(c));
     slow(); await quiet();
     const fresh = asked().length;
-    github({ prs: { 'acme/web#3': ${JSON.stringify(pr(4, { number: 3 }))} } });
+    github({ prs: { 'acme/web#3': ${JSON.stringify(pr(4, { number: 3 }))}, 'acme/web#8': ${JSON.stringify(pr(2, { number: 8 }))} } });
+    skew = 30000; slow();
+    await until(() => gh(a).stage === 'changes'); await quiet();
+    const closed = gh(c).stage;
     skew = 6 * 60000; slow();
-    await until(() => gh(a).stage === 'changes');
-    emit({ fresh, asked: asked().slice(1), merged: gh(m).stage });
+    await until(() => gh(c).stage === 'opened');
+    emit({ every: every.find((t) => t.fn.name === 'sweep').ms, fresh, asked: asked().slice(1).map((l) => l.sort()), closed, merged: gh(m).stage });
   `);
-  expect(o).toEqual({ fresh: 1, asked: [['acme/web#3']], merged: 'merged' });
+  expect(o).toEqual({ every: 30000, fresh: 1, asked: [['acme/web#3'], ['acme/web#3', 'acme/web#8']], closed: 'closed', merged: 'merged' });
 });
 
 test('a github-pr listener that fires reads the status at once, and only one time for the same news', () => {
@@ -176,4 +188,171 @@ test('the status is on the disk, and a merged pull request is not read again aft
     emit({ kept: JSON.stringify(kept).includes('sourceStatuses'), again: JSON.parse(again.stdout.toString().trim().split('\\n').pop()), asked: asked() });
   `);
   expect(o).toEqual({ kept: true, again: { before: ['merged', 'review'], after: ['merged', 'review'] }, asked: [['acme/web#3']] });
+});
+
+// ---- what an agent, the host and the owner do ---------------------------------------------------------------------------
+
+const ASKED = pr(5, { number: 4, url: 'https://github.com/acme/web/pull/4' });
+const WRITE = 'gh api -X POST repos/acme/web/pulls/4/requested_reviewers -f reviewers[]=dana-l';
+// Each engine: how its events arrive for one shell command, and for one tool of a GitHub MCP server.
+type Line = (call: 'shell' | 'mcp', part: 'start' | 'end') => string;
+const claudeLine = (parent: string | null): Line => (call, part) => `pickEngine(st.getSession(a)).handleEvent(a, ${JSON.stringify(part === 'start'
+  ? { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', ...(call === 'shell' ? { name: 'Bash', input: { command: WRITE } } : { name: 'mcp__github__request_reviewers', input: {} }) }] }, parent_tool_use_id: parent }
+  : { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] }, parent_tool_use_id: parent })});`;
+const LINES: Record<string, Line> = {
+  claude: claudeLine(null),
+  'claude helper': claudeLine('h1'),
+  'codex exec': (call, part) => `cx.codexHandleEvent(a, ${JSON.stringify({ type: part === 'start' ? 'item.started' : 'item.completed', item: { id: 'i1', status: part === 'start' ? 'in_progress' : 'completed',
+    ...(call === 'shell' ? { type: 'command_execution', command: `/bin/bash -lc '${WRITE}'`, aggregated_output: '', exit_code: part === 'start' ? null : 0 } : { type: 'mcp_tool_call', server: 'github', tool: 'request_reviewers', arguments: {}, result: { content: [] } }) } })});`,
+  'codex app': (call, part) => `app.appHandleEvent(a, ${JSON.stringify({ method: part === 'start' ? 'item/started' : 'item/completed', params: { threadId: 't', turnId: 'u', item: { id: 'i1', status: part === 'start' ? 'inProgress' : 'completed',
+    ...(call === 'shell' ? { type: 'commandExecution', command: `/bin/bash -lc '${WRITE}'`, aggregatedOutput: '', exitCode: part === 'start' ? null : 0 } : { type: 'mcpToolCall', server: 'github', tool: 'request_reviewers', arguments: {}, result: { content: [] } }) } } })});`,
+  gemini: (call, part) => `g.acpHandleEvent(a, ${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'g1', update: { sessionUpdate: part === 'start' ? 'tool_call' : 'tool_call_update', toolCallId: 'c1', status: part === 'start' ? 'in_progress' : 'completed',
+    ...(call === 'shell' ? { name: 'run_command', kind: 'execute', rawInput: { CommandLine: WRITE } } : { name: 'mcp_github_request_reviewers', kind: 'other', rawInput: {} }) } } })});`,
+};
+const ENGINES = `
+  const cl = await import('./server/claude.js');
+  const cx = await import('./server/codex.ts');
+  const app = await import('./server/codex-app.ts');
+  const g = await import('./server/gemini-acp.ts');
+  const { pickEngine } = await import('./server/lib/engine-driver.ts');
+  const on = (engine) => st.createSession({ title: engine, engine, cwd: process.env.ARIGAMI_DIR, metadata: { pr: url(4) } }).id;
+`;
+
+for (const [name, line] of Object.entries(LINES)) for (const call of ['shell', 'mcp'] as const) {
+  test(`${name}, ${call}: a call that can change GitHub reads the status when it ends, and again for the new state`, () => {
+    const o = run(`${ENGINES}
+      ps.startPrStatus();
+      const a = on('${name.split(' ')[0]}');
+      app.stateOf(a).threadId = 't'; g.stateOf(a).sessionId = 'g1';
+      await until(() => gh(a)?.stage === 'changes');
+      ${line(call, 'start')} await quiet();
+      const running = asked().length;
+      ${line(call, 'end')} await until(() => asked().length === 2); await quiet();
+      const old = gh(a).stage;
+      github({ prs: { 'acme/web#4': ${JSON.stringify(ASKED)} } });
+      second.forEach((fn) => fn());
+      await until(() => gh(a).stage === 'rereview');
+      emit({ running, old, asked: asked().length, timers: second.length });
+    `);
+    expect(o).toEqual({ running: 1, old: 'changes', asked: 3, timers: 1 });
+  });
+}
+
+test('the end of a turn reads the status, on every engine. A question in the middle of one, or a local command, does not', () => {
+  const o = run(`${ENGINES}
+    ps.startPrStatus();
+    const ids = ['claude', 'codex', 'gemini'].map(on);
+    await until(() => ids.every(gh));
+    const seen = await Promise.all(ids.map(async (id) => {
+      st.setClaude(id, { state: 'working' });
+      cl.appendChat(id, { kind: 'tool-use', toolUseId: 'x', name: 'Bash', input: { command: 'cat gh.txt && git status' } });
+      cl.appendChat(id, { kind: 'tool-result', toolUseId: 'x', content: '' });
+      st.setClaude(id, { state: 'awaiting-input' }); st.setClaude(id, { state: 'working' });
+    }));
+    await quiet();
+    const during = asked().length, after = [];
+    for (const id of ids) { const n = asked().length; st.setClaude(id, { state: 'idle' }); await until(() => asked().length > n); after.push(asked().length - n); }
+    emit({ during, after, again: second.length });
+  `);
+  expect(o).toEqual({ during: 1, after: [1, 1, 1], again: 0 });
+});
+
+test('the host merges or changes a pull request, and the owner opens a session', () => {
+  const o = run(`
+    const bus = await import('./server/bus.js');
+    ps.startPrStatus();
+    const a = make('a', 3), b = make('b', 4);
+    await until(() => gh(a) && gh(b));
+    const news = [];
+    const step = async (fn) => { const n = asked().length; fn(); await quiet(); news.push(asked().slice(n)); };
+    await step(() => bus.emitLocal('merge.done', { sessionId: a, pr: 3 }));
+    await step(() => bus.emitLocal('merge.done', { sessionId: b })); // a local merge
+    await step(() => ps.notePrWrite({ owner: 'Acme', repo: 'web', number: 4 }));
+    await step(() => ps.prStatusOpened(a));
+    skew = 20000;
+    await step(() => ps.prStatusOpened(a));
+    emit(news);
+  `);
+  expect(o).toEqual([[['acme/web#3']], [], [['acme/web#4']], [], [['acme/web#3']]]);
+});
+
+test('a restricted session cannot make the host read in a loop', () => {
+  const o = run(`
+    ps.startPrStatus();
+    const a = make('a', 3);
+    await until(() => gh(a));
+    st.getSession(a).profile = { id: 'p' };
+    for (let i = 0; i < 3; i++) { ps.noteGithubWrite(a); await quiet(); }
+    emit({ asked: asked().length, again: second.length });
+  `);
+  expect(o).toEqual({ asked: 2, again: 1 });
+});
+
+// ---- the link to the pull request of the branch ---------------------------------------------------------------------------
+
+const REPO = `
+  const git = (dir, ...a) => Bun.spawnSync(['git', '-C', dir, ...a]);
+  const repo = (name, remote) => { const d = process.env.ARIGAMI_DIR + '/' + name; fs.mkdirSync(d); git(d, 'init', '-q'); if (remote) git(d, 'remote', 'add', 'origin', remote); return d; };
+  const web = repo('web', 'git@github.com:acme/web.git');
+  const on = (branch, metadata = {}, cwd = web) => st.createSession({ title: branch, cwd, metadata: { branch, ...metadata } }).id;
+  const link = (id) => st.getSession(id).metadata.pr;
+  const day = (n) => new Date(Date.now() + n * 864e5).toISOString();
+`;
+const url = (n: number) => `https://github.com/acme/web/pull/${n}`;
+
+test('a session gets the pull request of its branch: the newest open one, of its own repository, that did not end before it started', () => {
+  const o = run(`${REPO}
+    github({ prs: ${JSON.stringify(ALL)}, repos: {
+      'acme/web': {
+        'feat/new': [{ url: url(3) }], 'feat/two': [{ url: url(4) }, { url: url(1) }, { url: url(8), closedAt: day(1) }], 'feat/fork': [{ url: url(2), isCrossRepository: true }],
+        'feat/old': [{ url: url(7), closedAt: day(-1) }], 'feat/after': [{ url: url(8), closedAt: day(1) }], main: [{ url: url(5) }], develop: [{ url: url(5) }], 'feat/set': [{ url: url(6) }],
+      },
+    } });
+    const none = [on('feat/fork'), on('feat/old'), on('main'), on('develop', { base: 'develop' }), on('feat/none'), on('feat/new', {}, repo('plain')), on('feat/new', {}, repo('other', 'https://gitlab.com/acme/web.git'))];
+    const kept = [on('feat/set', { pr: url(1) }), on('feat/set', { pr: null }), on('feat/set', { prNumber: 9 })];
+    const guarded = [on('feat/new'), on('feat/new')];
+    st.getSession(guarded[0]).profile = { id: 'p' };
+    st.patchSession(guarded[1], { metadata: { fork: { originGitDir: '/x' } } }, { host: true });
+    const got = [on('feat/new'), on('feat/two'), on('feat/after')];
+    ps.startPrStatus();
+    await until(() => got.every(gh)); await quiet();
+    emit({ got: got.map((id) => [link(id), gh(id).stage]), none: none.map((id) => link(id) ?? null), kept: kept.map((id) => link(id) ?? null), guarded: guarded.map((id) => link(id) ?? null), looked: looked().flat().sort() });
+  `);
+  expect(o.got).toEqual([[url(3), 'review'], [url(4), 'changes'], [url(8), 'closed']]);
+  expect(o.none).toEqual([null, null, null, null, null, null, null]);
+  expect(o.kept).toEqual([url(1), null, null]);
+  expect(o.guarded).toEqual([null, null]);
+  expect(o.looked).toEqual(['acme/web:feat/after', 'acme/web:feat/fork', 'acme/web:feat/new', 'acme/web:feat/none', 'acme/web:feat/old', 'acme/web:feat/two', 'acme/web:main']);
+});
+
+test('the agent opens a pull request: the link and the status come with the second look, when GitHub has it', () => {
+  const o = run(`${REPO}
+    const cl = await import('./server/claude.js');
+    github({ prs: ${JSON.stringify(ALL)} });
+    ps.startPrStatus();
+    const a = on('feat/new');
+    cl.appendChat(a, { kind: 'tool-use', toolUseId: 'x', name: 'Bash', input: { command: 'git push -u origin HEAD' } });
+    cl.appendChat(a, { kind: 'tool-result', toolUseId: 'x', content: url(3) });
+    await until(() => looked().length === 1); await quiet();
+    const first = link(a) ?? null;
+    github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }] } } });
+    second.forEach((fn) => fn());
+    await until(() => gh(a));
+    emit({ first, link: link(a), stage: gh(a).stage });
+  `);
+  expect(o).toEqual({ first: null, link: url(3), stage: 'review' });
+});
+
+test('a link that is set while GitHub answers is not changed', () => {
+  const o = run(`${REPO}
+    github({ prs: ${JSON.stringify(ALL)}, repos: { 'acme/web': { 'feat/new': [{ url: url(3) }] } } });
+    ps.startPrStatus();
+    const a = on('feat/new');
+    ps.refreshPrStatus(a);
+    await until(() => looked().length === 1);
+    st.patchSession(a, { metadata: { pr: url(1) } });
+    await until(() => gh(a)); await quiet();
+    emit([link(a), gh(a).stage]);
+  `);
+  expect(o).toEqual([url(1), 'draft']);
 });

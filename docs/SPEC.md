@@ -159,6 +159,7 @@ brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id:
 
 ```
 POST   /__api/sessions/:id/seen              the owner opened it → clears `done`                       (a person)
+POST   /__api/sessions/:id/opened            the owner looks at it now → reads its GitHub status        (a person)
 POST   /__api/sessions/:id/outcome           {kind, stateId?, ask?, on?}                               (the session itself: turn_outcome)
 PUT    /__api/sessions/:id/state             {stateId|null} one of the owner's own states, until the next turn   (a person)
 POST   /__api/sessions/:id/title/auto        release the owner's name and write a new one              (a person)

@@ -159,7 +159,7 @@ test('a session may declare its own outcome, and nothing that is the owner’s',
   const tok = await tokenOf(id);
   const other = await session();
   expect((await call('POST', `/__api/sessions/${other}/outcome`, { kind: 'finished' }, tok)).status).toBe(403);
-  for (const [m, p] of [['POST', `/__api/sessions/${id}/seen`], ['POST', `/__api/sessions/${id}/title/auto`], ['PUT', `/__api/sessions/${id}/state`], ['POST', '/__api/states'], ['DELETE', '/__api/states/work']])
+  for (const [m, p] of [['POST', `/__api/sessions/${id}/seen`], ['POST', `/__api/sessions/${id}/opened`], ['POST', `/__api/sessions/${id}/title/auto`], ['PUT', `/__api/sessions/${id}/state`], ['POST', '/__api/states'], ['DELETE', '/__api/states/work']])
     expect((await call(m, p, { name: 'x' }, tok)).status).toBe(403);
   // the name the owner wrote is locked for the agent, until they release it
   expect((await get(id)).titleSource).toBe('owner');

@@ -192,6 +192,12 @@ if (inFreshProcess(import.meta.url, 'rail sections')) {
     expect(p.writes()).toEqual([{ method: 'POST', path: '/sessions/d/seen', body: {} }]);
   });
 
+  test('the host hears that the owner opened a session that has a branch or a pull request', async () => {
+    await p.open(state({ sessions: [session('a'), session('b', { metadata: { branch: 'feat/x' } }), session('c', { metadata: { pr: 'https://github.com/acme/web/pull/3' } })] }));
+    for (const id of ['b', 'a', 'c']) await p.click(row(id));
+    expect(p.writes().map((c) => c.path)).toEqual(['/sessions/b/opened', '/sessions/c/opened']);
+  });
+
   test('the home chat of an agent that is "done" counts as read on the page of the agent, and only in its home tab', async () => {
     const scout = { slug: 'scout', name: 'Scout', color: '#2C6BD6', skills: [], homeSessionId: 'h' };
     const home = session('h', { metadata: { agent: 'scout', agentHome: true }, sessionState: { state: 'done', reason: 'turn-ended', since: '2026-01-01T10:00:00Z' } });
