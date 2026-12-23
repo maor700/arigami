@@ -19,7 +19,7 @@ export type StateReason =
   | 'merge-pending' | 'merge-ready'
   | 'turn-failed' | 'limit' | 'auth' | 'process-died' | 'escalated'
   | 'turn' | 'queued' | 'recovering'
-  | 'declared' | 'sessions' | 'reviewers' | 'slot'
+  | 'declared' | 'sessions' | 'slot'
   | 'finished' | 'turn-ended'
   | 'owner'
   | 'idle' | 'archived';
@@ -73,8 +73,6 @@ export interface StateFacts {
   credential?: { kind: 'sign-in' | 'vault'; at?: string | null } | null;
   /** The owner approved, and the merge is theirs to press. */
   approvedAt?: string | null;
-  /** The approved pull request still needs somebody else. */
-  waitsForReviewers?: boolean;
   /** GitHub says that the pull request is approved and nothing stops the merge, which is the owner's. */
   mergeReadyAt?: string | null;
   /** The host itself will act on a dead process, a dead login or an empty account pool. */
@@ -139,10 +137,7 @@ export function sessionState(f: StateFacts, th: Thresholds, groupOf: GroupOf = (
     else add('approve', c.kind === 'review' ? 'review' : 'card', c.at, 'action-card');
   }
   if (v.budgetExceeded) add('approve', 'over-budget', null, 'budget');
-  if (f.approvedAt) {
-    if (f.waitsForReviewers) add('wait', 'reviewers', f.approvedAt, 'pull-request');
-    else add('merge', 'merge-pending', f.approvedAt, 'review-approved');
-  }
+  if (f.approvedAt) add('merge', 'merge-pending', f.approvedAt, 'review-approved');
   if (f.mergeReadyAt) add('merge', 'merge-ready', f.mergeReadyAt, 'pull-request');
 
   const sys = classify({ ...v, action: false, screenRequest: false, setupRequest: false, budgetExceeded: false, reviewRequested: false, mergePending: false, queued: 0, claudeState: blocked ? 'working' : v.claudeState, mcpDown: [] }, th);

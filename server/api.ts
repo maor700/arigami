@@ -4024,7 +4024,7 @@ export async function approvalContext(s: any, o: { fresh?: boolean } = {}) {
   const actionAt = reviewCardAt(s);
   const current = approval.approvalCurrent(md, { sha, mode, actionAt });
   // an unreachable GitHub says nothing: the last known facts stay
-  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current, open: !facts || facts.state === 'OPEN', reviewers: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(String(facts?.decision)) } })) state.rebroadcast(s.id);
+  if (mode !== 'unknown' && noteFacts(s.id, { approval: { current } })) state.rebroadcast(s.id);
   return { ref, facts, mode, sha, current };
 }
 

@@ -63,7 +63,6 @@ describe('each state', () => {
     ['declared waiting', ONE.wait, { state: 'wait', reason: 'declared', since: T(9), sourceEvent: 'turn-outcome' }],
     ['its sessions still work', { finishedAt: T(9), view: { hasLiveChildren: true } }, { state: 'wait', reason: 'sessions', sourceEvent: 'child-session' }],
     ['waits for one session', { view: { waitingOn: { sessionId: 'c', since: T(4), what: 'x' } } }, { state: 'wait', reason: 'sessions', since: T(4) }],
-    ['approved, reviewers are left', { approvedAt: T(6), waitsForReviewers: true }, { state: 'wait', reason: 'reviewers', sourceEvent: 'pull-request' }],
     ['held until a slot is free', { heldTurnAt: T(6) }, { state: 'wait', reason: 'slot' }],
     ['finished without a declaration', ONE.done, { state: 'done', reason: 'turn-ended', since: T(6), sourceEvent: 'turn-end' }],
     ['declared finished', declared('finished'), { state: 'done', reason: 'finished', sourceEvent: 'turn-outcome' }],

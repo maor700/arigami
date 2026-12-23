@@ -720,12 +720,18 @@ export function subagentsOf(s: Session): Subagent[] {
   return sortHelpers([...withAsking(native, s.claude?.state === 'awaiting-input' ? asking || null : null), ...host.map((c) => fromHostRun(c, sessionStateOf(c)))]);
 }
 
+/** Whether an approval in the cockpit leaves only the merge. A pull request decides that itself, and until it answers nobody knows. */
+export function approvalLeavesMerge(s: Session): boolean {
+  const said = Object.values(s.sourceStatuses || {}).map((x) => x.mergeReady);
+  return !said.includes(false) && (said.includes(true) || !prRefOf(s.metadata));
+}
+
 export function sessionStateOf(s: Session, depth = 0): SessionState {
   const md = (s.metadata || {}) as Record<string, any>;
   const live = factsOf(s.id);
   const waitingOn = md.waitingOn || null;
   const ready = Object.values(s.sourceStatuses || {}).find((x) => x.mergeReady);
-  const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && live.approval?.open !== false
+  const approved = md.review?.state === 'approved' && md.review.target !== 'github' && !md.merged && live.approval?.current !== false && approvalLeavesMerge(s)
     && ((!!md.branch && md.branch !== md.base) || !!prRefOf(md));
   return sessionState({
     view: {
@@ -748,7 +754,6 @@ export function sessionStateOf(s: Session, depth = 0): SessionState {
     setupRequest: s.claude?.setupRequest,
     credential: s.credentialRequest ? { kind: s.credentialRequest.kind ? 'vault' : 'sign-in', at: s.credentialRequest.at } : null,
     approvedAt: approved ? String(md.review.at || s.updatedAt) : null,
-    waitsForReviewers: !!live.approval?.reviewers,
     mergeReadyAt: ready && !md.merged ? ready.at : null,
     recovers: cfg.supervisor?.enabled !== false,
     errorAt: live.error?.at,

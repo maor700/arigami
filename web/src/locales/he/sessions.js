@@ -32,7 +32,6 @@ export const strings = {
   'state.reason.recovering': 'הסשן חוזר לעבודה',
   'state.reason.declared': 'משהו אחר צריך לקרות קודם',
   'state.reason.sessions': 'מחכה לסשנים שלו',
-  'state.reason.reviewers': 'אישרת. נשארו בודקים אחרים',
   'state.reason.slot': 'מחכה למקום פנוי',
   'state.reason.finished': 'הבקשה הושלמה',
   'state.reason.turn-ended': 'הסבב הסתיים',

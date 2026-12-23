@@ -32,7 +32,6 @@ export const strings = {
   'state.reason.recovering': 'The host recovers the session',
   'state.reason.declared': 'Something else must happen first',
   'state.reason.sessions': 'Waits for its sessions',
-  'state.reason.reviewers': 'You approved it. Other reviewers are left',
   'state.reason.slot': 'Waits for a free slot',
   'state.reason.finished': 'The request is done',
   'state.reason.turn-ended': 'The turn ended',

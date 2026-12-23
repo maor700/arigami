@@ -151,7 +151,8 @@ ownerState?     {stateId, at}   set by hand; a new turn clears it
 statuses        [{source, title, id, name, icon, color, priority, text?, url?, at, pr?}]   what GitHub and the extensions say, the highest
                 priority first (server/session-statuses.ts). `source` is 'github' or 'ext:<name>'. Kept as `sourceStatuses`, by source,
                 without the looks. `pr` (GitHub only): {number, stage, round, reached[], waitsFor, ci, conflict, yourMerge}. Of all these only
-                `mergeReady` (from a built-in source only) reaches `sessionState`: merge/merge-ready. `pr.branch`: found by the branch, not linked
+                `mergeReady` (from a built-in source only) reaches `sessionState`. true: merge. false: no merge, also after an approval in the
+                cockpit. Absent while `metadata.pr` is set: no merge yet. `pr.branch`: found by the branch, not linked
 finishedAt?, seenAt?            'done' shows while finishedAt is later than seenAt
 brief           null | list and WS: {now, tldr, atSeq, at} · GET /sessions/:id: + {goal, done[], decided[], open[], next}
                 a summary from before briefs comes as a brief with its tldr; while the agent works, `now` is its active progress step
