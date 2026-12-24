@@ -604,6 +604,12 @@ export function resolveRefreshToken(id) {
   return a?.refreshToken ? open(a.refreshToken) || null : null;
 }
 
+const tokenRotationListeners = new Set();
+export function onTokenRotated(fn) {
+  tokenRotationListeners.add(fn);
+  return () => tokenRotationListeners.delete(fn);
+}
+
 // Store a freshly-refreshed access/refresh token pair + new expiry for an
 // oauth-token account. Called by the token refresher and by a browser re-sign-in.
 export function updateOAuthTokens(id, { access, refresh, expiresAt, email = null, org = null }) {
@@ -615,6 +621,7 @@ export function updateOAuthTokens(id, { access, refresh, expiresAt, email = null
   if (email) a.email = email;
   if (org) a.org = org;
   save();
+  if (access) for (const fn of tokenRotationListeners) fn(id, access);
   return redact(a);
 }
 

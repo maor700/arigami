@@ -25,7 +25,7 @@ import { cfg, CHAT_DIR, getSession, patchSession, setClaude, setBg, listSessions
 import { broadcast } from './bus.js';
 import { chatChanged } from './chat-index.js';
 import { expirePendingPermissions, expirePendingScreenRequests, detachPendingSetupRequests } from './api.js';
-import { tokenForSession, quarantine, nextAvailable, getActiveId, getAccount, setActive, resolveRefreshToken, claudeBaseEnv, claudeAuthEnv } from './accounts.js';
+import { tokenForSession, quarantine, nextAvailable, getActiveId, getAccount, setActive, resolveRefreshToken, onTokenRotated, claudeBaseEnv, claudeAuthEnv } from './accounts.js';
 import { refreshOne } from './oauth-login.js';
 import { getMemoryBootstrap } from './memory.js';
 import { personaBlock, getAgent } from './agents.js';
@@ -1061,6 +1061,7 @@ function spawnProc(s, resumes) {
     engine: s.engine || 'claude', // PROMPT1: blocks of the owner's can be for one engine only
     capabilitiesHint: capabilitiesHint(agentSlug ? `agent:${agentSlug}` : 'global', s.engine || 'claude'), // F8: the connectable-capabilities line for the first turn (A2: per agent)
     tokenSig: tokenSig(built.env.CLAUDE_CODE_OAUTH_TOKEN), // which access token this child holds (see tryAuthRecover)
+    tokenAccountId: built.env.CLAUDE_CODE_OAUTH_TOKEN ? tokenForSession(s.claude?.accountId)?.account.id : null,
     hadToken: !!built.env.CLAUDE_CODE_OAUTH_TOKEN, // F8: spawned with an account token? (a session started BEFORE Connect Claude has none)
     agent: typeof s.metadata?.agent === 'string' ? s.metadata.agent : null, // A1: born from an agent → persona + agent memory in the first turn
     child,
@@ -2053,14 +2054,24 @@ function tryAutoSwitch(id, text) {
   if (t.unref) t.unref();
 }
 
+// A refresh revokes the previous access token at once, so every running child of the account needs the new one now.
+// Claude Code reads it from stdin, also in the middle of a turn: the request that got the 401 is retried with it.
+onTokenRotated((accountId, token) => {
+  for (const p of procs.values()) {
+    if (p.tokenAccountId !== accountId) continue;
+    try {
+      p.child.stdin.write(JSON.stringify({ type: 'update_environment_variables', variables: { CLAUDE_CODE_OAUTH_TOKEN: token } }) + '\n');
+    } catch (e) {
+      console.error(`[claude] could not hand the new token to ${p.id}:`, e?.message || e);
+    }
+  }
+});
+
 // ---- auto-recover on an expired/revoked auth token --------------------------
-// A session's `claude` child gets its OAuth access token baked into its env
-// ONCE, at spawn (accountEnv → tokenForSession). The background refresher in
-// oauth-login.js keeps the STORED token fresh, but can never reach an
-// already-running child — env vars are immutable post-spawn. A session that
-// outlives one token lifetime starts failing auth on every turn until
-// something respawns it. Detected the same way tryAutoSwitch detects a
-// subscription-limit hit: from the structured `result` event's error text.
+// The fallback for a child that did not take the new token (onTokenRotated):
+// a Claude Code without `update_environment_variables`, or a token revoked
+// elsewhere. Detected the same way tryAutoSwitch detects a subscription-limit
+// hit: from the structured `result` event's error text.
 // F8: also the CLI's own "Not logged in · Please run /login" — the human cannot
 // run /login in the cockpit; the answer is a `claude` Setup card.
 // The CLI's own "no credentials at all" notice: the Connect card says it, in the human's language — the raw
@@ -2075,6 +2086,12 @@ export function storedTokenIsNewer({ childSig, storedToken, expiresAt, now = Dat
   if (!childSig || !storedToken) return false;
   const stillGood = !expiresAt || Date.parse(expiresAt) - now > 5 * 60_000;
   return stillGood && tokenSig(storedToken) !== childSig;
+}
+
+/** True when tryAuthRecover restarts the session and replays the turn, so the CLI's error is not for the human. */
+function authRecoverable(id, text) {
+  if (!AUTH_RE.test(text) || authRecovering.has(id) || isCodexSession(id) || isGeminiSession(id)) return false;
+  return !!resolveRefreshToken(getSession(id)?.claude?.accountId || getActiveId());
 }
 
 async function openClaudeSetupCard(id, why) {
@@ -2228,6 +2245,7 @@ function handleEvent(id, j) {
       for (const block of j.message?.content || []) {
         if (block.type === 'text' && block.text) {
           if (NOT_LOGGED_RE.test(block.text) && block.text.length < 160 && !isCodexSession(id)) continue; // the Connect card covers it
+          if (j.message?.model === '<synthetic>' && authRecoverable(id, block.text)) continue;
           appendChat(id, { kind: 'assistant-text', text: block.text });
         } else if (block.type === 'thinking' && block.thinking) {
           appendChat(id, { kind: 'thinking', text: block.thinking });
@@ -2344,7 +2362,8 @@ function handleEvent(id, j) {
           }
         }
         const notLoggedIn = !!j.is_error && NOT_LOGGED_RE.test(text) && !isCodexSession(id);
-        if (!notLoggedIn) appendChat(id, {
+        const recovering = !!j.is_error && !LIMIT_RE.test(text) && authRecoverable(id, text);
+        if (!notLoggedIn && !recovering) appendChat(id, {
           kind: j.is_error ? 'error' : 'result',
           text,
           isError: !!j.is_error,
