@@ -79,7 +79,7 @@ the affected session and a line in `$ARIGAMI_DIR/incidents.jsonl`.
 | condition | action | escalation |
 |---|---|---|
 | proc dead | respawn with `--resume`, replay the last user message | 2 failures → hand to the human + push |
-| auth revoked/expired | refresh the token, respawn | 2 failures → hand to the human + push |
+| auth revoked/expired (a claude child that did not take the new token: a refresh hands it to every running child over stdin, with no restart) | refresh the token if the stored one is not newer, respawn | 2 failures → hand to the human + push |
 | account hit its limit | switch to the next pooled account and replay *(pre-existing, `claude.js`)* | none left → **model ladder** |
 | **model ladder** | drop one rung of the session's `modelChain`, announce it, keep working; climb back after the reset | bottom rung, still limited → hand to the human |
 | MCP server down | disable that server for the session, tell the model, continue | the session genuinely needs it → hand to the human |
