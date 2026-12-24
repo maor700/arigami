@@ -25,6 +25,7 @@ export const strings = {
   'dialogs.teardown.procs': 'עוצר {n} תהליכים שהסשן הפעיל, כולל שרתי פיתוח',
   'dialogs.teardown.wtRemove': 'מוחק את ה-worktree והענף שלו — כל מה שבו נדחף',
   'dialogs.teardown.wtKeep': 'משאיר את ה-worktree — {why}',
+  'dialogs.teardown.wtDiscard': 'מוחק את ה-worktree והענף, כולל עבודה שקיימת רק שם: {why}',
   'dialogs.teardown.scratch': 'מוחק את הקבצים הזמניים של הסשן',
   'dialogs.alsoRemoveWorktree': 'הסר גם את ה-git worktree',
   'dialogs.archiving': 'מעביר לארכיון…',
@@ -63,6 +64,7 @@ export const strings = {
   'dialogs.folderSessionCountOne': '{count} סשן בפנים:',
   'dialogs.folderSessionCountOther': '{count} סשנים בפנים:',
   'dialogs.deleteFolderOnly': 'מחק את התיקייה בלבד — הסשנים חוזרים לסרגל הצד',
+  'dialogs.deleteFolderNote': 'מחיקת הסשנים מוחקת גם את ה-worktrees שלהם, כולל שינויים שלא נשמרו ב-commit או לא נדחפו.',
   'dialogs.deleteFolderAndSessionsOne': 'מחק את התיקייה ואת {count} הסשן',
   'dialogs.deleteFolderAndSessionsOther': 'מחק את התיקייה ואת כל {count} הסשנים',
 

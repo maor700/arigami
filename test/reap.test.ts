@@ -101,6 +101,23 @@ test('uncommitted changes keep the worktree', async () => {
   expect(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8')).toContain('edit');
 });
 
+test("a person's delete removes the worktree with its unsaved work, and the branch with its unpushed commit", async () => {
+  const { root, main } = repo();
+  const dir = path.join(root, 'wt-given-up');
+  sh(main, `git worktree add -q -b given-up ${dir} && cd ${dir} && echo b > b.txt && git add b.txt && git commit -qm b && echo wip >> a.txt && echo new > c.txt`);
+  expect((await wt.reap(dir, { github: null })).outcome).toBe('kept');
+  expect(await wt.reap(dir, { github: null, discard: true })).toEqual({ dir, outcome: 'removed', branchDeleted: true });
+  expect(fs.existsSync(dir)).toBe(false);
+  expect(sh(main, 'git branch --list given-up')).toBe('');
+});
+
+test("a person's delete still never removes a main checkout", async () => {
+  const { main } = repo();
+  fs.writeFileSync(path.join(main, 'wip.txt'), 'wip');
+  expect((await wt.reap(main, { discard: true })).outcome).toBe('not-a-worktree');
+  expect(fs.existsSync(path.join(main, 'wip.txt'))).toBe(true);
+});
+
 test('an untracked file counts as work too', async () => {
   const { root, main } = repo();
   const dir = path.join(root, 'wt-untracked');

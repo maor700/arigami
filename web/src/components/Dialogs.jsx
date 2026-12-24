@@ -55,7 +55,7 @@ function useTeardown(session) {
 
 const hasWorktree = (p) => p?.worktree && (p.worktree.action === 'remove' || p.worktree.action === 'keep');
 
-function TeardownLines({ preview, worktree = true, scratch = true, tone = 'text-fgdim' }) {
+function TeardownLines({ preview, worktree = true, scratch = true, discard = false, tone = 'text-fgdim' }) {
   const t = useT();
   if (!preview) return null;
   const lines = [];
@@ -66,6 +66,8 @@ function TeardownLines({ preview, worktree = true, scratch = true, tone = 'text-
     lines.push(
       w.action === 'remove'
         ? { k: 'w', text: t('dialogs.teardown.wtRemove'), dir: w.dir }
+        : discard && w.main
+        ? { k: 'w', text: t('dialogs.teardown.wtDiscard', { why: (w.reasons || []).join(', ') }), dir: w.dir }
         : { k: 'w', text: t('dialogs.teardown.wtKeep', { why: (w.reasons || []).join(', ') }), dir: w.dir, warn: true }
     );
   }
@@ -568,6 +570,7 @@ export function DeleteFolderDialog({ folder, children: kids, onClose }) {
           ))}
         </div>
       </DialogHeader>
+      <p className="text-xs text-fgdim">{t('dialogs.deleteFolderNote')}</p>
       {error && <div className={ERR}>{error}</div>}
       <div className="flex flex-col gap-2">
         <Button variant="primary" onClick={() => run('ungroup')} disabled={!!busy} className={STACKED}>
@@ -618,7 +621,7 @@ export function DeleteDialog({ session, onClose, onDeleted }) {
       </DialogHeader>
       {preview && (preview.processes?.length || hasWorktree(preview) || preview.scratch) ? (
         <div className="rounded-lg border border-[var(--hb-err-line)] bg-[var(--hb-err-bg)] p-3">
-          <TeardownLines preview={preview} tone="text-danger" />
+          <TeardownLines preview={preview} discard tone="text-danger" />
         </div>
       ) : null}
       {error && <div className={ERR}>{error}</div>}

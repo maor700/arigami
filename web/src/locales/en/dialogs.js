@@ -25,6 +25,7 @@ export const strings = {
   'dialogs.teardown.procs': 'Stops {n} process(es) this session started — dev servers included',
   'dialogs.teardown.wtRemove': 'Removes the worktree and its branch — everything in it is pushed',
   'dialogs.teardown.wtKeep': 'Keeps the worktree — {why}',
+  'dialogs.teardown.wtDiscard': 'Deletes the worktree and its branch, with work that is only there: {why}',
   'dialogs.teardown.scratch': 'Deletes the session\'s scratch files',
   'dialogs.alsoRemoveWorktree': 'Also remove the git worktree',
   'dialogs.archiving': 'Archiving…',
@@ -63,6 +64,7 @@ export const strings = {
   'dialogs.folderSessionCountOne': '{count} session inside:',
   'dialogs.folderSessionCountOther': '{count} sessions inside:',
   'dialogs.deleteFolderOnly': 'Delete folder only — sessions move back to the sidebar',
+  'dialogs.deleteFolderNote': 'Deleting the sessions also deletes their worktrees, with changes that are not committed or pushed.',
   'dialogs.deleteFolderAndSessionsOne': 'Delete folder and all {count} session',
   'dialogs.deleteFolderAndSessionsOther': 'Delete folder and all {count} sessions',
 

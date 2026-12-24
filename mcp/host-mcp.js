@@ -377,7 +377,7 @@ export async function createArigamiServer(env = process.env) {
       description:
         'Delete a session permanently. The HOST tears it down, the same way every time: it stops every process the session started ' +
         '(including detached dev servers and Storybooks), removes the worktree it owns — unless that worktree has uncommitted or unpushed work, ' +
-        'in which case it is kept and reported — and deletes its scratch dir ($TMPDIR), browser profile and transcript. ' +
+        'in which case it is kept and reported (only a person\'s own delete in the cockpit removes that too) — and deletes its scratch dir ($TMPDIR), browser profile and transcript. ' +
         'Do not clean up yourself first (no rm -rf, no git worktree remove, no kill): the host does it, and a hand-rolled cleanup is how leftovers happened. ' +
         'Idempotent: succeeds even if the session is already gone. ' +
         'NOTE: deleting the CURRENT session (no session_id, or your own) ends it immediately — call it last, only after a human confirmed (e.g. via request_action).',

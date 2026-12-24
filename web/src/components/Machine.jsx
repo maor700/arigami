@@ -7,14 +7,16 @@
 //   MachinePanel  that section: the verdict and why, what each SESSION costs
 //                 (its agent, MCP servers, Chrome and every dev server it
 //                 started, found by env marker), the heaviest processes, and
-//                 the worktrees a delete refused to remove because they held
-//                 unpushed work.
+//                 the worktrees that stayed because they held unpushed work,
+//                 each with a button to delete it anyway.
 //
 // Sizes come from the type scale (rem), so the UI-scale preference applies.
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { useT } from '../lib/i18n.js';
 import { useStore } from '../lib/store.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { toast } from '../lib/toast.js';
 import { Button, StatusDot } from './ui/index.js';
 
 // Pressure is carried by a status dot / the bar fill only; numbers stay neutral text.
@@ -135,6 +137,24 @@ export function MachinePanel() {
   const [swept, setSwept] = useState(null);
 
   const loadKept = () => api.get('/host/kept-worktrees').then(setKept).catch(() => setKept([]));
+  const [deleting, setDeleting] = useState(null);
+  const deleteKept = async (k) => {
+    const ok = await confirmDialog({
+      title: t('machine.keptDeleteTitle', { title: k.title }), body: t('machine.keptDeleteBody', { why: k.reasons.join(', ') }),
+      confirmLabel: t('machine.keptDelete'), cancelLabel: t('dialogs.cancel'), danger: true,
+    });
+    if (!ok) return;
+    setDeleting(k.dir);
+    try {
+      const r = await api.del(`/host/kept-worktrees?dir=${encodeURIComponent(k.dir)}`);
+      if (r.outcome !== 'removed') toast(t('machine.keptDeleteFailed', { why: r.error || (r.reasons || []).join(', ') }));
+    } catch (e) {
+      toast(t('machine.keptDeleteFailed', { why: String(e.message || e) }));
+    } finally {
+      setDeleting(null);
+      loadKept();
+    }
+  };
   useEffect(() => {
     loadKept();
   }, []);
@@ -272,14 +292,19 @@ export function MachinePanel() {
         </div>
         {swept && (
           <div className="mb-1.5 text-sm text-muted-foreground">
-            {t('machine.swept', { p: swept.processes, s: swept.scratch, c: swept.chrome, x: swept.transcripts, w: swept.worktrees ?? 0 })}
+            {Object.values(swept).every((n) => !n) ? t('machine.sweptNone') : t('machine.swept', { p: swept.processes, s: swept.scratch, c: swept.chrome, x: swept.transcripts, w: swept.worktrees ?? 0 })}
           </div>
         )}
         {kept?.length ? (
           <ul className="flex flex-col gap-1.5">
             {kept.map((k) => (
               <li key={k.dir} className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-sm font-medium text-foreground">{k.title}</div>
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1 text-sm font-medium text-foreground">{k.title}</div>
+                  <Button variant="destructive" size="xs" disabled={deleting === k.dir} onClick={() => deleteKept(k)}>
+                    {t('machine.keptDelete')}
+                  </Button>
+                </div>
                 <div className="break-all font-mono text-xs text-muted-foreground" dir="ltr">
                   {k.dir}
                 </div>

@@ -78,7 +78,8 @@ POST   /__api/sessions                       {title?, cwd?, prompt?, permissionM
 GET    /__api/search?q=&chats=1              → {sessions:[id], chats?}   the list's search (see Search)
 GET    /__api/sessions/:id                   → session
 PATCH  /__api/sessions/:id                   {title?|color?|status?|metadata?(merge)|progress?|archived?}
-DELETE /__api/sessions/:id                   ?runCleanup=true → runs metadata.cleanup cmds first
+DELETE /__api/sessions/:id                   a person: the worktree goes with everything in it · an agent: a worktree with unsaved work stays, and is listed
+GET|DELETE /__api/host/kept-worktrees        the worktrees that stayed · DELETE ?dir= (a person, admin) deletes one with everything in it
 POST   /__api/sessions                       {master, kind:'full', subtask?, worktree?:true|'<path>'|false, base?, branchPrefix?}
                                               F7: worktree (default true when subtask given) → host makes
                                               <reposDir>/<repo>-wt-<subtask> on <prefix>/<subtask>-<id> off base,
