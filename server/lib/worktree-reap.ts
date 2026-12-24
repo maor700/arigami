@@ -14,7 +14,8 @@
 //     a remote-tracking branch, a tag, a local refs/pull/* ref, or a local
 //     branch other than the one checked out here. Merged into local master
 //     counts as safe; pushed counts as safe; committed-and-forgotten does not.
-// Otherwise it is kept and reported, with the reason. Losing a day of
+// Otherwise it is kept and reported, with the reason — unless a person deletes
+// it (`discard`): their dialog names what is lost, and all of it goes. Losing a day of
 // unpushed work is worse than 2 GB of disk. (Seen in practice: a feature
 // branch whose upstream was still origin/main — it had never been pushed — with
 // a real uncommitted edit in it.)
@@ -38,7 +39,8 @@ import { hostArgs, isWritten, plainGit, routeWritten } from './written-tree.js';
 
 export type WorktreeVerdict =
   | { action: 'remove'; dir: string; branch: string | null; main: string }
-  | { action: 'keep'; dir: string; branch: string | null; reasons: string[] }
+  /** `main`: the reasons are unsaved work only, so a person may still delete it (ReapOptions.discard). */
+  | { action: 'keep'; dir: string; branch: string | null; reasons: string[]; main?: string }
   | { action: 'absent'; dir: string }
   | { action: 'not-a-worktree'; dir: string };
 
@@ -87,6 +89,11 @@ async function git(cwd: string, args: string[], extraRw?: string[]): Promise<{ o
   const routed = await routeWritten(cwd, ['git', ...args], { timeoutMs: 30_000, ...(extraRw ? { extraRw } : {}) });
   if (routed) return { ok: routed.code === 0, out: routed.out.trim(), err: routed.err.trim() };
   return plainGit(cwd, await hostArgs(cwd, args), 30_000);
+}
+
+export interface ReapOptions extends InspectOptions {
+  /** A person deletes it: uncommitted changes and unpushed commits go too. */
+  discard?: boolean;
 }
 
 /** Session metadata → hints. Tolerates anything. */
@@ -227,37 +234,38 @@ export async function inspect(dir: string, opts: InspectOptions = {}): Promise<W
     if (why !== true) reasons.push(why ? `${local} (${why})` : local);
   }
 
-  return reasons.length ? { action: 'keep', dir, branch, reasons } : { action: 'remove', dir, branch, main };
+  return reasons.length ? { action: 'keep', dir, branch, reasons, main } : { action: 'remove', dir, branch, main };
 }
 
 /** Apply `inspect()`: remove the worktree and its branch, or keep and say why. */
-export async function reap(dir: string, opts: InspectOptions = {}): Promise<WorktreeResult> {
+export async function reap(dir: string, opts: ReapOptions = {}): Promise<WorktreeResult> {
   const v = await inspect(dir, opts);
   if (v.action === 'absent') return { dir, outcome: 'absent' };
   if (v.action === 'not-a-worktree') return { dir, outcome: 'not-a-worktree' };
-  if (v.action === 'keep') return { dir, outcome: 'kept', reasons: v.reasons };
+  const main = v.action === 'remove' || opts.discard ? v.main : undefined;
+  if (!main) return { dir, outcome: 'kept', reasons: v.action === 'keep' ? v.reasons : [] };
 
-  const rm = await git(v.main, ['worktree', 'remove', '--force', dir], [dir]);
+  const rm = await git(main, ['worktree', 'remove', '--force', dir], [dir]);
   // a written tree is removed by its sandbox or stays: the host deletes no path in a place a session can rearrange
-  if (!rm.ok && isWritten(v.main)) return { dir, outcome: 'failed', error: rm.err };
+  if (!rm.ok && isWritten(main)) return { dir, outcome: 'failed', error: rm.err };
   if (!rm.ok) {
     // git refuses on a locked or half-registered worktree. Only fall back to a
-    // plain delete once inspect() has already proven there is nothing unique.
+    // plain delete once inspect() has proven there is nothing unique, or a person gave it up.
     try {
       await fs.promises.rm(dir, { recursive: true, force: true });
     } catch (e) {
       return { dir, outcome: 'failed', error: `${rm.err}; rm: ${(e as Error).message}` };
     }
   }
-  await git(v.main, ['worktree', 'prune']);
+  await git(main, ['worktree', 'prune']);
 
   let branchDeleted = false;
   if (v.branch) {
     // Safe by the same proof: every commit on it is reachable from elsewhere
-    // (or is in a PR on GitHub). -D rather than -d because "merged" to git
+    // (or is in a PR on GitHub), or a person gave them up. -D rather than -d because "merged" to git
     // means merged into the MAIN checkout's HEAD, which says nothing about a
     // pushed feature branch.
-    branchDeleted = (await git(v.main, ['branch', '-D', v.branch])).ok;
+    branchDeleted = (await git(main, ['branch', '-D', v.branch])).ok;
   }
   return { dir, outcome: 'removed', branchDeleted };
 }

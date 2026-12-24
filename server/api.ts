@@ -3449,7 +3449,7 @@ setInterval(() => {
   }
 }, 5000).unref?.();
 
-export async function destroySession(id: string): Promise<reap.ReapReport | null> {
+export async function destroySession(id: string, { discard = false }: { discard?: boolean } = {}): Promise<reap.ReapReport | null> {
   const s = state.getSession(id);
   if (!s) return null;
   await stopHostHelpers(id); // they come back to the list, archived: nothing they did is lost
@@ -3468,7 +3468,7 @@ export async function destroySession(id: string): Promise<reap.ReapReport | null
   forgetSignIn(id);
   // Processes (incl. detached dev servers), the owned worktree, scratch dir and
   // transcript — in that order, see reap.ts.
-  const report = await reap.reapSession(s, reap.ALL);
+  const report = await reap.reapSession(s, { ...reap.ALL, discard });
   artifacts.removeSession(id); // published snapshots die with the session
   // A codex session's per-session $CODEX_HOME (config + thread history)
   // dies with it too. Dynamically imported: codex.ts imports this module.
@@ -5308,6 +5308,11 @@ export async function handle(
     }
     if (p === '/__api/host/kept-worktrees' && m === 'GET') {
       return json(res, reap.keptWorktrees());
+    }
+    if (p === '/__api/host/kept-worktrees' && m === 'DELETE') {
+      if (!isPerson(req) || !auth.isAdmin((req as any).auth)) return json(res, { error: 'only a person deletes unsaved work' }, 403);
+      const r = await reap.discardKept(u.searchParams.get('dir') || '');
+      return r ? json(res, r) : notFound(res);
     }
     if (p === '/__api/host/sweep' && m === 'POST') {
       return json(res, await reap.sweep());
@@ -7355,7 +7360,7 @@ export async function handle(
             // reap.ownedWorktree, so it holds here too.
             for (const child of ordered) {
               try {
-                await destroySession(child.id);
+                await destroySession(child.id, { discard: isPerson(req) });
               } catch (e) {
                 console.error(`[folders] purge of ${child.id} failed:`, (e as Error).message);
               }
@@ -7714,7 +7719,7 @@ export async function handle(
         // Always the full teardown. `?runCleanup=true` is still accepted from
         // older clients and ignored: whether a worktree goes is the host's call
         // from git state, not a flag the caller has to remember.
-        const cleanup = await destroySession(id);
+        const cleanup = await destroySession(id, { discard: isPerson(req) });
         return json(res, { ok: true, cleanup });
       }
       return notFound(res);

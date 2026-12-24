@@ -13,9 +13,10 @@
 //   1. processes   everything carrying this session's ARIGAMI_SESSION_ID, found
 //                  by env marker (session-procs.ts) so a detached dev server is
 //                  found too; wait for them to exit
-//   2. worktree    the one this session owns, removed only if git proves nothing
-//                  in it is unique (worktree-reap.ts); otherwise kept and listed
-//                  in kept-worktrees.json with the reason
+//   2. worktree    the one this session owns. A person's delete removes it with
+//                  everything in it. Any other delete removes it only if git
+//                  proves nothing in it is unique (worktree-reap.ts); otherwise
+//                  it is kept and listed in kept-worktrees.json with the reason
 //   3. scratch     the session's TMPDIR (scratch.ts)
 //   4. transcript  the chat log file
 // Processes go first because a worktree removed under a still-running dev
@@ -140,6 +141,15 @@ export function keptWorktrees(): KeptWorktree[] {
   return alive;
 }
 
+/** A person deletes one kept worktree with everything in it. null = it is not on the list. */
+export async function discardKept(dir: string): Promise<wt.WorktreeResult | null> {
+  const row = keptWorktrees().find((r) => r.dir === dir);
+  if (!row) return null;
+  const res = await wt.reap(dir, { hints: row.hints, discard: true });
+  if (res.outcome === 'removed') writeKept(readKept().filter((r) => r.dir !== dir));
+  return res;
+}
+
 function chatFiles(sessionId: string): string[] {
   try {
     return fs
@@ -154,7 +164,7 @@ function chatFiles(sessionId: string): string[] {
 /**
  * The teardown. Which parts run is fixed per caller, not chosen by an agent:
  *
- *   delete    reapSession(s, ALL)
+ *   delete    reapSession(s, ALL)                         — plus { discard: true } when a person deletes
  *   archive   reapSession(s, { processes: true })            — work and history stay,
  *             plus { worktree: true } when the operator ticks "remove worktree"
  *   merge     reapSession(s, { worktree: true })             — the session lives on
@@ -171,9 +181,9 @@ async function ticketWorktree(s: any): Promise<{ dir: string; written: boolean }
   return owned && { dir: owned.dir, written: false };
 }
 
-async function reapWorktree(s: any, dir: string, report: ReapReport): Promise<void> {
+async function reapWorktree(s: any, dir: string, report: ReapReport, discard: boolean): Promise<void> {
   const hints = wt.hintsFrom(s.metadata);
-  report.worktree = await wt.reap(dir, { hints });
+  report.worktree = await wt.reap(dir, { hints, discard });
   if (report.worktree.outcome !== 'kept') return;
   const rows = readKept().filter((r) => r.dir !== dir);
   rows.push({ dir, sessionId: s.id, title: String(s.title || s.id), reasons: report.worktree.reasons || [], at: new Date().toISOString(), hints });
@@ -182,7 +192,7 @@ async function reapWorktree(s: any, dir: string, report: ReapReport): Promise<vo
 
 export async function reapSession(
   s: any,
-  { processes = false, worktree = false, ephemera = false }: { processes?: boolean; worktree?: boolean; ephemera?: boolean }
+  { processes = false, worktree = false, ephemera = false, discard = false }: { processes?: boolean; worktree?: boolean; ephemera?: boolean; discard?: boolean }
 ): Promise<ReapReport> {
   const report: ReapReport = { processes: null, worktree: null, scratch: false, transcript: false };
 
@@ -207,7 +217,7 @@ export async function reapSession(
     report.ownRepo = await rr.removeOwnRepo(s, stop);
     // the ticket worktree the host made for it, which it never worked in: the same conservative rule as any other
     const made = report.ownRepo.removed ? await ticketWorktree(s) : null;
-    if (made && !made.written) await reapWorktree(s, made.dir, report);
+    if (made && !made.written) await reapWorktree(s, made.dir, report, discard);
     else if (made) report.worktree = { dir: made.dir, outcome: 'kept', reasons: [WRITTEN_WT] };
   }
   // its warm exec container (lib/sandbox.ts) goes with it
@@ -216,7 +226,7 @@ export async function reapSession(
     const other = notItsWorktree(s); // never on the sweep's list: it is not ours to remove later either
     if (other) report.worktree = { ...other, outcome: 'kept' };
     const owned = await ownedWorktree(s);
-    if (owned) await reapWorktree(s, owned.dir, report);
+    if (owned) await reapWorktree(s, owned.dir, report, discard);
   }
 
   // a user per session (sandbox.sessionUsers): its sandbox dir goes, and its id is free (or retired while its folder stays)
