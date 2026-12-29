@@ -10,12 +10,20 @@
 # It never acts on a unit that is stopped on purpose, nor within the unit's
 # first 3 minutes after a start (a slow boot is not a hang).
 #
-# Env: ARIGAMI_UNIT (default arigami), ARIGAMI_PORT (default 3099, as the host),
-#      HEALTH_URL (overrides both), ARIGAMI_HEALTH_STATE (failure counter file),
+# The port is the one that the running host wrote in its data folder, or else the one that it will use at the next start.
+#
+# Env: ARIGAMI_UNIT (default arigami), ARIGAMI_PORT, HEALTH_URL (overrides the port), ARIGAMI_HEALTH_STATE (failure counter file),
 #      DRY_RUN=1 (log what it would do, restart nothing).
 set -u
 UNIT="${ARIGAMI_UNIT:-arigami}"
-URL="${HEALTH_URL:-http://127.0.0.1:${ARIGAMI_PORT:-3099}/__health}"
+unit_env() { systemctl show -p Environment --value "$UNIT" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$1=//p" | head -1; }
+file_port() { sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -1; }
+DIR="$(unit_env ARIGAMI_DIR)"
+PORT="$(file_port "${DIR:-/none}/run/host.json")"
+PORT="${PORT:-${ARIGAMI_PORT:-$(unit_env ARIGAMI_PORT)}}"
+PORT="${PORT:-$(file_port "${DIR:-/none}/config.json")}"
+if [ -z "$PORT" ]; then PORT=3099; [ -n "$DIR" ] && [ "$DIR" != "$(unit_env HOME)/.arigami" ] && PORT=4099; fi
+URL="${HEALTH_URL:-http://127.0.0.1:$PORT/__health}"
 STATE="${ARIGAMI_HEALTH_STATE:-/run/arigami-healthcheck-$UNIT.fails}"
 LIMIT=3
 GRACE=180

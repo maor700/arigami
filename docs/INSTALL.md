@@ -91,7 +91,8 @@ re-running is a no-op):
 | `ARIGAMI_PROFILE` | same as `--profile` |
 
 They are written as `KEY=VALUE` lines to `$ARIGAMI_DIR/env`, which the service
-loads on Linux and on macOS. The installer never prints their values.
+loads on Linux and on macOS. On a Mac that was installed with version 0.40 or older, this starts after the next
+`install.sh update` or `bin/host restart`. The installer never prints their values.
 `ARIGAMI_PORT` is kept there also without `--unattended`, so
 `… | ARIGAMI_PORT=3100 bash` is enough when another program uses port 3099.
 
@@ -138,14 +139,28 @@ bash /opt/arigami/install.sh update     # or: Settings → Host → Upgrade in t
 It updates the checkout that holds this `install.sh`. The installer prints the exact line for your computer at the end.
 Refuses to run on a dirty checkout (same guard as the cockpit). `bin/host upgrade --check` only looks.
 
+The one-liner updates too. It keeps the folder, the user, the data folder and the port of the service that is already here,
+and restarts Arigami only if the code or the settings changed. It refuses `--user` with another user.
+
 ### Root
 
 Claude Code refuses to work without permission prompts as root, so Arigami must not run as root.
 When you run the installer as root, it creates the user `arigami` and runs the service as that user: the program is in
 `/opt/arigami`, the data in `/home/arigami/.arigami`. `/opt/arigami/bin/host …` works from root and uses the data of that user.
 
-An older install that already keeps its data in `/root/.arigami` stays as it is, and the installer warns.
-To move it to a normal user, make a full backup, uninstall, rename `/root/.arigami`, install again and restore ([BACKUP.md](BACKUP.md)).
+An older install that already keeps its data in `/root/.arigami` stays as it is, and the installer warns. It continues to work as root.
+To move it to the user `arigami`, run this as root:
+
+```sh
+/opt/arigami/bin/host export --full /root/arigami.tgz && /opt/arigami/bin/host uninstall && mv /root/.arigami /root/.arigami-old
+# continue only if the line above ended without an error
+curl -fsSL https://raw.githubusercontent.com/maor700/arigami/master/install.sh | bash
+/opt/arigami/bin/host stop && /opt/arigami/bin/host import /root/arigami.tgz && /opt/arigami/bin/host start
+```
+
+The backup has the conversations, the sign-ins and the settings, but not the repos, the folders in which sessions worked, the SSH keys,
+the WhatsApp pairing or the Claude history in `/root/.claude` ([BACKUP.md](BACKUP.md)). A path in `/root` stays closed to the new user. Copy what you need, and keep
+`/root/.arigami-old` until everything works.
 
 ### Uninstall
 

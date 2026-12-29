@@ -142,7 +142,7 @@ COPY .claude-plugin/ ./.claude-plugin/
 COPY extensions/ ./extensions/
 # The sandbox's agent, egress proxy and init (docs/SANDBOX.md): run by the tenant chart's sandbox containers.
 COPY docker/sandbox/ ./docker/sandbox/
-COPY tsconfig.json ./
+COPY tsconfig.json VERSION ./
 COPY --from=web /app/web/dist ./web/dist
 
 # --- all writable state lives on the mounted volume; nothing in the image layer.

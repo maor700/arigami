@@ -1,6 +1,7 @@
 // bin/host on a PC that has nothing on PATH, with systemctl/sudo/journalctl replaced by stubs that only write down their arguments.
 import { test, expect } from 'bun:test';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from './_tmp.js';
@@ -103,4 +104,61 @@ test('status of a stopped systemd service is "not running" (systemd gives pid 0)
   const p = pc();
   p.stub('systemctl', '[ "$1" = show ] && echo 0; exit 0');
   expect(p.run(['status']).out).toContain('not running');
+});
+
+// root and the other user are stubs: `runuser` writes down its command and runs it.
+function rootPc() {
+  const p = pc();
+  const me = os.userInfo().username, home = path.join(p.home, 'svc');
+  fs.mkdirSync(path.join(home, '.arigami'), { recursive: true });
+  p.stub('id', '[ "$1" = -u ] && echo 0 || echo root');
+  p.stub('getent', `echo "${me}:x:1:1::${home}:/bin/bash"`);
+  p.stub('chown', 'exit 0');
+  p.stub('runuser', `shift 3; export PATH="$(dirname "$0")/asuser:$PATH"; exec "$@"`);
+  fs.mkdirSync(path.join(p.home, 'stub/asuser'));
+  fs.symlinkSync('/usr/bin/id', path.join(p.home, 'stub/asuser/id'));
+  return { ...p, me, svc: path.join(home, '.arigami'), env: { PATH: `${p.home}/stub:${p.home}/.bun/bin:/usr/bin:/bin` } };
+}
+
+test('root without a service works as the owner of the program, on the data of that user', () => {
+  const p = rootPc();
+  const r = p.run(['pair'], p.env);
+  expect(r.out).toContain(`${p.svc}/run/pairing-code`);
+  expect(p.calls()).toContain(`runuser -u ${p.me} -- ${ROOT}/bin/host pair`);
+  expect(fs.existsSync(path.join(p.dir, 'run'))).toBe(false);
+});
+
+test('root exports to and imports from a folder that the service user cannot open', () => {
+  const p = rootPc();
+  fs.writeFileSync(path.join(p.svc, 'marker.json'), '{"keep":1}');
+  const file = path.join(p.home, 'b.tgz');
+  const out = p.run(['export', '--full', file], p.env);
+  expect([out.code, fs.existsSync(file), out.out.includes(file), out.out.includes('/var/tmp')]).toEqual([0, true, true, false]);
+  fs.rmSync(path.join(p.svc, 'marker.json'));
+  expect(p.run(['import', file], p.env).code).toBe(0);
+  expect(fs.readFileSync(path.join(p.svc, 'marker.json'), 'utf8')).toBe('{"keep":1}');
+  expect(p.run(['import', path.join(p.home, 'no.tgz')], p.env)).toMatchObject({ code: 1, out: expect.stringContaining('no such file') });
+});
+
+test('the unit keeps a data folder that is not ~/.arigami, and the commands use it', () => {
+  const p = pc();
+  const data = path.join(p.home, 'mydata');
+  fs.writeFileSync(path.join(p.units, 'arigami.service'), `[Service]\nUser=${os.userInfo().username}\nWorkingDirectory=${ROOT}\nEnvironment=HOME=${p.home}\nEnvironment=ARIGAMI_DIR=${data}\n`);
+  expect(p.run(['doctor'], { ARIGAMI_PORT: '' }).out).toContain('port: 4099');
+  const unit = p.run(['render-unit']).out;
+  expect(unit).toContain(`Environment=ARIGAMI_DIR=${data}\nEnvironment=ARIGAMI_SUPERVISOR`);
+  expect(unit).toContain(`EnvironmentFile=-${data}/env`);
+});
+
+test('macOS: an agent of version 0.40 gets the env file at the next start, and until then its port is not read from there', () => {
+  const p = pc();
+  p.stub('uname', 'echo Darwin');
+  p.stub('curl', 'exit 0');
+  const plist = path.join(p.home, 'Library/LaunchAgents/io.arigami.host.plist');
+  fs.mkdirSync(path.dirname(plist), { recursive: true });
+  fs.writeFileSync(plist, `<string>${ROOT}/server/index.ts</string>\n`);
+  fs.writeFileSync(path.join(p.dir, 'env'), 'ARIGAMI_PORT=3200\n');
+  expect(p.run(['doctor'], { ARIGAMI_PORT: '' }).out).toContain('port: 3099');
+  expect(p.run(['start'], { ARIGAMI_PORT: '' }).out).toContain('127.0.0.1:3200');
+  expect(fs.readFileSync(plist, 'utf8')).toContain('<string>run</string>');
 });

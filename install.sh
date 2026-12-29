@@ -33,7 +33,6 @@ ACTION="install"        # install | update
 INSTALL_DIR="${ARIGAMI_INSTALL_DIR:-}"
 TARGET_USER="${ARIGAMI_USER:-}"
 PROFILE="${ARIGAMI_PROFILE:-}"
-PORT="${ARIGAMI_PORT:-3099}"
 
 usage() {
   sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
@@ -48,8 +47,8 @@ while [ $# -gt 0 ]; do
     --unattended) UNATTENDED=1 ;;
     --no-service) NO_SERVICE=1 ;;
     --dry-run|-n) DRY_RUN=1 ;;
-    --dir) INSTALL_DIR="${2:?--dir needs a path}"; DIR_EXPLICIT=1; shift ;;
-    --dir=*) INSTALL_DIR="${1#*=}"; DIR_EXPLICIT=1 ;;
+    --dir) INSTALL_DIR="${2:?--dir needs a path}"; shift ;;
+    --dir=*) INSTALL_DIR="${1#*=}" ;;
     --user) TARGET_USER="${2:?--user needs a name}"; shift ;;
     --user=*) TARGET_USER="${1#*=}" ;;
     --profile) PROFILE="${2:?--profile needs a source}"; shift ;;
@@ -99,15 +98,59 @@ as_root() {
 can_root() { [ "$IS_ROOT" = 1 ] || { [ -n "$SUDO" ] && sudo -n true 2>/dev/null; }; }
 has_tty() { { : </dev/tty; } 2>/dev/null; }
 
-UNIT_FILE=/etc/systemd/system/arigami.service
-unit_value() { sed -n "s/^$1=//p" "$UNIT_FILE" 2>/dev/null | head -1; }
-default_user() {
-  if [ "$IS_ROOT" = 0 ] || [ "$(uname -s)" = Darwin ]; then id -un
-  elif [ -n "$(unit_value User)" ]; then unit_value User
-  # An install that already keeps its data under root stays there, because a new user would start empty.
-  elif [ "${MODE:-}" != server ] && [ -d "$HOME/.arigami" ]; then echo root
-  else echo arigami; fi
+UNIT_DIR="${ARIGAMI_UNIT_DIR:-/etc/systemd/system}"
+UNIT_FILE="$UNIT_DIR/arigami.service"
+PLIST="$HOME/Library/LaunchAgents/io.arigami.host.plist"
+# service_value <User|WorkingDirectory|ARIGAMI_DIR> — from the service that is installed now
+service_value() {
+  if [ "$(uname -s)" = Darwin ]; then
+    if [ "$1" = User ]; then [ ! -f "$PLIST" ] || id -un; return 0; fi
+    sed -n "s#.*<key>$1</key><string>\(.*\)</string>.*#\1#p" "$PLIST" 2>/dev/null | head -1 || true
+  else
+    sed -n -e "s/^$1=//p" -e "s/^Environment=$1=//p" "$UNIT_FILE" 2>/dev/null | head -1 || true
+  fi
 }
+# own_checkout — the Arigami checkout that holds this script, if any (none for `curl | bash`).
+own_checkout() {
+  local here
+  [ -n "${BASH_SOURCE[0]:-}" ] || return 0
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || return 0
+  if [ -f "$here/server/index.ts" ] && [ -e "$here/.git" ]; then echo "$here"; fi
+}
+owner_of() { stat -c %U "$1" 2>/dev/null || true; }
+
+# An install that is already here keeps its folder, its user and its data. With the defaults, a second run could start an empty copy.
+SERVICE_USER="$(service_value User)"; SERVICE_DIR="$(service_value WorkingDirectory)"
+if [ ! -d "$SERVICE_DIR" ] && { [ "$IS_ROOT" = 1 ] || [ "$SERVICE_USER" = "$(id -un)" ]; }; then SERVICE_DIR=""; fi
+FROM_HERE=0
+if [ -z "$INSTALL_DIR" ]; then
+  here="$(own_checkout)"
+  if [ "$IS_ROOT" = 1 ]; then INSTALL_DIR=/opt/arigami; else INSTALL_DIR="$HOME/.local/share/arigami"; fi
+  if [ "$ACTION" = update ] && [ -n "$here" ]; then INSTALL_DIR="$here"
+  elif [ -n "$SERVICE_DIR" ] && { [ "$ACTION" = update ] || [ "$NO_SERVICE" = 0 ]; }; then INSTALL_DIR="$SERVICE_DIR"
+  elif [ -n "$here" ] && [ ! -e "$INSTALL_DIR/.git" ]; then INSTALL_DIR="$here"; FROM_HERE=1; fi
+fi
+ADOPT=0
+if [ -n "$SERVICE_USER" ] && { [ "$INSTALL_DIR" = "$SERVICE_DIR" ] || { [ "$ACTION" = install ] && [ "$NO_SERVICE" = 0 ]; }; }; then ADOPT=1; fi
+
+default_user() {
+  local owner home
+  if [ "$IS_ROOT" = 0 ] || [ "$(uname -s)" = Darwin ]; then id -un; return; fi
+  owner="$(owner_of "$INSTALL_DIR/.git")"
+  case "$owner" in
+    ""|root|UNKNOWN) ;;
+    *) home="$(getent passwd "$owner" | cut -d: -f6 || true)"
+       if [ -d "$home/.arigami" ] || [ ! -d "$HOME/.arigami" ]; then echo "$owner"; return; fi ;;
+  esac
+  # An install that already keeps its data under root stays there, because a new user would start empty.
+  if [ "${MODE:-}" != server ] && [ -d "$HOME/.arigami" ]; then echo root; else echo arigami; fi
+}
+if [ "$ADOPT" = 1 ]; then
+  if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "$SERVICE_USER" ]; then
+    die "Arigami already runs on this computer as the user $SERVICE_USER. As $TARGET_USER it would start without your data, so nothing was changed. To move it: docs/INSTALL.md, \"Root\"."
+  fi
+  TARGET_USER="$SERVICE_USER"
+fi
 [ -n "$TARGET_USER" ] || TARGET_USER="$(default_user)"
 SAME_USER=0; [ "$TARGET_USER" = "$(id -un)" ] && SAME_USER=1
 
@@ -134,6 +177,13 @@ as_user() {
     sudo -u "$TARGET_USER" -H env "PATH=$h/.bun/bin:$h/.local/bin:$PATH" "ARIGAMI_DIR=$ARIGAMI_DIR" "ARIGAMI_PORT=$PORT" "$@"
   fi
 }
+
+# look <cmd…> — a read-only command as the target user, whose home folder can be closed to the caller. Runs in --dry-run too, and never asks for a password.
+look() {
+  local DRY_RUN=0
+  if [ "$SAME_USER" = 1 ] || [ "$IS_ROOT" = 1 ]; then as_user "$@"; else sudo -n -u "$TARGET_USER" -H "$@"; fi 2>/dev/null
+}
+has_checkout() { [ -e "$INSTALL_DIR/.git" ] || look test -e "$INSTALL_DIR/.git"; }
 
 # user_has <bin> — is <bin> on the TARGET user's PATH? Real check, even in --dry-run.
 user_has() {
@@ -169,28 +219,22 @@ fi
 [ "$OS" = macos ] && [ "$DESKTOP" = 1 ] && { warn "the Xvfb desktop stack is Linux-only — skipping on macOS"; DESKTOP=0; }
 
 # ---- paths ------------------------------------------------------------------------
-if [ -z "$INSTALL_DIR" ]; then
-  if [ "$IS_ROOT" = 1 ]; then INSTALL_DIR=/opt/arigami; else INSTALL_DIR="$HOME/.local/share/arigami"; fi
-fi
 TARGET_HOME="$(user_home "$TARGET_USER")"; [ -z "$TARGET_HOME" ] && TARGET_HOME="/home/$TARGET_USER"
+if [ -z "${ARIGAMI_DIR:-}" ] && [ "$ADOPT" = 1 ]; then ARIGAMI_DIR="$(service_value ARIGAMI_DIR)"; fi
 ARIGAMI_DIR="${ARIGAMI_DIR:-$TARGET_HOME/.arigami}"
+[ "$ARIGAMI_DIR" = "$TARGET_HOME/.arigami" ] || export ARIGAMI_DIR
 ENV_FILE="$ARIGAMI_DIR/env"
-if [ -z "${ARIGAMI_PORT:-}" ]; then
-  p="$(sed -n 's/^ARIGAMI_PORT=\([0-9][0-9]*\)$/\1/p' "$ENV_FILE" 2>/dev/null | tail -1 || true)"
-  [ -n "$p" ] && PORT="$p"
-fi
-URL="http://127.0.0.1:$PORT"
-
-# own_checkout — the Arigami checkout that holds this script, if any (none for `curl | bash`).
-own_checkout() {
-  local here
-  here="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" 2>/dev/null && pwd)" || return 0
-  if [ -f "$here/server/index.ts" ] && [ -e "$here/.git" ]; then echo "$here"; fi
+# The same order as bin/host and the server: ARIGAMI_PORT, $ARIGAMI_DIR/env, the unit, config.json, 3099 (4099 for another data folder).
+resolve_port() {
+  local p="${ARIGAMI_PORT:-}"
+  [ -n "$p" ] || p="$(look cat "$ENV_FILE" | sed -n 's/^ARIGAMI_PORT=["'"'"']\{0,1\}\([0-9][0-9]*\).*/\1/p' | tail -1 || true)"
+  if [ -z "$p" ] && [ "$ADOPT" = 1 ]; then p="$(service_value ARIGAMI_PORT)"; fi
+  [ -n "$p" ] || p="$(look cat "$ARIGAMI_DIR/config.json" | sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1 || true)"
+  if [ -z "$p" ]; then if [ "$ARIGAMI_DIR" = "$TARGET_HOME/.arigami" ]; then p=3099; else p=4099; fi; fi
+  PORT="$p"; URL="http://127.0.0.1:$PORT"
 }
-if [ "$ACTION" = update ] && [ -z "${ARIGAMI_INSTALL_DIR:-}" ] && [ "${DIR_EXPLICIT:-0}" = 0 ]; then
-  here="$(own_checkout)"
-  [ -n "$here" ] && INSTALL_DIR="$here"
-fi
+resolve_port
+
 q() { printf '%q' "$1"; } # a path that the person can paste, also with a space in it
 
 step "Arigami ${ACTION} — plan"
@@ -255,6 +299,7 @@ missing_bins() { # missing_bins <bin…> — prints the ones that are not on PAT
 }
 DESKTOP_BINS=(Xvfb x11vnc openbox xdpyinfo)
 wants_root() { # is there anything in this run that only root can do?
+  [ "$SAME_USER" = 0 ] && return 0
   if [ "$ACTION" = update ]; then [ "$NO_SERVICE" = 0 ] && [ "$HAVE_SYSTEMD" = 1 ] && [ -f "$UNIT_FILE" ]; return; fi
   [ "$NO_SERVICE" = 0 ] && [ "$HAVE_SYSTEMD" = 1 ] && return 0
   [ -n "$(missing_bins curl git unzip rg python3 ffmpeg gh)" ] && return 0
@@ -444,18 +489,18 @@ desktop_packages() {
 # =================================================================================
 clone_or_pull() {
   step "source → $INSTALL_DIR"
-  if [ -d "$INSTALL_DIR/.git" ]; then
-    if [ "$(git -C "$INSTALL_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BRANCH" ]; then
-      warn "checkout is on $(git -C "$INSTALL_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null) (not $BRANCH) — leaving it alone"
-    else
-      as_user git -C "$INSTALL_DIR" pull --ff-only --quiet && ok "pulled $BRANCH"
+  if [ "$FROM_HERE" = 1 ]; then ok "using this checkout: $INSTALL_DIR"; fi
+  if has_checkout; then
+    if [ "$IS_ROOT" = 1 ] && [ "$SAME_USER" = 0 ] && [ "$(owner_of "$INSTALL_DIR/.git")" = root ]; then
+      as_root chown -Rh "$TARGET_USER:" "$INSTALL_DIR"; ok "$INSTALL_DIR now belongs to $TARGET_USER"
     fi
+    if [ "$DRY_RUN" = 0 ] && ! as_user test -w "$INSTALL_DIR"; then die "the user $TARGET_USER cannot write in $INSTALL_DIR. Use another folder: --dir <folder>"; fi
+    [ "$FROM_HERE" = 0 ] || return 0
+    local b; b="$(look git -C "$INSTALL_DIR" rev-parse --abbrev-ref HEAD || true)"
+    if [ "$b" != "$BRANCH" ]; then warn "checkout is on ${b:-an unknown branch} (not $BRANCH) — leaving it alone"
+    elif as_user git -C "$INSTALL_DIR" pull --ff-only --quiet; then ok "pulled $BRANCH"
+    else warn "could not get the new version, so the version that is here stays"; fi
     return 0
-  fi
-  # When run FROM a checkout (bash install.sh) and no --dir given, use that checkout.
-  local here; here="$(own_checkout)"
-  if [ -z "${ARIGAMI_INSTALL_DIR:-}" ] && [ "${DIR_EXPLICIT:-0}" = 0 ] && [ -n "$here" ] && [ "$INSTALL_DIR" != "$here" ]; then
-    INSTALL_DIR="$here"; ok "using this checkout: $INSTALL_DIR"; return 0
   fi
   if [ "$DRY_RUN" = 1 ]; then plan "mkdir -p $INSTALL_DIR   (as $TARGET_USER)"
   # Root makes the folder only where the user cannot, or ~/.local would belong to root.
@@ -473,13 +518,15 @@ install_whatsapp() {
 
 build_repo() {
   step "dependencies + web build"
-  local log="${TMPDIR:-/tmp}/arigami-install-build.log"
+  local log
   if [ "$DRY_RUN" = 1 ]; then
     as_user bun install --frozen-lockfile; as_user bash -c "cd web && bun install --frozen-lockfile && bun run build"; return 0
   fi
+  log="$(mktemp "${TMPDIR:-/tmp}/arigami-install-build.XXXXXX")"
   as_user bash -c "cd '$INSTALL_DIR' && bun install --frozen-lockfile" >"$log" 2>&1 || { tail -20 "$log"; die "bun install failed (full log: $log)"; }
   ok "bun install"
   as_user bash -c "cd '$INSTALL_DIR/web' && bun install --frozen-lockfile && bun run build" >>"$log" 2>&1 || { tail -20 "$log"; die "web build failed (full log: $log)"; }
+  rm -f "$log"
   ok "web/dist"
 }
 
@@ -508,7 +555,8 @@ write_env() {
     plan "write $ENV_FILE (0600) with: ${written[*]:-nothing set}"; return 0
   fi
   local tmp; tmp="$(mktemp)"
-  [ -f "$ENV_FILE" ] && cat "$ENV_FILE" >"$tmp"
+  if as_user test -e "$ENV_FILE"; then as_user cat "$ENV_FILE" >"$tmp" || die "cannot read $ENV_FILE"; fi
+  local before; before="$(cat "$tmp")"
   # B3: tells the host to pre-complete the first-run wizard (skippable steps).
   if [ "$UNATTENDED" = 1 ]; then export ARIGAMI_UNATTENDED=1; keys+=(ARIGAMI_UNATTENDED); fi
   for k in "${keys[@]}"; do
@@ -517,7 +565,8 @@ write_env() {
     printf '%s=%s\n' "$k" "$v" >>"$tmp"
     written+=("$k")
   done
-  if [ ${#written[@]} -gt 0 ]; then
+  if [ ${#written[@]} -gt 0 ] && [ "$(cat "$tmp")" = "$before" ]; then skip "$ENV_FILE"
+  elif [ ${#written[@]} -gt 0 ]; then
     # The other user cannot read this user's temporary file, so it goes through stdin.
     # shellcheck disable=SC2016,SC2024
     as_user bash -c 'umask 077; cat >"$1"; chmod 600 "$1"' -- "$ENV_FILE" <"$tmp"; ok "$ENV_FILE ← ${written[*]}"
@@ -528,6 +577,33 @@ write_env() {
 # =================================================================================
 # service
 # =================================================================================
+# put_unit <rendered file> <unit> — an unchanged unit keeps its date, which host_is_old reads
+put_unit() {
+  [ "$(cat "$1")" = "$(cat "$UNIT_DIR/$2" 2>/dev/null)" ] || as_root install -m 0644 "$1" "$UNIT_DIR/$2"
+  rm -f "$1"
+}
+# keep_unit_env <rendered file> — adds the Environment lines that the person wrote in the installed unit
+keep_unit_env() {
+  local line
+  while IFS= read -r line; do
+    grep -q "^${line%%=*}=$(printf '%s' "${line#*=}" | cut -d= -f1)=" "$1" || printf '%s\n' "$line"
+  done < <(grep '^Environment=[A-Za-z_"]' "$UNIT_FILE" 2>/dev/null || true) >"$1.env"
+  sed "/^EnvironmentFile=/{
+r $1.env
+}" "$1" >"$1.new"
+  cat "$1.new" >"$1"; rm -f "$1.new" "$1.env"
+}
+# host_is_old — did the code, the settings or the unit change after the running host started?
+host_is_old() {
+  local started t
+  started="$(as_user cat "$ARIGAMI_DIR/run/host.json" 2>/dev/null | sed -n 's/.*"startedAt": *\([0-9]*\)[0-9]\{3\}.*/\1/p' || true)"
+  [ -n "$started" ] || return 1
+  for t in "$(as_user git -C "$INSTALL_DIR" log -g -1 --format=%gd --date=unix 2>/dev/null | tr -dc '0-9' || true)" \
+           "$(as_user stat -c %Y "$ENV_FILE" 2>/dev/null || true)" "$(stat -c %Y "$UNIT_FILE" 2>/dev/null || true)"; do
+    if [ "${t:-0}" -gt "$started" ]; then return 0; fi
+  done
+  return 1
+}
 install_service() {
   step "service"
   if [ "$NO_SERVICE" = 1 ]; then
@@ -537,7 +613,7 @@ install_service() {
   if [ "$OS" = macos ]; then as_user "$INSTALL_DIR/bin/host" install; STARTED=1; return 0; fi
   if [ "$HAVE_SYSTEMD" = 0 ]; then
     warn "no systemd here (WSL1 or a container): Arigami starts now, but not by itself after a reboot (docs/DEPLOY.md has other supervisors)"
-    as_user "$INSTALL_DIR/bin/host" start || true
+    if host_is_old; then as_user "$INSTALL_DIR/bin/host" restart || true; else as_user "$INSTALL_DIR/bin/host" start || true; fi
     STARTED=1; return 0
   fi
   can_root || [ "$DRY_RUN" = 1 ] || { warn "no root/sudo — install the service later:  $(q "$INSTALL_DIR")/bin/host install"; return 0; }
@@ -554,10 +630,15 @@ install_service() {
   if [ "$ARIGAMI_DIR" != "$TARGET_HOME/.arigami" ]; then
     sed -i.bak -e "s#^Environment=ARIGAMI_DIR=.*#Environment=ARIGAMI_DIR=$ARIGAMI_DIR#" -e "s#^EnvironmentFile=.*#EnvironmentFile=-$ENV_FILE#" "$tmp"; rm -f "$tmp.bak"
   fi
-  as_root install -m 0644 "$tmp" /etc/systemd/system/arigami.service; rm -f "$tmp"
+  keep_unit_env "$tmp"
+  put_unit "$tmp" arigami.service
+  local old=0
+  if systemctl is-active --quiet arigami && host_is_old; then old=1; fi
   as_root systemctl daemon-reload
   as_root systemctl enable --now arigami
   STARTED=1
+  # `enable --now` leaves a service that already runs on its old code and port.
+  if [ "$old" = 1 ]; then as_root systemctl restart arigami; ok "restarted with the new version and settings"; fi
   ok "systemd unit arigami.service enabled + started"
   # The health watchdog (deploy/systemd/arigami-healthcheck): systemd restarts the
   # host on a crash only; this also restarts it when it is up but not answering.
@@ -566,7 +647,7 @@ install_service() {
     tmp="$(mktemp)"
     as_user "$INSTALL_DIR/bin/host" render-unit "$u" >"$tmp"
     [ "$ARIGAMI_DIR" != "$TARGET_HOME/.arigami" ] && { sed -i.bak -e "s#^EnvironmentFile=.*#EnvironmentFile=-$ENV_FILE#" "$tmp"; rm -f "$tmp.bak"; }
-    as_root install -m 0644 "$tmp" "/etc/systemd/system/$u"; rm -f "$tmp"
+    put_unit "$tmp" "$u"
   done
   as_root systemctl daemon-reload
   as_root systemctl enable --now arigami-healthcheck.timer && ok "health watchdog enabled (restarts the host if it stops answering for ~3 min)"
@@ -593,6 +674,8 @@ show_last_log() {
 port_listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 check_port() {
   if [ "$DRY_RUN" = 1 ] || [ "$NO_SERVICE" = 1 ] || ! port_listening "$PORT"; then return 0; fi
+  # A service that already has this port can be slow to answer.
+  if [ -z "${ARIGAMI_PORT:-}" ] && [ "$ADOPT" = 1 ] && [ "$HAVE_SYSTEMD" = 1 ] && systemctl is-active --quiet arigami; then return 0; fi
   if have curl && curl -fsS -m 3 "$URL/__api/config" 2>/dev/null | grep -q '"authMode"'; then return 0; fi
   local free=$((PORT + 1))
   while port_listening "$free"; do free=$((free + 1)); done
@@ -608,12 +691,14 @@ apply_profile() {
 }
 
 finish() {
-  local host; host="$(q "$INSTALL_DIR")/bin/host"
+  local pre="" host
+  [ "$ARIGAMI_DIR" = "$TARGET_HOME/.arigami" ] || pre="ARIGAMI_DIR=$(q "$ARIGAMI_DIR") "
+  if [ "$SAME_USER" = 0 ] && [ "$IS_ROOT" = 0 ]; then pre="sudo $pre"; fi # bin/host changes to the user of the service by itself
+  host="$pre$(q "$INSTALL_DIR")/bin/host"
   step "done"
   if [ "$STARTED" = 0 ] || [ "$DRY_RUN" = 1 ]; then
-    local env=""; [ "$ARIGAMI_DIR" = "$TARGET_HOME/.arigami" ] || env="ARIGAMI_DIR=$(q "$ARIGAMI_DIR") "
-    printf '  start:   %s%s start\n' "$env" "$host"
-    printf '  doctor:  %s%s doctor\n' "$env" "$host"
+    printf '  start:   %s start\n' "$host"
+    printf '  doctor:  %s doctor\n' "$host"
     return 0
   fi
   if ! wait_healthy; then
@@ -627,10 +712,10 @@ finish() {
   printf '  cockpit:      %s/__host/\n' "${public:-$URL}"
   [ -n "$public" ] && printf '  local:        %s/__host/\n' "$URL"
   if [ -n "$code" ]; then printf '  pairing code: %s%s%s   (enter it once in the cockpit → creates the admin)\n' "$C_B" "$code" "$C_0"
-  else printf '  pairing code: %s\n' "$([ -f "$ARIGAMI_DIR/users.json" ] && echo 'not needed (admin already paired)' || echo "run: $host pair")"; fi
+  else printf '  pairing code: %s\n' "$(as_user test -f "$ARIGAMI_DIR/users.json" && echo 'not needed (admin already paired)' || echo "run: $host pair")"; fi
   if [ "$PROFILE_OK" = 1 ]; then printf '  profile:      %s (finish in Setup → Profile, or: %s profile apply pending)\n' "$PROFILE" "$host"
   elif [ -n "$PROFILE" ]; then printf '  profile:      %snot applied%s. Correct the name, then: %s profile apply <name|dir|git-url>\n' "$C_Y" "$C_0" "$host"; fi
-  printf '  manage:       %s status|logs -f|doctor|restart      update: bash %s/install.sh update\n' "$host" "$(q "$INSTALL_DIR")"
+  printf '  manage:       %s status|logs -f|doctor|restart      update: %sbash %s/install.sh update\n' "$host" "$pre" "$(q "$INSTALL_DIR")"
   if [ "$TARGET_USER" = root ]; then warn "Arigami runs as root. Claude Code refuses to work without permission prompts as root, so sessions in that mode fail. Use a normal user: docs/INSTALL.md, \"Root\"."; fi
   if [ "$OS" = macos ]; then printf '  %sAn own desktop for each session is available on Linux and in Docker only.%s\n' "$C_D" "$C_0"
   elif [ "$DESKTOP" = 0 ]; then printf '  %sno desktop stack: request_screen / browser sessions need --desktop%s\n' "$C_D" "$C_0"; fi
@@ -640,8 +725,13 @@ finish() {
 # =================================================================================
 main() {
   STARTED=0; PROFILE_OK=0
+  if [ "$SAME_USER" = 0 ] && [ "$IS_ROOT" = 0 ] && [ "$DRY_RUN" = 0 ]; then
+    get_root
+    can_root || die "Arigami belongs to the user $TARGET_USER here, so this needs sudo. For a copy of your own: --no-service"
+    resolve_port
+  fi
   if [ "$ACTION" = install ]; then check_port
-  elif [ ! -e "$INSTALL_DIR/.git" ]; then die "$INSTALL_DIR is not a git checkout — run install first"; fi
+  elif ! has_checkout; then die "$INSTALL_DIR is not a git checkout — run install first"; fi
   get_root
   if [ "$ACTION" = update ]; then do_update; return 0; fi
   ensure_user
