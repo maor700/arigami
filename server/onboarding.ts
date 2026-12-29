@@ -1655,9 +1655,10 @@ export async function runHealth(deps: HealthDeps = {}): Promise<HealthResult> {
 // --- fixers used by the wizard's POST actions ----------------------------------------
 
 /** Git PAT → ~/.git-credentials (same shape as the container entrypoint) + GH_TOKEN for gh. */
+const GIT_TOKEN_RE = /^[A-Za-z0-9_\-.]{20,}$/;
 export function setGitToken(token: string, host = 'github.com'): { ok: true; file: string } {
   const t = String(token || '').trim();
-  if (!/^[A-Za-z0-9_\-.]{20,}$/.test(t)) throw new Error('that does not look like a GitHub token');
+  if (!GIT_TOKEN_RE.test(t)) throw new Error('that does not look like a GitHub token');
   if (!/^[a-z0-9.-]+$/i.test(host)) throw new Error('invalid host');
   const file = path.join(HOME, '.git-credentials');
   const line = `https://x-access-token:${t}@${host}`;
@@ -1675,6 +1676,20 @@ export function setGitToken(token: string, host = 'github.com'): { ok: true; fil
   }
   process.env.GH_TOKEN = t;
   return { ok: true, file };
+}
+
+/** Refuses a token GitHub does not know. With no answer from GitHub the token is taken as it is: git may still reach it. */
+export async function checkGitToken(token: string): Promise<{ login: string | null }> {
+  const { checkToken } = await import('./lib/github-repos.js');
+  const r = await checkToken(token);
+  if (!r.ok && r.code === 'bad_token') throw new Error('GitHub refused this token — check that you copied all of it and that it has not expired');
+  return { login: r.ok ? r.login : null };
+}
+
+export async function connectGitToken(token: string, host = 'github.com'): Promise<{ ok: true; file: string; login: string | null }> {
+  const t = String(token || '').trim();
+  const known = host === 'github.com' && GIT_TOKEN_RE.test(t) ? await checkGitToken(t) : { login: null };
+  return { ...setGitToken(t, host), ...known };
 }
 
 /** Composio key → config.json (same place the Integrations view's CLI-login writes). */

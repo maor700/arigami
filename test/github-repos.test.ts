@@ -101,3 +101,12 @@ test('matches: every term, case-insensitive, owner/name or description', () => {
   expect(matches(r, 'invoice')).toBe(true);
   expect(matches(r, 'zzz')).toBe(false);
 });
+
+test('checkToken: 401 is a bad token, an app token (403) passes, and no answer is not a verdict', async () => {
+  const { checkToken } = await import('../server/lib/github-repos.ts');
+  const at = (f: any) => checkToken('ghp_x', deps(f));
+  expect(await at(async () => json({ login: 'octo' }))).toEqual({ ok: true, login: 'octo' });
+  expect(await at(async () => json({}, {}, 401))).toEqual({ ok: false, code: 'bad_token' });
+  expect(await at(async () => json({}, {}, 403))).toEqual({ ok: true, login: null });
+  expect(await at(async () => { throw new Error('offline'); })).toEqual({ ok: false, code: 'unreachable' });
+});

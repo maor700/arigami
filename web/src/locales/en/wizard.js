@@ -56,6 +56,8 @@ export const strings = {
   'wizard.git.title': 'Git / GitHub access',
   'wizard.git.body': 'Needed only to clone private repositories and open pull requests. Public repos work without it.',
   'wizard.git.connected': 'Git credentials are present.',
+  'wizard.git.connectedAs': 'GitHub is connected as {login}.',
+  'wizard.git.replace': 'Replace the connection',
   'wizard.git.ghWeb': 'Sign in with gh (browser)',
   'wizard.git.ghCode': 'Enter this code at',
   'wizard.git.ghWaiting': 'Waiting for GitHub…',

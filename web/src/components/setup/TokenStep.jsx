@@ -65,6 +65,7 @@ export default function TokenStep({ capability, manual, onDone, onCancel, placeh
         </button>
         {onCancel && <button type="button" className={BTN2} onClick={onCancel}>{t('setup.cancel')}</button>}
       </div>
+      {(fam === 'git' || capability === 'mcp:github') && <p className="text-xs leading-relaxed text-fgdim">{t('setup.token.help.github')}</p>}
       <ErrorBox err={err} />
     </div>
   );

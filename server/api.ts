@@ -2828,6 +2828,12 @@ async function applyHostMcpSetup(spec: mcpCat.McpServerSpec, body: any, owner: c
     if (action === 'poll') return { ok: grants.isLive(name), name, owner };
     const token = String(body?.token || '').trim() || (spec.tokenFrom === 'gh' ? ghAuthToken() : '');
     if (!token) throw new Error(spec.tokenFrom === 'gh' ? 'no GitHub token on this host — sign in with gh first, or paste a token' : `paste a ${spec.title} token`);
+    if (spec.slug === 'github' && body?.token) {
+      const ob = await import('./onboarding.js');
+      // One GitHub connection of the host serves the agents' tools and the repositories (list, download, push).
+      if (owner === caps.GLOBAL_OWNER && !ob.gitAccess('https://github.com/').any) await ob.connectGitToken(token);
+      else await ob.checkGitToken(token);
+    }
     grants.saveBearer(g, { name: spec.headerName || 'Authorization', value: `${spec.headerPrefix ?? 'Bearer '}${token}` });
     return done();
   }
@@ -2906,7 +2912,7 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     else throw new Error('gemini: pass {action:"start"} / {action:"code", id, code}');
   } else if (capability === 'git') {
     const gl = await import('./git-login.js');
-    if (body?.token) out = ob.setGitToken(String(body.token), body?.host ? String(body.host) : undefined);
+    if (body?.token) { const r = await ob.connectGitToken(String(body.token), body?.host ? String(body.host) : undefined); out = { ...r, detail: r.login || '' }; }
     else if (action === 'device' || action === 'start' || action === 'gh-login') return { ok: false, device: gl.startGhLogin() }; // {state, code, url, error}
     else if (action === 'poll') { const d = gl.ghLoginStatus(); return { ok: d.state === 'done' || (await caps.statusOf(cap)).ok, device: d }; }
     else if (action === 'cancel' || action === 'gh-cancel') return { ok: true, device: gl.cancelGhLogin() };
@@ -5864,8 +5870,8 @@ export async function handle(
           return json(res, { ...r, wizard: ob.wizard() });
         }
         if (step === 'git' && action === 'token') {
-          const r = ob.setGitToken(String(body?.token || ''), body?.host ? String(body.host) : undefined);
-          return json(res, { ok: r.ok, wizard: ob.wizard() });
+          const r = await ob.connectGitToken(String(body?.token || ''), body?.host ? String(body.host) : undefined);
+          return json(res, { ok: r.ok, login: r.login, wizard: ob.wizard() });
         }
         if (step === 'git' && action === 'gh-login') {
           const gl = await import('./git-login.js');

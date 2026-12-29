@@ -102,6 +102,7 @@ export const strings = {
   'setup.token.placeholder.git': 'ghp_… / github_pat_…',
   'setup.token.placeholder.composio': 'מפתח API של Composio',
   'setup.token.placeholder.generic': 'הדבק את הטוקן',
+  'setup.token.help.github': 'הטוקן צריך גישה למאגרים: הרשאת repo בטוקן מהסוג הישן, או קריאה וכתיבה ב-Contents בטוקן מהסוג החדש. הוא נשמר רק במחשב שמריץ את Arigami.',
 
   'setup.oauth.signIn': 'התחבר',
   'setup.oauth.signInDevice': 'התחבר עם GitHub (קוד מכשיר)',
@@ -263,7 +264,6 @@ export const strings = {
   'setup.oauth.paste': 'הדבק',
   'server.stateMismatch': 'הקוד הזה שייך לניסיון התחברות ישן. לחץ ״נסה שוב״ והשתמש בקוד החדש.',
   'server.pasteAddress': 'הדבק את הכתובת משורת הכתובת של הדפדפן אחרי שהתחברת.',
-  'setup.minimal.needEngine': 'קודם מחברים את Claude, את Codex או את Gemini למעלה — ואז הכפתור נפתח.',
   'server.noPairingCode': 'אין כרגע קוד פעיל. אפשר להנפיק קוד עם `bin/host pair` במחשב שמריץ את Arigami, או בהגדרות במכשיר שכבר מחובר.',
   'server.wrongPairingCode': 'הקוד לא נכון. כדאי לבדוק אותו או להנפיק קוד חדש.',
   'server.pairingLocked': 'היו יותר מדי ניסיונות. אפשר לנסות שוב בעוד דקה.',
@@ -275,6 +275,7 @@ export const strings = {
   'server.repoNameTaken': 'השם הזה כבר בשימוש של מאגר אחר. צריך לבחור שם אחר.',
   'server.noTailscale': 'Tailscale לא מותקן במחשב שמריץ את Arigami. צריך להתקין אותו שם, להתחבר ולנסות שוב.',
   'server.interrupted': 'Arigami הופעל מחדש באמצע התשובה. אפשר לשלוח הודעה כדי להמשיך.',
+  'setup.minimal.needEngine': 'קודם מחברים את Claude, את Codex או את Gemini למעלה — ואז הכפתור נפתח.',
   'setup.oauth.gettingCode': 'מקבל את הקוד שלך…',
   'setup.repo.advanced': 'אפשרויות מתקדמות (שם, פקודת התקנה, קבצי סביבה)',
   'setup.repo.needSource': 'צריך לבחור ריפוזיטורי, או להדביק איפה הוא נמצא.',

@@ -109,6 +109,7 @@ export const strings = {
   'setup.token.placeholder.git': 'ghp_… / github_pat_…',
   'setup.token.placeholder.composio': 'Composio API key',
   'setup.token.placeholder.generic': 'Paste the token',
+  'setup.token.help.github': 'The token needs access to your repositories: “repo” on a classic token, or read and write on “Contents” on a new one. It is saved only on the computer that runs Arigami.',
 
   // OAuthCodeStep
   'setup.oauth.signIn': 'Sign in',
@@ -277,7 +278,6 @@ export const strings = {
   'setup.oauth.paste': 'Paste',
   'server.stateMismatch': 'That code belongs to an older sign-in attempt. Press “Try again” and use the new code.',
   'server.pasteAddress': 'Paste the address from the browser’s address bar after you signed in.',
-  'setup.minimal.needEngine': 'Connect Claude, Codex or Gemini above first — then Start unlocks.',
   'server.noPairingCode': 'There is no active code. Issue one with `bin/host pair` on the computer that runs Arigami, or in Settings on a device that is already signed in.',
   'server.wrongPairingCode': 'That code is not right. Check it, or issue a new one.',
   'server.pairingLocked': 'Too many attempts. Wait a minute and try again.',
@@ -289,6 +289,7 @@ export const strings = {
   'server.repoNameTaken': 'This name is already used by another repository. Choose a different name.',
   'server.noTailscale': 'Tailscale is not installed on the computer that runs Arigami. Install it there, sign in, and try again.',
   'server.interrupted': 'Arigami restarted in the middle of this answer. Send a message to continue.',
+  'setup.minimal.needEngine': 'Connect Claude, Codex or Gemini above first — then Start unlocks.',
   'setup.oauth.gettingCode': 'Getting your code…',
   'setup.repo.advanced': 'Advanced options (name, install command, env files)',
   'setup.repo.needSource': 'Pick a repository, or paste where it lives.',

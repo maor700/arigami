@@ -29,6 +29,9 @@ interface Flow extends GhLoginView {
 let flow: Flow | null = null;
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+/** What gh says before its usage text, which it prints after any wrong flag. */
+export const failureLine = (out: string): string =>
+  stripAnsi(out).split(/^Usage:/m)[0].split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' ');
 const view = (f: Flow | null): GhLoginView =>
   f ? { state: f.state, code: f.code, url: f.url, error: f.error } : { state: 'idle', code: null, url: null, error: null };
 
@@ -50,7 +53,7 @@ export function startGhLogin(): GhLoginView {
   const f: Flow = { state: 'starting', code: null, url: null, error: null, buf: '' };
   let child: ChildProcess;
   try {
-    const [bin, ...args] = ptyArgs(BRIDGE, [gh, 'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https', '--skip-ssh-key']);
+    const [bin, ...args] = ptyArgs(BRIDGE, [gh, 'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https']);
     child = spawn(bin, args, { env: { ...process.env, GH_PROMPT_DISABLED: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
     supervise(child, 'gh-login');
   } catch (e) {
@@ -90,7 +93,7 @@ export function startGhLogin(): GhLoginView {
     if (code === 0) f.state = 'done';
     else {
       f.state = 'error';
-      f.error = f.error || stripAnsi(f.buf).split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' ') || 'gh auth login failed';
+      f.error = f.error || failureLine(f.buf) || 'gh auth login failed';
     }
   });
   f.timer = setTimeout(() => {

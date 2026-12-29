@@ -78,6 +78,16 @@ export function resolveToken(deps: GhDeps = {}): { token: string; source: string
   return t ? { token: t, source: 'gh' } : null;
 }
 
+export async function checkToken(token: string, deps: GhDeps = {}): Promise<{ ok: true; login: string | null } | { ok: false; code: 'bad_token' | 'unreachable' }> {
+  try {
+    const r = await (deps.fetch || fetch)(`${API}/user`, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'arigami' }, signal: AbortSignal.timeout(10_000) });
+    if (r.status === 401) return { ok: false, code: 'bad_token' };
+    return { ok: true, login: r.ok ? String(((await r.json()) as any)?.login || '') || null : null };
+  } catch {
+    return { ok: false, code: 'unreachable' };
+  }
+}
+
 function mapRepo(r: any): GhRepo {
   const full = String(r?.full_name || '');
   const [owner, ...rest] = full.split('/');
