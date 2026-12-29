@@ -77,3 +77,14 @@ test('upgrade --check works without a token: 0 when the remote is ahead, 1 when 
   const r = p.run(['upgrade', '--check']);
   expect([r.code, /current: +1\.0\.0/.test(r.out), /available: +1\.1\.0/.test(r.out)]).toEqual([0, true, true]);
 });
+
+test('macOS: the launchd agent starts `bin/host run`, which loads $ARIGAMI_DIR/env, and has no secret in it', () => {
+  const p = pc();
+  p.stub('uname', 'echo Darwin');
+  fs.writeFileSync(path.join(p.dir, 'env'), 'GH_TOKEN=not-a-real-token\n');
+  expect(p.run(['install']).code).toBe(0);
+  const plist = fs.readFileSync(path.join(p.home, 'Library/LaunchAgents/io.arigami.host.plist'), 'utf8');
+  expect(plist).toContain(`<string>${ROOT}/bin/host</string>\n    <string>run</string>`);
+  expect(plist).toContain(`<key>ARIGAMI_DIR</key><string>${p.dir}</string>`);
+  expect(plist).not.toContain('not-a-real-token');
+});

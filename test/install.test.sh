@@ -58,6 +58,16 @@ set +e; out="$(ARIGAMI_DIR="$scratch/data" bash "$SH" update --dir "$scratch/nop
 grep -q 'not a git checkout' <<<"$out" || fail "update error message"
 pass "update refuses a non-checkout"
 
+# macOS, with stubs: an older node of the person must stay the default node
+mac="$scratch/mac"; mkdir -p "$mac"
+printf '#!/bin/sh\n[ "$1" = -m ] && echo arm64 || echo Darwin\n' >"$mac/uname"
+printf '#!/bin/sh\n[ "$1" = --prefix ] && echo /opt/homebrew\nexit 0\n' >"$mac/brew"
+printf '#!/bin/sh\necho v18.0.0\n' >"$mac/node"; chmod +x "$mac"/*
+out="$(PATH="$mac:$PATH" bash "$SH" --dry-run --dir "$scratch/app" 2>&1)" || fail "macOS dry-run: $out"
+grep -q 'brew install node@22' <<<"$out" || fail "macOS plans node@22"
+if grep -q 'brew link' <<<"$out"; then fail "macOS replaces the node of the person"; fi
+pass "macOS keeps an older node"
+
 # ---- profile bundle CLI (what bin/host profile … calls) ----------------------
 if command -v bun >/dev/null 2>&1; then
   export PATH="$HOME/.bun/bin:$PATH"
