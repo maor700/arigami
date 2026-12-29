@@ -361,6 +361,9 @@ export interface HookCtx {
 export type GateResult = { ok: true } | { ok: false; reason: string };
 
 export interface Hooks {
+  /** Runs in the host each time the extension loads. Return a function that ends what it began (timers, sockets, watchers):
+   *  the host calls it before a reload, a disable and a remove. */
+  start?: (ctx: HookCtx) => Promise<void | (() => Promise<void> | void)> | void | (() => Promise<void> | void);
   on?: Partial<Record<string, (ev: any, ctx: HookCtx) => Promise<void> | void>>;
   gates?: Partial<Record<'merge.before' | string, (ev: any, ctx: HookCtx) => Promise<GateResult> | GateResult>>;
 }

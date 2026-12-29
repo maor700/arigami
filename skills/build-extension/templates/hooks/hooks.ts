@@ -36,6 +36,13 @@ export const hooks: Hooks = {
   },
 };
 
+// Optional: work of your own (a timer, a socket, a watcher). Begin it in start() and never at the top level of this file, and return
+// the function that ends it: the host calls it before a reload, a disable and a remove. It goes inside `hooks`, next to `on`:
+//   start(ctx) {
+//     const timer = setInterval(() => ctx.log('still here'), 60_000);
+//     return () => clearInterval(timer);
+//   },
+
 // Optional: a notification channel, next to Web Push and WhatsApp. Every
 // ctx.notify() in the host fans out to it. A channel that is not configured
 // should return quietly — a notification is never allowed to become an error.
