@@ -37,7 +37,6 @@ export function hiddenInSimple(e) {
     case 'thinking':
     case 'tool-result':
     case 'action-auto':
-    case 'delegated':
     case 'agent-adopt':
       return true;
     case 'tool-use':
