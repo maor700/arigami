@@ -27,7 +27,7 @@ DIR="${ARIGAMI_DIR:-$HOME/.arigami}"
 PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}:$HOME/.bun/bin:$HOME/.local/bin"
 # install.sh leaves an older node of the person alone on a Mac, and puts node 22 only here.
 if [ "$(uname -s)" = Darwin ] && ! [ "$(node -v 2>/dev/null | sed 's/^v//;s/\..*//')" -ge 22 ] 2>/dev/null; then
-  for d in /opt/homebrew/opt/node@22/bin /usr/local/opt/node@22/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
+  for d in /usr/local/opt/node@22/bin /opt/homebrew/opt/node@22/bin "$HOME/.local/lib/arigami-tools/node/bin"; do [ -d "$d" ] && PATH="$d:$PATH"; done
 fi
 export PATH
 LOGDIR="$DIR/logs"
@@ -435,6 +435,7 @@ print_leftovers() {
   row "$DIR" "conversations, sign-ins, settings and the sessions' work"
   row "$ROOT" "the program"
   row "${ARIGAMI_WA_MCP_DIR:-$HOME/.local/lib/whatsapp-mcp}" "the WhatsApp bridge and its pairing"
+  row "$HOME/.local/lib/arigami-tools" "node, gh and rg that the installer downloaded"
   row "$HOME/.bun" "bun (other programs may use it)"
   row "$HOME/.local/bin/claude" "Claude Code (you may use it without Arigami)"
   echo

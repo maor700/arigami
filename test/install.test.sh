@@ -58,15 +58,16 @@ set +e; out="$(ARIGAMI_DIR="$scratch/data" bash "$SH" update --dir "$scratch/nop
 grep -q 'not a git checkout' <<<"$out" || fail "update error message"
 pass "update refuses a non-checkout"
 
-# macOS, with stubs: an older node of the person must stay the default node
+# macOS, with stubs. Homebrew builds from source on Intel and upgrades packages of the person, so the installer must not call it.
 mac="$scratch/mac"; mkdir -p "$mac"
-printf '#!/bin/sh\n[ "$1" = -m ] && echo arm64 || echo Darwin\n' >"$mac/uname"
-printf '#!/bin/sh\n[ "$1" = --prefix ] && echo /opt/homebrew\nexit 0\n' >"$mac/brew"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = -m ] && echo x86_64 || echo Darwin\n' >"$mac/uname"
+printf '#!/bin/sh\necho called >>"%s"\n' "$scratch/brew-calls" >"$mac/brew"
 printf '#!/bin/sh\necho v18.0.0\n' >"$mac/node"; chmod +x "$mac"/*
 out="$(PATH="$mac:$PATH" bash "$SH" --dry-run --dir "$scratch/app" 2>&1)" || fail "macOS dry-run: $out"
-grep -q 'brew install node@22' <<<"$out" || fail "macOS plans node@22"
-if grep -q 'brew link' <<<"$out"; then fail "macOS replaces the node of the person"; fi
-pass "macOS keeps an older node"
+grep -q 'download node' <<<"$out" || fail "macOS plans its own node"
+if grep -q 'brew' <<<"$out" || [ -e "$scratch/brew-calls" ]; then fail "macOS uses Homebrew"; fi
+pass "macOS installs without Homebrew"
 
 # ---- profile bundle CLI (what bin/host profile … calls) ----------------------
 if command -v bun >/dev/null 2>&1; then

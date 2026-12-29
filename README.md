@@ -28,7 +28,7 @@ The files are not signed yet, so Windows and macOS show a warning at the first s
 **One line (Linux / macOS / WSL)** — installs bun, the Claude Code CLI and the
 host as a service, then prints the URL and a pairing code. It takes a few minutes
 and asks for your sudo password once.
-Before it: on Ubuntu or Debian, `sudo apt install -y curl`. On a Mac, [Homebrew](https://brew.sh).
+Before it: on Ubuntu or Debian, `sudo apt install -y curl`. On a Mac, `xcode-select --install`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/maor700/arigami/master/install.sh | bash

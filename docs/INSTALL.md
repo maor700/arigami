@@ -13,7 +13,7 @@ The address is `http://127.0.0.1:3099`, and `http://localhost:3199` in Docker. T
 
 ## 1. One-liner
 
-Before it: Ubuntu and Debian desktops have no `curl` (`sudo apt install -y curl`), and macOS needs [Homebrew](https://brew.sh).
+Before it: Ubuntu and Debian desktops have no `curl` (`sudo apt install -y curl`), and macOS needs the command line tools of Apple (`xcode-select --install`).
 On Linux the installer asks for your sudo password once, at the start.
 
 ```sh
@@ -31,11 +31,14 @@ What it does, in order (every step is skipped when already satisfied, so
 re-running is a no-op):
 
 1. **Detects the OS** — Debian/Ubuntu (`apt`), Fedora/RHEL (`dnf`), macOS
-   (`brew`), WSL (Linux path, no desktop by default).
-2. **Base packages** — `git gh ripgrep python3 ffmpeg curl` (+ `unzip`).
+   (ready downloads, no Homebrew), WSL (Linux path, no desktop by default).
+2. **Base packages** — `git gh ripgrep python3 ffmpeg curl` (+ `unzip`). On a
+   Mac only `gh` and `rg`, and only when they are missing, from the releases of
+   those projects into `~/.local/lib/arigami-tools`.
 3. **node 22** (the `claude` CLI and whatsapp-mcp need it) — NodeSource on
-   Debian, `nodejs22` on Fedora, `node@22` on brew. On a Mac that already has
-   an older node, that node stays the default and only Arigami uses `node@22`.
+   Debian, `nodejs22` on Fedora, `nodejs.org` on a Mac, into
+   `~/.local/lib/arigami-tools`. Only Arigami uses that one: a node that you
+   already have stays the default.
 4. **bun** — `bun.sh/install`, into the service user's `~/.bun`.
 5. **claude** — the native installer (`claude.ai/install.sh`, self-updating;
    not npm).
@@ -156,6 +159,7 @@ else, and prints what stays and how to delete it:
 | `~/.arigami` | conversations, sign-ins (tokens), settings, and the folders in which sessions worked |
 | `~/.local/share/arigami` or `/opt/arigami` | the program |
 | `~/.local/lib/whatsapp-mcp` | the WhatsApp bridge and its pairing |
+| `~/.local/lib/arigami-tools` (Mac) | node, `gh` and `rg` that the installer downloaded |
 | `~/.bun`, `~/.local/bin/claude`, `~/.claude` | bun and Claude Code, which you may use without Arigami |
 | system packages | git, node, ffmpeg, Chrome and the rest of step 2, 3 and 6 |
 

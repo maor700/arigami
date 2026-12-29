@@ -25,3 +25,19 @@ jobs:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - run: bash test/install-clean.sh ${{ matrix.image }} ${{ matrix.as }}
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew list --versions > "$RUNNER_TEMP/brew-before"
+      - run: bash install.sh < /dev/null
+      - run: |
+          curl -fsS http://127.0.0.1:3099/__api/config | grep -q '"authMode":"pairing"'
+          bin/host status | grep -q '● running'
+          brew list --versions | diff "$RUNNER_TEMP/brew-before" -
+      - run: bin/host uninstall --yes

@@ -148,7 +148,7 @@ user_ver() { # user_ver <bin> [args] — first line of the version output (read-
 # ---- OS detection --------------------------------------------------------------
 OS="unknown"; PKG="none"; ARCH="$(uname -m)"; WSL=0
 case "$(uname -s)" in
-  Darwin) OS=macos; PKG=brew ;;
+  Darwin) OS=macos; PKG=download ;;
   Linux)
     grep -qi microsoft /proc/version 2>/dev/null && WSL=1
     if [ -r /etc/os-release ]; then
@@ -226,13 +226,12 @@ do_update() {
 # =================================================================================
 # packages
 # =================================================================================
-pkg_install() { # pkg_install <apt-names…> — installs the ones missing (dpkg/rpm/brew aware)
+pkg_install() { # pkg_install <apt-names…> — installs the ones missing (dpkg/rpm aware)
   local missing=() p
   for p in "$@"; do
     case "$PKG" in
       apt) dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p") ;;
       dnf) rpm -q "$p" >/dev/null 2>&1 || missing+=("$p") ;;
-      brew) brew list --formula "$p" >/dev/null 2>&1 || brew list --cask "$p" >/dev/null 2>&1 || missing+=("$p") ;;
     esac
   done
   [ ${#missing[@]} -eq 0 ] && { skip "$*"; return 0; }
@@ -240,7 +239,6 @@ pkg_install() { # pkg_install <apt-names…> — installs the ones missing (dpkg
     apt) apt_update
          as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}" ;;
     dnf) as_root dnf install -y -q "${missing[@]}" ;;
-    brew) run brew install "${missing[@]}" ;;
   esac || { warn "could not install: ${missing[*]}"; return 1; }
   ok "installed: ${missing[*]}"
 }
@@ -268,7 +266,7 @@ wants_root() { # is there anything in this run that only root can do?
 # (the --no-service / tests path on a box that already has the toolchain).
 NO_PKG=0
 get_root() {
-  if [ "$PKG" != brew ] && [ "$DRY_RUN" = 0 ] && [ "$UNATTENDED" = 0 ] && [ -n "$SUDO" ] && ! can_root && has_tty && wants_root; then
+  if [ "$PKG" != download ] && [ "$DRY_RUN" = 0 ] && [ "$UNATTENDED" = 0 ] && [ -n "$SUDO" ] && ! can_root && has_tty && wants_root; then
     step "administrator access"
     printf '  Packages and the background service need sudo. Type your password once.\n'
     if sudo -v; then
@@ -279,7 +277,7 @@ get_root() {
     fi
   fi
   can_root || NO_PKG=1
-  if [ "$NO_PKG" = 0 ] || [ "$PKG" = brew ] || [ "$DRY_RUN" = 1 ]; then return 0; fi
+  if [ "$NO_PKG" = 0 ] || [ "$PKG" = download ] || [ "$DRY_RUN" = 1 ]; then return 0; fi
   local need cmd
   need="$(missing_bins curl git)"
   user_has bun || need="$need $(missing_bins unzip)"
@@ -296,38 +294,76 @@ require_bins() { # require_bins <bin…> — warn about the missing ones
   if [ ${#missing[@]} -gt 0 ]; then warn "no root/sudo — not installing packages; missing: ${missing[*]}"; else skip "toolchain present (no root/sudo, packages untouched)"; fi
 }
 
+# macOS: ready programs from their own projects. Homebrew builds from source on Intel, and it also upgrades other packages of the person.
+MAC_TOOLS="$TARGET_HOME/.local/lib/arigami-tools"
+mac_tool() { # mac_tool <name> <url> <sha256> — unpacks into $MAC_TOOLS/<name>
+  # shellcheck disable=SC2016
+  as_user bash -c 'set -e; t="$(mktemp -d)"; trap "rm -rf \"$t\"" EXIT
+    curl -fsSL --retry 3 -o "$t/archive" "$1"
+    echo "$2  $t/archive" | shasum -a 256 -c - >/dev/null
+    mkdir "$t/x"
+    case "$1" in *.zip) unzip -q "$t/archive" -d "$t/x" ;; *) tar -xzf "$t/archive" -C "$t/x" ;; esac
+    mkdir -p "$(dirname "$3")" "$HOME/.local/bin"; rm -rf "$3"; mv "$t/x"/* "$3"' -- "$2" "$3" "$MAC_TOOLS/$1"
+}
+latest_tag() { curl -fsSI -o /dev/null -w '%{redirect_url}' "https://github.com/$1/releases/latest" | sed 's#.*/tag/##'; }
+mac_rg() {
+  local tag url sum arch="$ARCH"; [ "$arch" = arm64 ] && arch=aarch64
+  tag="$(latest_tag BurntSushi/ripgrep)" || return 1
+  url="https://github.com/BurntSushi/ripgrep/releases/download/$tag/ripgrep-$tag-$arch-apple-darwin.tar.gz"
+  sum="$(curl -fsSL "$url.sha256" | awk '{print $1; exit}')" || return 1
+  mac_tool rg "$url" "$sum" && as_user ln -sf "$MAC_TOOLS/rg/rg" "$TARGET_HOME/.local/bin/rg"
+}
+mac_gh() {
+  local tag base file sum arch="$ARCH"; [ "$arch" = x86_64 ] && arch=amd64
+  tag="$(latest_tag cli/cli)" || return 1
+  base="https://github.com/cli/cli/releases/download/$tag"; file="gh_${tag#v}_macOS_$arch.zip"
+  sum="$(curl -fsSL "$base/gh_${tag#v}_checksums.txt" | awk -v f="$file" '$2 == f {print $1}')" || return 1
+  mac_tool gh "$base/$file" "$sum" && as_user ln -sf "$MAC_TOOLS/gh/bin/gh" "$TARGET_HOME/.local/bin/gh"
+}
+# Only Arigami uses this node (bin/host finds it), so a node that other projects use stays the default.
+mac_node() {
+  local base=https://nodejs.org/dist/latest-v22.x arch="$ARCH" line; [ "$arch" = x86_64 ] && arch=x64
+  line="$(curl -fsSL "$base/SHASUMS256.txt" | grep -- "-darwin-$arch.tar.gz$")" || return 1
+  mac_tool node "$base/${line##* }" "${line%% *}" || return 1
+  PATH="$MAC_TOOLS/node/bin:$PATH"; export PATH
+}
+
+mac_get() { if [ "$DRY_RUN" = 1 ]; then plan "download $1 → $MAC_TOOLS/$1"; elif "mac_$1"; then ok "$1"; else return 1; fi; }
+
 install_base() {
   step "base packages"
-  if [ "$NO_PKG" = 1 ] && [ "$PKG" != brew ]; then require_bins curl git rg python3 ffmpeg gh; return 0; fi
+  if [ "$NO_PKG" = 1 ] && [ "$PKG" != download ]; then require_bins curl git rg python3 ffmpeg gh; return 0; fi
   case "$PKG" in
     apt) pkg_install ca-certificates curl git unzip ripgrep python3 ffmpeg
          # gh: Ubuntu ≥22.04 / Debian ≥12 ship it; older releases need GitHub's apt repo.
          if have gh; then skip gh; elif apt_update && apt-cache show gh >/dev/null 2>&1; then pkg_install gh; else warn "gh not in apt — install it from https://cli.github.com later (only needed for GitHub auth inside sessions)"; fi ;;
     dnf) pkg_install ca-certificates curl git unzip ripgrep python3 gh
          if have ffmpeg; then skip ffmpeg; else pkg_install ffmpeg-free; fi ;;
-    brew) # shellcheck disable=SC2016  # the command is for the person to paste
-          have brew || die 'Arigami on macOS needs Homebrew. Install it with the next command, then run this installer again:
-  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-          pkg_install git gh ripgrep python ffmpeg ;;
+    download)
+      # /usr/bin/git and /usr/bin/python3 only open a dialog until the command line tools are there.
+      if xcode-select -p >/dev/null 2>&1; then skip "git, python3 (Apple command line tools)"
+      elif [ "$DRY_RUN" = 0 ]; then die "Arigami needs the command line tools of Apple. Run:  xcode-select --install   When that ends, run this installer again."; fi
+      if user_has rg; then skip rg; else mac_get rg || warn "ripgrep did not download. Arigami works without it."; fi
+      if user_has gh; then skip gh; else mac_get gh || warn "gh did not download. Install it from https://cli.github.com later (only needed for GitHub in sessions)"; fi ;;
   esac
 }
 
 node_major() { node -v 2>/dev/null | sed 's/^v//' | cut -d. -f1; }
 install_node() {
   step "node 22 (claude CLI + whatsapp-mcp need it)"
+  if [ "$OS" = macos ] && ! [ "$(node_major)" -ge 22 ] 2>/dev/null; then
+    for d in /usr/local/opt/node@22/bin /opt/homebrew/opt/node@22/bin "$MAC_TOOLS/node/bin"; do [ -x "$d/node" ] && PATH="$d:$PATH"; done
+    export PATH
+  fi
   if have node && [ "$(node_major)" -ge 22 ] 2>/dev/null; then skip "node $(node -v)"; return 0; fi
-  if [ "$NO_PKG" = 1 ] && [ "$PKG" != brew ]; then warn "no root/sudo — install node ≥22 yourself (https://nodejs.org)"; return 0; fi
+  if [ "$NO_PKG" = 1 ] && [ "$PKG" != download ]; then warn "no root/sudo — install node ≥22 yourself (https://nodejs.org)"; return 0; fi
   case "$PKG" in
     apt)
       if [ "$DRY_RUN" = 1 ]; then plan "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash -"; plan "apt-get install -y nodejs"; return 0; fi
       curl -fsSL https://deb.nodesource.com/setup_22.x | as_root bash -
       as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs ;;
     dnf) pkg_install nodejs22 || pkg_install nodejs ;;
-    brew)
-      run brew install node@22
-      # Other projects may use the node that is already here, so only Arigami gets node@22 then (bin/host finds it).
-      if have node; then PATH="$(brew --prefix)/opt/node@22/bin:$PATH"; export PATH
-      else run brew link --overwrite --force node@22; fi ;;
+    download) mac_get node || die "node did not download from https://nodejs.org. Run this installer again to retry."; return 0 ;;
   esac
   ok "node $(node -v 2>/dev/null || echo '(dry-run)')"
 }
