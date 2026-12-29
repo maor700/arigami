@@ -149,3 +149,20 @@ test('ensureDesktop rejects immediately (no Xvfb spawn attempt) on a non-Linux p
   expect(r.out[0].threw).toMatch(/darwin/);
   expect(r.out[0].threw).toMatch(/Linux/);
 });
+
+test.skipIf(process.platform !== 'linux')('a lock that a dead X server left is removed, and the lock of a live one is kept', () => {
+  const tmp = tmpDir('arigami-x-'), proc = tmpDir('arigami-proc-');
+  fs.mkdirSync(path.join(tmp, '.X11-unix'));
+  fs.mkdirSync(path.join(proc, 'net'));
+  for (const n of [101, 102, 103]) {
+    fs.writeFileSync(path.join(tmp, `.X${n}-lock`), `       ${n}\n`);
+    fs.writeFileSync(path.join(tmp, '.X11-unix', `X${n}`), '');
+    fs.mkdirSync(path.join(proc, String(n)));
+    fs.writeFileSync(path.join(proc, String(n), 'comm'), n === 102 ? 'Xtigervnc\n' : 'bun\n');
+  }
+  fs.writeFileSync(path.join(proc, 'net', 'unix'), `0000: 00000002 00000000 00010000 0001 01 1 ${tmp}/.X11-unix/X103\n`);
+  const r = inChild(`const {displayLocked}=await import('./server/lib/desktops.ts');emit([101,102,103].map((n)=>displayLocked(n,${JSON.stringify({ tmp, proc })})));`);
+  expect(r.out[0]).toEqual([false, true, true]);
+  expect(fs.readdirSync(tmp).sort()).toEqual(['.X102-lock', '.X103-lock', '.X11-unix']);
+  expect(fs.readdirSync(path.join(tmp, '.X11-unix')).sort()).toEqual(['X102', 'X103']);
+});
