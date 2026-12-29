@@ -109,6 +109,7 @@ try {
   // S1 (minimal onboarding): the default cwd is an empty workspace under the
   // data dir so "Connect Claude → Start" works with zero repos configured.
   try { fs.mkdirSync(cfg.defaultCwd, { recursive: true }); } catch {}
+  try { fs.mkdirSync(cfg.reposDir, { recursive: true }); } catch {} // the home chat of an agent opens here
 } catch {}
 
 // K8S-1 (PRD-ARIGAMI-K8S.md §2): a provisioner customises a fresh instance by
