@@ -159,7 +159,7 @@ export async function getVersion(opts: { refresh?: boolean; root?: string } = {}
       tag: headTag,
       available: {
         version: availableVersion, tag: upTag, release: lastRelease,
-        download: isCompiledBinary() ? pickInstaller(lastRelease?.assets || [], packageKind()) : null,
+        ...(isCompiledBinary() ? { download: pickInstaller(lastRelease?.assets || [], packageKind()) } : {}),
       },
       // F8: a Docker image has no .git — the build stamps ARIGAMI_COMMIT/ARIGAMI_BRANCH.
       commit: commit || process.env.ARIGAMI_COMMIT || null,
