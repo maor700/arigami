@@ -116,13 +116,20 @@ function readFileSafe(p: string): string {
   }
 }
 
-/** "Marketing Lead" → "marketing-lead"; Hebrew/other scripts → '' (caller must pass a slug). */
+/** "Marketing Lead" → "marketing-lead"; Hebrew/other scripts → '' (see slugFor). */
 export function slugify(name: string): string {
   return String(name || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40);
+}
+
+export function slugFor(input: { name?: unknown; slug?: unknown }): string {
+  const given = String(input.slug || '').trim();
+  const slug = SLUG_RE.test(given) ? given : slugify(given) || slugify(String(input.name || ''));
+  if (slug) return slug;
+  for (let n = 1; ; n++) if (!fs.existsSync(agentDir(`agent-${n}`))) return `agent-${n}`;
 }
 
 const cleanList = (v: unknown): string[] | undefined => {
@@ -281,9 +288,7 @@ function validateFields(input: AgentInput): string | null {
 export function createAgent(input: AgentInput): AgentResult {
   const name = String(input.name || '').trim();
   if (!name) return { ok: false, error: 'name required', status: 400 };
-  const slug = String(input.slug || slugify(name)).trim();
-  if (!SLUG_RE.test(slug))
-    return { ok: false, error: `invalid slug "${slug}" — lowercase letters, digits and hyphens (pass an explicit slug for non-Latin names)`, status: 400 };
+  const slug = slugFor({ name, slug: input.slug });
   if (readRecord(slug)) return { ok: false, error: `agent "${slug}" already exists`, status: 409 };
   const err = validateFields({ ...input, name });
   if (err) return { ok: false, error: err, status: 400 };

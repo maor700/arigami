@@ -47,23 +47,24 @@ test('create/list/get/update/delete an agent; files land under $ARIGAMI_DIR/agen
   expect(o.after).toBe(0);
 });
 
-test('validation: bad slug, unknown shared skill, duplicate, unknown agent on update', () => {
+test('validation: a name with no Latin letters gets a slug, unknown shared skill, duplicate, unknown agent on update', () => {
   const dir = tmp();
   const r = runInChild(
     "const a=await import('./server/agents.ts');" +
-      "const heb=a.createAgent({name:'סוכן שיווק'});" + // slugify → '' → refused, needs explicit slug
+      "const heb=a.createAgent({name:'סוכן שיווק'});" +
       "const hebOk=a.createAgent({name:'סוכן שיווק',slug:'shivuk'});" +
+      "const heb2=a.createAgent({name:'סוכן מכירות',slug:'סוכן-מכירות'});" +
+      "const spaced=a.createAgent({name:'סוכן תמיכה',slug:'Help Desk'});" +
       "const badSkill=a.createAgent({name:'X',slug:'x',skills:['no-such-skill-zzz']});" +
       "const dup=a.createAgent({name:'Again',slug:'shivuk'});" +
       "const upMissing=a.updateAgent('nope',{name:'n'});" +
       "const badColor=a.updateAgent('shivuk',{color:'red'});" +
-      "emit({heb,hebOk:hebOk.ok,badSkill,dup,upMissing,badColor});",
+      "emit({heb,slugs:[heb,heb2,spaced].map((x)=>x.agent?.slug),hebOk:hebOk.ok,badSkill,dup,upMissing,badColor});",
     env(dir)
   );
   if (!r.ok) throw new Error(r.error);
   const o = r.out[0];
-  expect(o.heb.ok).toBe(false);
-  expect(o.heb.error).toMatch(/slug/);
+  expect(o.slugs).toEqual(['agent-1', 'agent-2', 'help-desk']);
   expect(o.hebOk).toBe(true);
   expect(o.badSkill.ok).toBe(false);
   expect(o.badSkill.error).toMatch(/unknown skill/);
