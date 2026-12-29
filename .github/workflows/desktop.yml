@@ -395,10 +395,10 @@ jobs:
           ATTEMPT: ${{ inputs.attempt || '1' }}
         run: |
           set -eu
-          # Cancelled with a runner means that a person stopped it.
+          # GitHub drops a job that got no runner after 15 minutes. A job that was cancelled sooner, or on a runner, was stopped by a person.
           targets="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '
             [.jobs[] | select(.name | startswith("build "))
-              | select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (.runner_name // "") == ""))
+              | select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (.runner_name // "") == "" and (.completed_at | fromdate) - (.created_at | fromdate) >= 14 * 60))
               | .name | ltrimstr("build ")] | join(",")')"
           [ -n "$targets" ] || { echo "nothing to build again"; exit 0; }
           echo "::notice::building again: $targets"
