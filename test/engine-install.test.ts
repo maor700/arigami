@@ -90,10 +90,14 @@ test('installView: an install that nobody clicked for shows as done', () => {
   const bin = path.join(home, '.local', 'bin');
   fs.mkdirSync(bin, { recursive: true });
   for (const n of ['claude', 'codex']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\n', { mode: 0o755 });
-  const r = runInChild(
-    "const ei=await import('./server/lib/engine-install.ts');emit([(await ei.installView('claude')).state,(await ei.installView('codex')).state]);",
-    { ARIGAMI_DIR: tmpDir('arigami-ei-'), HOME: home, ARIGAMI_CLAUDE_BIN: '', ARIGAMI_CODEX_BIN: '' }
-  );
-  if (!r.ok) throw new Error(r.error);
-  expect(r.out[0]).toEqual(['done', 'done']);
+  const states = (codexBin: string) => {
+    const r = runInChild(
+      "const ei=await import('./server/lib/engine-install.ts');emit([(await ei.installView('claude')).state,(await ei.installView('codex')).state]);",
+      { ARIGAMI_DIR: tmpDir('arigami-ei-'), HOME: home, ARIGAMI_CLAUDE_BIN: '', ARIGAMI_CODEX_BIN: codexBin }
+    );
+    if (!r.ok) throw new Error(r.error);
+    return r.out[0];
+  };
+  expect(states('')).toEqual(['done', 'done']);
+  expect(states(path.join(home, 'no-such-codex'))).toEqual(['done', 'idle']);
 });

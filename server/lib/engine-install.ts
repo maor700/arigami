@@ -132,7 +132,8 @@ export async function installView(engine: Engine): Promise<InstallView> {
   const command = installerCommand(engine);
   if (engine === 'codex') {
     if (codexInflight) return { state: 'running', error: null, command };
-    return findCodex() ? { state: 'done', error: null, command } : { state: codexError ? 'failed' : 'idle', error: codexError, command };
+    const bin = findCodex();
+    return bin && (!path.isAbsolute(bin) || fs.existsSync(bin)) ? { state: 'done', error: null, command } : { state: codexError ? 'failed' : 'idle', error: codexError, command };
   }
   const { claudeUpdater, isMissing } = await import('./claude-update.js');
   const st = (await claudeUpdater()).status();
