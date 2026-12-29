@@ -3,6 +3,12 @@ export const strings = {
   'chrome.conn.connecting': 'connecting to host…',
   'chrome.conn.offline': 'host offline — retrying',
   'chrome.conn.reconnecting': 'reconnecting…',
+  'chrome.screenError.load': 'This screen did not load',
+  'chrome.screenError.loadHint': 'The connection was lost for a moment, or Arigami was updated. Nothing you wrote in a chat is lost.',
+  'chrome.screenError.crash': 'Something went wrong on this screen',
+  'chrome.screenError.crashHint': 'The rest of Arigami still works.',
+  'chrome.screenError.retry': 'Try again',
+  'chrome.screenError.close': 'Close',
 
   // App — top bar
   'chrome.topbar.brain': 'Brain',

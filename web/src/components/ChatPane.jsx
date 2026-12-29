@@ -3,6 +3,7 @@ import Md from './Md.jsx';
 import { loadOlderChat, loadFullChatEvent, chatHasMore, endChatJump, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import DiffCard from './DiffCard.jsx';
+import { FirstChatIdeas } from './FirstRun.jsx';
 import { EngineSwitchLine } from './EngineSwitch.jsx';
 import { EditMessage, ForkedLine, MessageActions, Versions } from './EditMessage.jsx';
 import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
@@ -11,7 +12,7 @@ import OpenUICard from './OpenUICard.jsx';
 import { HostCard } from '../openui/host.jsx';
 import { joinAgentLines } from '../lib/subagents.js';
 import { usePrefs, termViewFrom } from '../lib/prefs.js';
-import { hiddenInSimple, isAction, groupHasSubstance } from '../lib/chatMode.js';
+import { hiddenInSimple, isAction, isStopped, groupHasSubstance } from '../lib/chatMode.js';
 import { agoTime } from '../lib/time.js';
 import { lastSeq } from '../lib/resume.js';
 import { useT, dirOf } from '../lib/i18n.js';
@@ -40,6 +41,7 @@ import {
   PlugIcon,
   RotateCcwIcon,
   SearchIcon,
+  SquareIcon,
   TerminalIcon,
   WrenchIcon,
   XIcon,
@@ -175,7 +177,7 @@ function UserMsg({ event, sessionId, busy, readOnly }) {
     requestAnimationFrame(() => row.current?.querySelector('[data-msg-edit] button')?.focus());
   };
   const atts = Array.isArray(event.attachments) ? event.attachments : [];
-  const text = textOf(event);
+  const text = event.label || textOf(event); // a card's answer: the button's words, not the value the agent gets
   const d = dirOf(text); // the bubble's side follows the prompt's own language
   useNow(30_000); // Event is memoized, so each stamp refreshes itself
   if (editing && !readOnly) return <EditMessage sessionId={sessionId} event={event} onClose={closeEdit} />;
@@ -485,6 +487,12 @@ function ErrorLine({ event }) {
 // cleared, account auto-switched…) — distinct from ErrorLine so these read as
 // neutral status, not alarms.
 function SystemLine({ event }) {
+  const t = useT();
+  if (isStopped(event)) return (
+    <div data-stopped className="my-2 flex items-center gap-1.5 text-xs text-[var(--term-dim)]">
+      <SquareIcon className="size-3 shrink-0 fill-current text-[var(--term-faint)]" /> {t('chat.stopped')}
+    </div>
+  );
   return (
     <div dir="auto" className="my-2 flex items-start gap-1.5 text-xs whitespace-pre-wrap text-[var(--term-dim)]">
       <RotateCcwIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--term-faint)]" /> <span className="min-w-0">{textOf(event)}</span>
@@ -687,16 +695,17 @@ const Event = memo(function Event({ sessionId, event, live, stale, recap, result
 // reliably.
 const WINDOW = 150;
 const REVEAL = 300;
+const OPEN_MS = 400; // the time in which a clicked row opens
 // Rows mounted on each side of a message that a search hit opens.
 const AROUND = 75;
 
 // The slot decides "still streaming" from the transcript itself: the group is
 // live while its last folded event is also the transcript's tail (no prose /
-// result after it yet) — the counter then shows a spinner and keeps growing.
-function BehindScenesSlot({ sessionId, group, events, results }) {
+// result after it yet) and the session works — the counter then shows a spinner and keeps growing.
+function BehindScenesSlot({ sessionId, group, events, results, busy }) {
   const last = group.events[group.events.length - 1];
   const tail = events[events.length - 1];
-  const streaming = !!last && last === tail && last.kind !== 'result';
+  const streaming = busy && !!last && last === tail && last.kind !== 'result';
   return <BehindScenes sessionId={sessionId} group={group} streaming={streaming} results={results} />;
 }
 
@@ -753,14 +762,18 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
     const el = scrollRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickRef.current = !cut && dist < 48;
-    setAway(cut || dist > 160);
-    if (cut && dist < 120) revealLater();
     // Only a scroll that MOVED UP into the top band counts — the programmatic
     // snap-to-bottom on load/switch also fires `scroll` while the pane is
     // still short, and must not pull a page.
     const up = el.scrollTop < lastTopRef.current;
     lastTopRef.current = el.scrollTop;
+    // Rows get their real height only when they come on screen, so the end can move away under a pane that stands at it.
+    // Only a move up leaves the end.
+    if (cut) stickRef.current = false;
+    else if (dist < 48) stickRef.current = true;
+    else if (up) stickRef.current = false;
+    setAway(!stickRef.current && (cut || dist > 160));
+    if (cut && dist < 120) revealLater();
     if (up && el.scrollTop < 120 && dist > 160) topLoadRef.current?.();
   };
 
@@ -788,16 +801,23 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [events.length, lastLen, working, until]);
 
+  // Opening a row (a tool call, a diff) makes the chat longer too, but the human wants to read that row, not the end.
+  const openedRef = useRef(0);
+  const onClickCapture = (e) => { if (!e.target.closest?.('[data-waiting]')) openedRef.current = Date.now(); };
   // The pane shrinks when the mobile keyboard opens (and on any window
-  // resize); if the user was at the bottom, keep them there — otherwise the
-  // newest rows slide under the composer.
+  // resize), and the rows grow (a row on its first paint, an answer, a card);
+  // if the user was at the bottom, keep them there.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (stickRef.current && dist >= 48 && Date.now() - openedRef.current < OPEN_MS) stickRef.current = false;
       if (stickRef.current) el.scrollTop = el.scrollHeight;
+      else if (dist > 160) setAway(true);
     });
     ro.observe(el);
+    ro.observe(el.firstElementChild);
     return () => ro.disconnect();
   }, []);
 
@@ -848,7 +868,11 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
 
   // A message sent from here belongs at the tail: go there with it.
   const sent = lastSent?.[sessionId];
-  useEffect(() => { if (cut) jumpToBottom(); }, [sent]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sentRef = useRef(sent);
+  useEffect(() => {
+    if (sent && sent !== sentRef.current) jumpToBottom();
+    sentRef.current = sent;
+  }, [sent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hiddenCount = Math.max(0, end - shown);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -893,6 +917,7 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
     <div
       ref={scrollRef}
       onScroll={onScroll}
+      onClickCapture={onClickCapture}
       dir={view.dir || 'auto'}
       tabIndex={-1}
       data-chat-mode={mode}
@@ -913,9 +938,12 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
           (loading ? (
             <ChatSkeleton label={t('chat.loadingTranscript')} />
           ) : (
-            <div className="py-6 text-center text-xs text-[var(--term-faint)]">
-              {t('chat.noMessages')}
-            </div>
+            <>
+              {allSessions.filter((s) => !s.archived).length === 1 && <FirstChatIdeas sessionId={sessionId} />}
+              <div className="py-6 text-center text-xs text-[var(--term-faint)]">
+                {t('chat.noMessages')}
+              </div>
+            </>
           ))}
         {(() => {
           // Stable keys independent of absolute position: when history
@@ -1018,7 +1046,7 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
                   group = { events: [], rows: [] };
                   const g = group;
                   out.push(
-                    <BehindScenesSlot key={`bs:${keys[i]}`} sessionId={sessionId} group={g} events={events} results={results} />
+                    <BehindScenesSlot key={`bs:${keys[i]}`} sessionId={sessionId} group={g} events={events} results={results} busy={!!(working || awaiting)} />
                   );
                 }
                 group.events.push(e);

@@ -3,6 +3,12 @@ export const strings = {
   'chrome.conn.connecting': 'מתחבר למארח…',
   'chrome.conn.offline': 'המארח לא זמין — מנסה שוב',
   'chrome.conn.reconnecting': 'מתחבר מחדש…',
+  'chrome.screenError.load': 'המסך לא נטען',
+  'chrome.screenError.loadHint': 'החיבור נותק לרגע, או ש-Arigami עודכן. מה שנכתב בצ׳אט נשמר.',
+  'chrome.screenError.crash': 'משהו השתבש במסך הזה',
+  'chrome.screenError.crashHint': 'שאר Arigami ממשיך לעבוד.',
+  'chrome.screenError.retry': 'לנסות שוב',
+  'chrome.screenError.close': 'סגירה',
 
   // App — top bar
   'chrome.topbar.brain': 'מוח',

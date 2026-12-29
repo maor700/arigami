@@ -59,6 +59,9 @@ export function currentLang() {
 const HEBREW = /[\u0590-\u05FF]/;
 const LATIN_TOKEN = '[A-Za-z0-9$~/@#][\\w.:/\\-@$#%+=~?&*]*';
 const LATIN_RUN = new RegExp(`${LATIN_TOKEN}(?: ${LATIN_TOKEN})*`, 'g');
+
+export const withoutIsolates = (s) => String(s).replace(/[\u2066-\u2069]/g, '');
+
 export function isolateLatin(s) {
   if (!HEBREW.test(s)) return s;
   return s.replace(LATIN_RUN, (run) => {

@@ -26,6 +26,7 @@ export const setSandboxRun = (fn: SandboxRun | null): void => { sandboxRun = fn 
 interface GitResult {
   out: string;
   code: number;
+  err?: string;
 }
 
 interface FileStat {
@@ -125,13 +126,12 @@ async function git(cwd: string, args: string[]): Promise<GitResult> {
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  const [out] = await Promise.all([
+  const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  const code = await proc.exited;
-  return { out, code };
+  return { out, code, err };
 }
 
 // ---- Worktree mutation (dispatcher) ----
@@ -240,7 +240,7 @@ export async function addWorktree(
     ? ['worktree', 'add', dir, branch]
     : ['worktree', 'add', '-b', branch, dir, baseRef];
   const r = await git(root, args);
-  if (r.code !== 0) return fail(r.out.trim() || `git worktree add failed (${r.code})`);
+  if (r.code !== 0) return fail(r.err?.trim().split('\n').pop() || r.out.trim() || `git worktree add failed (${r.code})`);
   if (!worktreeInstallEnabled()) return { ok: true, dir, branch, base: baseRef };
   // In order: a root postinstall may install web/ itself, and two bun installs into one node_modules collide.
   const rootInstall = await installDeps(dir);

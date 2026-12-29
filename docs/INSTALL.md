@@ -105,7 +105,7 @@ Gmail, remote access connect from the chat the moment the agent needs them
 (see CONNECT.md). "Run full setup" (small link) switches to `mode:"full"` and
 opens the 9-step wizard. The first screen of the cockpit is a single question
 ("What would you like me to do?") with three suggestions — screenshot a site,
-connect WhatsApp, clone a repo; ticket/trigger launchers live behind *Advanced*
+connect WhatsApp, clone a repo. The empty chat of the first session shows the same question; ticket/trigger launchers live behind *Advanced*
 and the Linear tab only appears once Linear is connected.
 
 ### Codex-only

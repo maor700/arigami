@@ -3083,17 +3083,20 @@ function voiceHomeSession(): { id: string } {
   return { id: s.id };
 }
 
-function spawnSafe(id: string): void {
+function spawnSafe(id: string, firstMessage?: string | null): boolean {
   try {
     claude.ensureRunning(id);
+    return true;
   } catch (e) {
-    if ((e as { pending?: boolean })?.pending) return; // its own repo or folder is being made: its first message starts it
+    if ((e as { pending?: boolean })?.pending) return true; // its own repo or folder is being made: its first message starts it
     const error = e instanceof Error ? e : new Error(String(e));
+    if (firstMessage) claude.appendChat(id, { kind: 'user', text: firstMessage });
     claude.appendChat(id, {
       kind: 'error',
       text: `failed to start ${state.getSession(id)?.engine || 'claude'}: ${error.message}`,
     });
     state.setClaude(id, { state: 'dead' });
+    return false;
   }
 }
 
@@ -7567,6 +7570,18 @@ export async function handle(
           return json(res, caps.needsSetup(`repo:${hit ? hit.name : path.basename(want)}`, `open a session in ${body.cwd}`));
         }
       }
+      // A session with a profile gets a repo of its own instead (lib/restricted-repo.ts).
+      if (body.worktree === true && !body.master && !rme && !provisioned && !body.profile) {
+        const cwd = untildify(String(body.cwd || cfg.defaultCwd)) as string;
+        const subtask = String(body.title || body.prompt || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-|-$/g, '') || 'task';
+        try {
+          const w = await hostWorktree({ cwd }, { subtask, prefix: 'session', base: body.base ? String(body.base) : null });
+          body.cwd = w.dir;
+          body.metadata = { ...(body.metadata || {}), ...w.metadata };
+        } catch (e) {
+          return json(res, { error: (e as Error).message }, 409);
+        }
+      }
       // UX1: only ensureHomeSession mints an agent home — a client-supplied
       // `agentHome` would hide the session from the Sessions section for good.
       if (body.metadata && typeof body.metadata === 'object' && 'agentHome' in body.metadata) {
@@ -7608,7 +7623,6 @@ export async function handle(
       if (body.needsScreen) {
         try { await pickDriver().ensure(s.id); } catch (e) { console.error('[desktop] needs_screen alloc failed:', (e as Error).message); }
       }
-      spawnSafe(s.id);
       // Only build a skill/ticket-fallback prompt when the caller gave us
       // something to build from — leaves the dispatch/worker path (which
       // always sends its own explicit task prompt) untouched.
@@ -7620,7 +7634,7 @@ export async function handle(
       if (provisioned) {
         prompt = `${prompt || ''}\n\n${ticketProvision.provisionPromptBlock(provisioned)}`.trim();
       }
-      if (prompt) {
+      if (spawnSafe(s.id, prompt) && prompt) {
         try {
           claude.sendMessage(s.id, prompt);
         } catch {}
@@ -8756,7 +8770,7 @@ export async function handle(
         return json(res, { ok: true });
       }
       try {
-        claude.sendMessage(id, String(value));
+        claude.sendMessage(id, String(value), [], { label: String(cur.buttons.find((b: any) => b.value === value)?.label || '') });
       } catch (e) {
         const error = e instanceof Error ? e : new Error(String(e));
         return json(res, { error: error.message }, 500);

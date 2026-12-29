@@ -69,10 +69,10 @@ function ScreenRequestCardView({ props: { sessionId, event } }) {
   return (
     <CardFrame
       tone="accent"
-      live
+      live={!answered}
       data-screen-request={answered ? 'answered' : 'open'}
       label={t('chat.screenRequest', { engine })}
-      meta={reasonLabel && (
+      meta={!answered && reasonLabel && (
         <span className="rounded-md border border-[var(--term-accent-border)] px-2 py-[1px] text-xs font-medium uppercase tracking-wide text-[var(--term-accent-strong)]">
           {reasonLabel}
         </span>
