@@ -16,10 +16,8 @@
 // (upgradePlan/dirtyNow/allowUpgrade/the merge-base check) — zero semantic
 // change, see test/host-control.test.ts. `docker` makes explicit what was
 // already true (a container can't recreate itself — see the F8 comment on
-// `inContainer()`). `packaged` is a scaffold only: detection + `available()`
-// via the GitHub Releases check `version.ts` already has, everything else
-// (`plan`/`run`) deliberately unimplemented — downloading and verifying a
-// signed build is a separate piece of work.
+// `inContainer()`). `packaged` (the desktop app) cannot replace itself: the cockpit
+// links to the installer of the new version (`available.download` in version.ts).
 //
 // Import direction: this file statically imports host-control.js and
 // version.js (both leaf-ish, neither imports this file at module scope).
@@ -90,7 +88,7 @@ function packagedBackend(root: string): UpdateBackend {
   return {
     channel: 'packaged',
     async preflight() {
-      return { ok: false, reason: 'packaged updates are not implemented yet' };
+      return { ok: false, reason: 'the desktop app updates with a new installer: download it, close Arigami and open the file' };
     },
     async available() {
       const current = currentVersion(root);
@@ -99,9 +97,6 @@ function packagedBackend(root: string): UpdateBackend {
       return { current, latest, updateAvailable: compareVersions(latest, current) === 1 };
     },
     plan() { return null; },
-    async run() {
-      throw Object.assign(new Error('packaged update channel not implemented yet'), { status: 501 });
-    },
     finish: 'relaunch-app',
   };
 }

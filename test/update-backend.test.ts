@@ -160,15 +160,27 @@ test('docker backend: cannot self-upgrade — plan() null, preflight() explains 
   expect(pf.reason!.length).toBeGreaterThan(0);
 });
 
-test('packaged backend: scaffold only — plan() null, preflight() explains why, run() rejects not-implemented, finish relaunches the app', async () => {
+test('packaged backend: plan() null, preflight() says how to update, finish relaunches the app', async () => {
   const backend = pickBackend('/r', { isCompiledBinary: () => true, inContainer: () => false });
   expect(backend.plan()).toBeNull();
   expect(backend.finish).toBe('relaunch-app');
   const pf = await backend.preflight();
   expect(pf.ok).toBe(false);
-  expect(typeof pf.reason).toBe('string');
-  expect(pf.reason!.length).toBeGreaterThan(0);
-  await expect(backend.run!(() => {})).rejects.toThrow(/not implemented/);
+  expect(pf.reason).toMatch(/download it/);
+});
+
+test('pickInstaller: the file for this computer, of the kind that is installed', async () => {
+  const { packageKind, pickInstaller } = await import('../server/version.ts');
+  const assets = ['linuxdeploy-07333c6-x86_64.AppImage', 'Arigami-1.2.3-1.x86_64.rpm', 'Arigami_1.2.3_amd64.AppImage', 'Arigami_1.2.3_amd64.deb', 'Arigami_1.2.3_x64-setup.exe', 'Arigami_1.2.3_x64.dmg', 'Arigami_1.2.3_x64_en-US.msi'].map((name) => ({ name, url: 'https://example.invalid/' + name }));
+  const pick = (kind: string, arch = 'x64') => pickInstaller(assets, kind, arch)?.name ?? null;
+  expect(pick(packageKind('linux', { ARIGAMI_PACKAGE: 'appimage' }, '/tmp/x', () => true))).toBe('Arigami_1.2.3_amd64.AppImage');
+  expect(pick(packageKind('linux', {}, '/usr/bin/x', () => true))).toBe('Arigami_1.2.3_amd64.deb');
+  expect(pick(packageKind('linux', {}, '/usr/bin/x', () => false))).toBe('Arigami-1.2.3-1.x86_64.rpm');
+  const win = { LOCALAPPDATA: 'C:\\Users\\Dana\\AppData\\Local' };
+  expect(pick(packageKind('win32', win, 'C:\\Users\\dana\\AppData\\Local\\Arigami\\arigami-server.exe'))).toBe('Arigami_1.2.3_x64-setup.exe');
+  expect(pick(packageKind('win32', win, 'C:\\Program Files\\Arigami\\arigami-server.exe'))).toBe('Arigami_1.2.3_x64_en-US.msi');
+  expect(pick(packageKind('darwin'))).toBe('Arigami_1.2.3_x64.dmg');
+  expect(pick(packageKind('darwin'), 'arm64')).toBeNull();
 });
 
 test("detectManager: ARIGAMI_SUPERVISOR=self is override-only, and does not disturb systemd/launchd/pm2/docker/none", () => {
