@@ -1719,7 +1719,8 @@ export function setComposioKey(key: string): { ok: true } {
  */
 export async function setClaudeToken(token: string, label?: string): Promise<{ ok: true; kind: 'oauth' | 'api-key' }> {
   const t = String(token || '').trim();
-  if (!t || /\s/.test(t) || t.length < 20) throw new Error('paste the whole token (no spaces)');
+  if (/\s/.test(t)) throw new Error('the token has a space in it — paste the token alone');
+  if (t.length < 20) throw new Error('that token is too short — paste all of it');
   const isApiKey = /^sk-ant-api/.test(t);
   // F3 #2: prove the credential works BEFORE it is stored — a mistyped/revoked
   // token used to be saved and the step marked "connected" regardless.

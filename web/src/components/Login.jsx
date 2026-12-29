@@ -5,6 +5,7 @@ import { setPrefs } from '../lib/prefs.js';
 import { Logo } from './Logo.jsx';
 import { Button } from './ui/button.jsx';
 import { Input } from './ui/input.jsx';
+import { serverText } from '../lib/server-text.js';
 import { canShellSignIn, shellSignIn, shellSignInOnce } from '../lib/shell.js';
 
 // C1 — full-page sign-in. Pairing: the one-time code printed by the host at
@@ -113,7 +114,7 @@ export default function Login({ info }) {
           {busy ? t('auth.login.busy') : t('auth.login.pair')}
         </Button>
       </div>
-      {error && <div role="alert" className="mt-3 max-w-[22.5rem] text-center text-xs text-err">{error}</div>}
+      {error && <div role="alert" className="mt-3 max-w-[22.5rem] text-center text-xs text-err"><Rich text={serverText(error)} /></div>}
       <div className="mt-6 max-w-[22.5rem] text-center text-xs text-fgdim">{t('auth.login.hint')}</div>
     </div>
   );
