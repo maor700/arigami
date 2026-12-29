@@ -262,6 +262,7 @@ export const strings = {
   'setup.engine.install.button': 'Install {name}',
   'setup.engine.install.running': 'Installing {name}… usually about a minute',
   'setup.engine.install.failed': 'The installation did not finish. Check the internet connection and try again.',
+  'setup.engine.install.memory': 'There is not enough free memory for the installation. Close some apps and try again.',
   'setup.engine.install.retry': 'Try again',
   'setup.engine.install.manual': 'Install it from a terminal',
   'setup.engine.switched': '{name} is connected. This session started on {from} — start a new one to work with {name}.',

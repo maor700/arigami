@@ -392,3 +392,12 @@ test('installClaude: a failed click-to-install reports what the installer printe
   expect(u.status().lastUpdate).toMatchObject({ ok: false, reason: 'install' });
   expect(h.runs).toBe(1);
 });
+
+test.skipIf(process.platform === 'win32')('memory on a Mac counts what the system can free, so a normal Mac does not block the install', () => {
+  const bin = tmpDir('arigami-cu-vmstat-');
+  const lines = ['Mach Virtual Memory Statistics: (page size of 16384 bytes)', 'Pages free: 22336.', 'Pages inactive: 180000.', 'Pages speculative: 1000.', 'Pages purgeable: 500.'];
+  fs.writeFileSync(path.join(bin, 'vm_stat'), `#!/bin/sh\necho '${lines.join('\n')}'\n`, { mode: 0o755 });
+  const r = runInChild("const cu=await import('./server/lib/claude-update.js');emit(cu.memAvailableMb('darwin'));", { ARIGAMI_DIR: tmpDir('arigami-cu-'), PATH: `${bin}:${process.env.PATH}` });
+  expect(r.ok, r.error).toBe(true);
+  expect(r.out[0]).toBe(3185);
+});

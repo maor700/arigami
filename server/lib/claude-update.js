@@ -27,8 +27,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { runInstaller, outputTail } from './engine-install.js';
+import { parseMemAvailableMb, parseVmStatMb } from './resources.js';
 
 export const LATEST_URL = 'https://downloads.claude.ai/claude-code-releases/latest';
 export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000; // once a day is plenty
@@ -63,11 +64,17 @@ export const isNewer = (latest, installed) => compareVersions(latest, installed)
 
 // ---- world -------------------------------------------------------------------------
 
-/** MemAvailable from /proc/meminfo (what `free -m` calls "available"); os.freemem() elsewhere. */
-export function memAvailableMb() {
+const MEMORY_READERS = {
+  linux: () => parseMemAvailableMb(fs.readFileSync('/proc/meminfo', 'utf8')),
+  // os.freemem() leaves out the file cache, which fills most of the memory of a healthy Mac.
+  darwin: () => parseVmStatMb(execFileSync('vm_stat', { encoding: 'utf8', timeout: 4000 })),
+};
+
+/** The memory a new process can get, in MB. */
+export function memAvailableMb(platform = process.platform) {
   try {
-    const m = /MemAvailable:\s+(\d+)\s*kB/.exec(fs.readFileSync('/proc/meminfo', 'utf8'));
-    if (m) return Math.round(Number(m[1]) / 1024);
+    const mb = MEMORY_READERS[platform]?.();
+    if (mb != null) return mb;
   } catch {}
   return Math.round(os.freemem() / 1024 / 1024);
 }

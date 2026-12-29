@@ -69,7 +69,7 @@ export interface RunResult { code: number; output: string; timedOut?: boolean; e
 
 const MAX_OUTPUT = 64 * 1024;
 
-function run(cmd: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<RunResult> {
+function run(cmd: string, args: string[], env: Record<string, string | undefined>, timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
     // The installer is a tree of processes. In a group of its own all of it ends at the timeout, so a second try never runs beside the first.
     const child = spawn(cmd, args, { detached: !isWin, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: '1', NO_COLOR: '1', ...env } });
@@ -94,7 +94,8 @@ export function runNpm(args: string[], timeoutMs = 10 * 60 * 1000): Promise<RunR
 
 export function runInstaller(engine: Engine, timeoutMs = 10 * 60 * 1000): Promise<RunResult> {
   const [cmd, args] = installerArgv(engine);
-  return run(cmd, args, { CODEX_NON_INTERACTIVE: '1' }, timeoutMs);
+  // Windows PowerShell cannot load its own modules from the module folders that a parent PowerShell 7 puts here.
+  return run(cmd, args, { CODEX_NON_INTERACTIVE: '1', PSModulePath: undefined }, timeoutMs);
 }
 
 /** The last lines an installer printed: what a person needs to read when it failed. */
@@ -137,7 +138,7 @@ export function ensureCodexCli(deps: {
   return codexInflight;
 }
 
-export interface InstallView { state: 'idle' | 'running' | 'failed' | 'done'; error: string | null; command: string }
+export interface InstallView { state: 'idle' | 'running' | 'failed' | 'done'; error: string | null; reason?: 'memory'; command: string }
 
 let codexError: string | null = null;
 
@@ -154,8 +155,8 @@ export async function installView(engine: Engine): Promise<InstallView> {
   if (st.applying) return { state: 'running', error: null, command };
   if (!isMissing((await import('./claude-bin.js')).claudeBin())) return { state: 'done', error: null, command };
   const last = st.lastUpdate?.reason === 'install' && !st.lastUpdate.ok ? st.lastUpdate.error : null;
-  const error = st.deferred ? `not enough free memory: ${st.deferred.availableMb}MB available, ${st.deferred.minFreeMb}MB needed` : last;
-  return { state: error ? 'failed' : 'idle', error, command };
+  if (st.deferred) return { state: 'failed', reason: 'memory', error: `not enough free memory: ${st.deferred.availableMb}MB available, ${st.deferred.minFreeMb}MB needed`, command };
+  return { state: last ? 'failed' : 'idle', error: last, command };
 }
 
 /** A person pressed Install. Starts it and returns at once; installView() follows it. */

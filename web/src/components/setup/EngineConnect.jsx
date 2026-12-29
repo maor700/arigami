@@ -62,7 +62,7 @@ function InstallStep({ spec, onChanged }) {
   return (
     <>
       <p className="text-xs leading-snug text-fgdim">{t('setup.engine.install.body', { name: spec.cli })}</p>
-      <ErrorBox err={view?.state === 'failed' ? t('setup.engine.install.failed') : null} />
+      <ErrorBox err={view?.state === 'failed' ? t(view.reason === 'memory' ? 'setup.engine.install.memory' : 'setup.engine.install.failed') : null} />
       <button type="button" onClick={start} className={`${BTN} mt-3`}>{view?.state === 'failed' ? t('setup.engine.install.retry') : t('setup.engine.install.button', { name: spec.cli })}</button>
       {view?.command && (
         <details className="mt-3 text-xs text-fgdim">

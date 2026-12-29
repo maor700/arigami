@@ -248,6 +248,7 @@ export const strings = {
   'setup.engine.install.button': 'התקנת {name}',
   'setup.engine.install.running': '{name} בהתקנה… בדרך כלל זה לוקח כדקה',
   'setup.engine.install.failed': 'ההתקנה לא הסתיימה. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.',
+  'setup.engine.install.memory': 'אין מספיק זיכרון פנוי להתקנה. כדאי לסגור כמה תוכנות ולנסות שוב.',
   'setup.engine.install.retry': 'ניסיון נוסף',
   'setup.engine.install.manual': 'התקנה דרך הטרמינל',
   'setup.engine.switched': '{name} מחובר. הסשן הזה התחיל על {from} — פתח סשן חדש כדי לעבוד עם {name}.',

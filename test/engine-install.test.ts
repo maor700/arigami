@@ -114,3 +114,24 @@ test.skipIf(process.platform === 'win32')('at the timeout the whole installer en
   expect(r.out[0]).toBe(true);
   expect(fs.existsSync(late)).toBe(false);
 }, 20_000);
+
+test.skipIf(process.platform === 'win32')('the installer does not get the module folders of a parent PowerShell 7', () => {
+  const home = tmpDir('arigami-ei-ps-'), bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\necho \'echo "modules: ${PSModulePath-none}"\'\n', { mode: 0o755 });
+  const r = runInChild("const ei=await import('./server/lib/engine-install.ts');emit((await ei.runInstaller('claude')).output);", {
+    ARIGAMI_DIR: tmpDir('arigami-ei-'), HOME: home, PATH: `${bin}:${process.env.PATH}`, PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules',
+  });
+  expect(r.ok, r.error).toBe(true);
+  expect(r.out[0]).toBe('modules: none');
+});
+
+test('installView: names low memory as the reason, so the card does not blame the internet connection', () => {
+  const dir = tmpDir('arigami-ei-mem-'), home = tmpDir('arigami-ei-home-');
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ host: { claudeUpdateMinFreeMb: 1e9 } }));
+  const r = runInChild("console.log=console.error;const ei=await import('./server/lib/engine-install.ts');emit(await ei.installEngine('claude'));", {
+    ARIGAMI_DIR: dir, HOME: home, ARIGAMI_CLAUDE_BIN: '', PATH: path.dirname(process.execPath),
+  });
+  expect(r.ok, r.error).toBe(true);
+  expect(r.out[0]).toMatchObject({ state: 'failed', reason: 'memory' });
+});
