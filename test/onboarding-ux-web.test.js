@@ -173,3 +173,26 @@ test('the first-run chat card for Claude offers Codex as an equal card (one comp
   expect(html.indexOf('data-engine="claude"')).toBeGreaterThan(-1);
   expect(html.indexOf('data-engine="codex"')).toBeGreaterThan(html.indexOf('data-engine="claude"'));
 });
+
+test('Codex is missing but the host installs it by itself (Docker): the card offers the sign-in, not a command', () => {
+  prefs.setPrefs({ language: 'en' });
+  const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: true } }, codex: { ok: false, data: { cli: false, autoInstall: true } } } }));
+  expect(html).not.toContain('@openai/codex');
+  expect(html.split('data-engine="codex"')[1].split('data-engine=')[0]).toContain('<button');
+});
+
+test('Codex is missing on a normal PC: the command installs into the home folder, because the system folder needs root', () => {
+  prefs.setPrefs({ language: 'en' });
+  expect(render(h(EngineConnect, { engines: { codex: { ok: false, data: { cli: false } } } }))).toContain('npm i -g --prefix ~/.local @openai/codex');
+});
+
+test('the sign-in screen without an answer from the host does not say "First run"; a refused Claude code is explained', async () => {
+  prefs.setPrefs({ language: 'en' });
+  const { default: Login } = await import(web('components/Login.jsx'));
+  const html = render(h(Login, { info: null }));
+  expect(html).not.toContain('First run');
+  expect(html).toContain('Try again');
+  expect(render(h(Login, { info: { hasAdmin: false } }))).toContain('First run');
+  const { serverText } = await import(web('lib/server-text.js'));
+  expect(serverText('token exchange failed (400). {"error": "invalid_grant"}')).toContain('copy the whole new code');
+});

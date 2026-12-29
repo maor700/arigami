@@ -17,8 +17,9 @@ bash -n "$SH" || fail "bash -n install.sh"
 pass "install.sh parses"
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -s bash "$SH" || fail "shellcheck install.sh"
+  shellcheck -s bash "$SH" & sc=$!
   shellcheck -s bash "$ROOT/bin/host" || fail "shellcheck bin/host"
+  wait "$sc" || fail "shellcheck install.sh"
   pass "shellcheck clean"
 else
   echo "skip - shellcheck not installed"
@@ -56,6 +57,17 @@ set +e; out="$(ARIGAMI_DIR="$scratch/data" bash "$SH" update --dir "$scratch/nop
 [ "$rc" != 0 ] || fail "update on a non-checkout must fail"
 grep -q 'not a git checkout' <<<"$out" || fail "update error message"
 pass "update refuses a non-checkout"
+
+# macOS, with stubs. Homebrew builds from source on Intel and upgrades packages of the person, so the installer must not call it.
+mac="$scratch/mac"; mkdir -p "$mac"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = -m ] && echo x86_64 || echo Darwin\n' >"$mac/uname"
+printf '#!/bin/sh\necho called >>"%s"\n' "$scratch/brew-calls" >"$mac/brew"
+printf '#!/bin/sh\necho v18.0.0\n' >"$mac/node"; chmod +x "$mac"/*
+out="$(PATH="$mac:$PATH" bash "$SH" --dry-run --dir "$scratch/app" 2>&1)" || fail "macOS dry-run: $out"
+grep -q 'download node' <<<"$out" || fail "macOS plans its own node"
+if grep -q 'brew' <<<"$out" || [ -e "$scratch/brew-calls" ]; then fail "macOS uses Homebrew"; fi
+pass "macOS installs without Homebrew"
 
 # ---- profile bundle CLI (what bin/host profile … calls) ----------------------
 if command -v bun >/dev/null 2>&1; then

@@ -149,7 +149,7 @@ export const strings = {
   'host.err.forbidden': 'Not allowed.',
   // B4-full — export / import
   'host.backup': 'Export / Import',
-  'host.backup.hint': 'Three different things, on purpose. A full backup is the whole data dir — sessions, chat, accounts and secrets included; importing one REPLACES this host, so it is a move, not a merge. Memory & agents carries your memory, your agents and your cron jobs and nothing else; importing it lays those over what is already here and does not touch sessions, chat or accounts. A profile bundle is repos, skills, memory seed and cron jobs with no personal data — for sharing, or seeding a fresh host.',
+  'host.backup.hint': 'Three different things, on purpose. A full backup is the whole data dir — sessions, chat, accounts and secrets included; importing one REPLACES this host, so it is a move, not a merge. It does NOT hold your repos and the unsaved work in them, or your SSH keys and Claude history: copy those folders yourself (in Docker, the whole volume). Memory & agents carries your memory, your agents and your cron jobs and nothing else; importing it lays those over what is already here and does not touch sessions, chat or accounts. A profile bundle is repos, skills, memory seed and cron jobs with no personal data — for sharing, or seeding a fresh host.',
   'host.exportPartial': 'Download memory & agents',
   'host.importDonePartial': 'Imported {what}; what was there is kept at {bak}. Sessions, chat and accounts were not touched.',
   'host.import.crossMachine': 'Sessions restored from another machine start in your home folder and with no Claude history: their folders do not exist here, and Claude Code keeps its conversations outside the data dir, so no backup can carry them.',

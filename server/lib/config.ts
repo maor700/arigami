@@ -620,6 +620,20 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_TRUST_PROXY != null && E.ARIGAMI_TRUST_PROXY !== '') o.trustProxy = /^(1|true|yes)$/i.test(E.ARIGAMI_TRUST_PROXY);
   if (E.ARIGAMI_AUTH && ['off', 'pairing', 'oidc'].includes(E.ARIGAMI_AUTH))
     o.auth = { ...DEFAULTS.auth, mode: E.ARIGAMI_AUTH as AuthConfig['mode'] };
+  if (E.ARIGAMI_OIDC_ISSUER && E.ARIGAMI_OIDC_CLIENT_ID) {
+    const list = (v?: string) => (v || '').split(',').map((x) => x.trim()).filter(Boolean);
+    o.auth = {
+      ...DEFAULTS.auth,
+      ...o.auth,
+      oidc: {
+        issuer: E.ARIGAMI_OIDC_ISSUER,
+        clientId: E.ARIGAMI_OIDC_CLIENT_ID,
+        allowedEmails: list(E.ARIGAMI_OIDC_ALLOWED_EMAILS),
+        allowedDomains: list(E.ARIGAMI_OIDC_ALLOWED_DOMAINS),
+        autoCreate: true,
+      },
+    };
+  }
   if (E.ARIGAMI_REPOS_DIR || E.POC_REPOS_DIR)
     o.reposDir = E.ARIGAMI_REPOS_DIR || E.POC_REPOS_DIR;
   if (E.ARIGAMI_DEFAULT_CWD) o.defaultCwd = E.ARIGAMI_DEFAULT_CWD;

@@ -105,10 +105,18 @@ export async function fetchLatestRelease(root: string, fetchImpl: typeof fetch =
   if (!slug || process.env.ARIGAMI_NO_RELEASE_CHECK) return null;
   try {
     const r = await fetchImpl(`https://api.github.com/repos/${slug}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'arigami' }, signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return null;
+    if (!r.ok) return await latestReleaseFromPage(slug, fetchImpl);
     const j = (await r.json()) as { tag_name?: string; html_url?: string; published_at?: string; assets?: { name: string; browser_download_url: string }[] };
     return j.tag_name ? { tag: j.tag_name, url: j.html_url || `https://github.com/${slug}/releases/tag/${j.tag_name}`, publishedAt: j.published_at || null, assets: (j.assets || []).map((a) => ({ name: a.name, url: a.browser_download_url })) } : null;
   } catch { return null; }
+}
+
+/** The API allows few anonymous calls per address, and an office shares one. The release page redirects to the newest tag without that limit. */
+async function latestReleaseFromPage(slug: string, fetchImpl: typeof fetch): Promise<AvailableInfo['release']> {
+  const r = await fetchImpl(`https://github.com/${slug}/releases/latest`, { method: 'HEAD', redirect: 'manual', headers: { 'user-agent': 'arigami' }, signal: AbortSignal.timeout(5000) });
+  const url = r.headers.get('location') || '';
+  const tag = /\/releases\/tag\/(v[^/?#]+)$/.exec(url)?.[1];
+  return tag ? { tag, url, publishedAt: null } : null;
 }
 
 /** `git rev-list --left-right --count HEAD...@{u}` → "behind\tahead" (from our side: left = ours only, right = theirs only). */
@@ -134,8 +142,9 @@ export async function getVersion(opts: { refresh?: boolean; root?: string } = {}
       lastFetch = Date.now();
       // `--prune` on purpose NOT: a pruned remote-tracking ref is how a rewritten
       // upstream silently loses its merge base with the checkout (docs/GIT-REALIGN.md).
-      const [, rel] = await Promise.all([git(['fetch', '--quiet', '--tags'], root, 30_000), fetchLatestRelease(root)]);
+      const [fetched, rel] = await Promise.all([git(['fetch', '--quiet', '--tags'], root, 30_000), fetchLatestRelease(root)]);
       lastRelease = rel;
+      if (fetched === null && !rel) lastFetch = 0; // nothing answered, so the next Check tries again
     }
     const [commit, commitDate, branch, upstream, lr, headTag, upTag, upPkg, base] = await Promise.all([
       git(['rev-parse', '--short', 'HEAD'], root),

@@ -4,9 +4,8 @@ Status: **compiles and boots, live-verified**. `bun build --compile
 server/index.ts` produces a self-contained server binary; paired with
 `scripts/bundle-resources.ts`'s output next to it, the binary serves the
 cockpit and answers the API on a real port with no `~/.arigami`/repo
-checkout involved. Not yet tested: starting an actual Claude session from
-inside the binary (needs the `claude` CLI wired up — out of scope for this
-smoke test) and packaging into an actual Tauri app.
+checkout involved. The Tauri app around it is in every release.
+**To install the app, see the table in the [README](../README.md#install).** This document is for developers.
 
 ## What's here
 

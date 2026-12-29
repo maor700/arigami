@@ -15,6 +15,9 @@
 import arigami.caddy
 
 https://:443 {
-	tls internal
+	# The site has no name of its own, so Caddy makes the certificate when a client asks for one.
+	tls internal {
+		on_demand
+	}
 	import arigami
 }

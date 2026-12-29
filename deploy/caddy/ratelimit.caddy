@@ -11,6 +11,8 @@ rate_limit {
 	zone arigami_auth {
 		match {
 			path /__api/auth/*
+			# Every page load reads this one, and it accepts no secret to guess.
+			not path /__api/auth/me
 		}
 		key {client_ip}
 		events 10

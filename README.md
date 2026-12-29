@@ -10,10 +10,25 @@ with your approval.**
 
 ![Arigami hands you the wheel: a child agent hits 2FA on its own desktop, pushes to your phone, you type the code, it continues](docs/media/hands-you-the-wheel.gif)
 
-## Install in 60s
+## Install
+
+**Desktop app** — download one file from the [latest release](https://github.com/maor700/arigami/releases/latest):
+
+| your computer | file |
+|---|---|
+| Windows | the name ends with `x64-setup.exe` |
+| Mac with an Intel processor | the name ends with `x64.dmg` |
+| Mac with an Apple processor (M1 and newer) | the name ends with `aarch64.dmg`. If the release has no such file, use the one line below |
+| Ubuntu, Debian | the name ends with `amd64.deb` |
+| Fedora | the name ends with `x86_64.rpm` |
+| other Linux | the name ends with `amd64.AppImage` |
+
+The files are not signed yet, so Windows and macOS show a warning at the first start.
 
 **One line (Linux / macOS / WSL)** — installs bun, the Claude Code CLI and the
-host as a service, then prints the URL and a pairing code:
+host as a service, then prints the URL and a pairing code. It takes a few minutes
+and asks for your sudo password once.
+Before it: on Ubuntu or Debian, `sudo apt install -y curl`. On a Mac, `xcode-select --install`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/maor700/arigami/master/install.sh | bash
@@ -24,12 +39,16 @@ curl -fsSL https://raw.githubusercontent.com/maor700/arigami/master/install.sh |
 ```bash
 git clone https://github.com/maor700/arigami && cd arigami
 cp docker/.env.example .env      # Claude auth (see the file)
-docker compose up --build        # → http://localhost:3199/__host/
+docker compose up -d             # downloads the image (about 3 GB)
+docker compose logs arigami      # prints the pairing code
 ```
 
-**Manual:**
+Then open `http://localhost:3199/__host/`.
+
+**Manual** (needs git, unzip, [bun](https://bun.sh) ≥ 1.2 and the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code/setup)):
 
 ```bash
+git clone https://github.com/maor700/arigami && cd arigami
 bun install && (cd web && bun install && bun run build)
 bin/host start                   # → http://localhost:3099/__host/
 bin/host pair                    # prints the pairing code for the first sign-in
@@ -37,14 +56,15 @@ bin/host pair                    # prints the pairing code for the first sign-in
 
 Then open the cockpit, enter the pairing code, pick a profile bundle (see
 [Profiles](#profiles)) and let Setup walk you through Claude or Codex auth, git
-and your first repo. `install.sh --profile <bundle>` pre-selects one.
+and your first repo. To remove Arigami: [docs/INSTALL.md § Uninstall](docs/INSTALL.md#uninstall).
+`install.sh --profile <bundle>` pre-selects one.
 Details: [docs/INSTALL.md](docs/INSTALL.md) · [docs/DOCKER.md](docs/DOCKER.md)
 · [docs/DEPLOY.md](docs/DEPLOY.md).
 
-Prerequisites the installer handles for you: [bun](https://bun.sh) ≥ 1.2, git +
+The one line installs these for you: [bun](https://bun.sh) ≥ 1.2, git +
 `gh`, and the Claude Code CLI signed in with **your own subscription** — no API
 keys, no OpenRouter. (`ANTHROPIC_API_KEY` works too if you prefer metered
-billing.) Codex instead or as well: `npm i -g @openai/codex`, then sign in with
+billing.) Codex instead or as well: `npm i -g --prefix ~/.local @openai/codex`, then sign in with
 ChatGPT or an OpenAI API key — see [Engines](#engines).
 
 ## What it is
@@ -54,8 +74,8 @@ ChatGPT or an OpenAI API key — see [Engines](#engines).
   back thin results, and integrates. Cron and listeners (mail, webhooks, Linear,
   Slack) wake sessions on their own. One origin, one Bun server, one UI on your
   phone or laptop.
-- **Real desktops, and it hands you the wheel.** Every session can drive a browser
-  on its own Xvfb+VNC desktop. At login, 2FA, CAPTCHA or payment it pushes to your
+- **Real desktops, and it hands you the wheel.** On Linux and in Docker, every session can drive a browser
+  on its own Xvfb+VNC desktop (not on macOS and Windows). At login, 2FA, CAPTCHA or payment it pushes to your
   phone, you take over the screen, tap Done, and it continues — the human is in
   the loop exactly where the human is needed.
 - **A second brain with a human gate.** Sessions write episodes, propose memory
@@ -122,7 +142,7 @@ vulnerabilities: [SECURITY.md](SECURITY.md).
 
 ## Docs
 
-- [docs/INSTALL.md](docs/INSTALL.md) — the three doors (installer, Docker, manual)
+- [docs/INSTALL.md](docs/INSTALL.md) — all the ways to install, update and remove
 - [docs/AUTH.md](docs/AUTH.md) — sign-in, pairing, OIDC, migrating a live host
 - [docs/DEPLOY.md](docs/DEPLOY.md) — systemd units, restart/upgrade from the cockpit
 - [docs/DOCKER.md](docs/DOCKER.md) — image, volumes, Kubernetes notes

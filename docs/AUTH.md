@@ -83,6 +83,9 @@ installed app has its own sign-in, so it can ask for a new pairing code.
 - Redirect URI to register with the provider: `<publicUrl>/__api/auth/oidc/callback`
   (when `publicUrl` is empty the host derives the origin from the request the
   same way OAuth connectors do — loopback → http, anything else → https).
+- Without `config.json` (Docker, `$ARIGAMI_DIR/env`): `ARIGAMI_AUTH=oidc`, `ARIGAMI_OIDC_ISSUER`, `ARIGAMI_OIDC_CLIENT_ID`,
+  `ARIGAMI_OIDC_CLIENT_SECRET`, and `ARIGAMI_OIDC_ALLOWED_DOMAINS` and/or `ARIGAMI_OIDC_ALLOWED_EMAILS` (comma-separated).
+  They win over `config.json`, and a first allowed sign-in creates the user.
 - Google: create an OAuth client (Web application), issuer
   `https://accounts.google.com`. Microsoft: issuer
   `https://login.microsoftonline.com/<tenant>/v2.0`. Any spec-compliant

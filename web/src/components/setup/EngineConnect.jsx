@@ -80,7 +80,7 @@ function EngineCard({ spec, cap, others, sessionId, owner, onChanged, onDone }) 
   const t = useT();
   const [phase, setPhase] = useState('idle'); // idle | waiting | error — from the OAuth step
   const ok = !!cap?.ok;
-  const cli = cap?.data?.cli !== false;
+  const cli = cap?.data?.cli !== false || !!cap?.data?.autoInstall;
   const step = ok ? 4 : phase === 'waiting' ? 2 : phase === 'error' ? 1 : 1;
     return (
     <section data-engine={spec.id} data-connected={ok ? 'true' : 'false'} className="flex min-w-0 flex-col rounded-lg border border-hair bg-panel px-4 py-4">

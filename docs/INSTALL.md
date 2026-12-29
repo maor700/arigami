@@ -1,16 +1,20 @@
 # Installing Arigami
 
-Three doors. All of them end with a host answering on `http://127.0.0.1:3099`
-(bound to loopback, fail-closed — see [AUTH.md](AUTH.md)) and a one-time
-**pairing code** that creates the admin.
+Four ways. The first three below end with a cockpit that only this computer can open
+(see [AUTH.md](AUTH.md)) and a one-time **pairing code** that creates the admin.
+The address is `http://127.0.0.1:3099`, and `http://localhost:3199` in Docker. The desktop app opens its own window and needs no code.
 
-| door | when | doc |
+| way | when | doc |
 |---|---|---|
 | **`install.sh`** — one-liner on a VPS / laptop | Debian/Ubuntu, Fedora, macOS, WSL | this page |
 | **Docker** | you already run containers | [DOCKER.md](DOCKER.md) |
 | **manual** | you want to see every step | [DEPLOY.md](DEPLOY.md) |
+| **desktop app** | Windows, Mac or a Linux desktop, without a terminal | the table in the [README](../README.md#install) |
 
 ## 1. One-liner
+
+Before it: Ubuntu and Debian desktops have no `curl` (`sudo apt install -y curl`), and macOS needs the command line tools of Apple (`xcode-select --install`).
+On Linux the installer asks for your sudo password once, at the start.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maor700/arigami/master/install.sh | bash
@@ -27,16 +31,22 @@ What it does, in order (every step is skipped when already satisfied, so
 re-running is a no-op):
 
 1. **Detects the OS** — Debian/Ubuntu (`apt`), Fedora/RHEL (`dnf`), macOS
-   (`brew`), WSL (Linux path, no desktop by default).
-2. **Base packages** — `git gh ripgrep python3 ffmpeg curl` (+ `unzip`).
+   (ready downloads, no Homebrew), WSL (Linux path, no desktop by default).
+2. **Base packages** — `git gh ripgrep python3 ffmpeg curl` (+ `unzip`). On a
+   Mac only `gh` and `rg`, and only when they are missing, from the releases of
+   those projects into `~/.local/lib/arigami-tools`.
 3. **node 22** (the `claude` CLI and whatsapp-mcp need it) — NodeSource on
-   Debian, `nodejs22` on Fedora, `node@22` on brew.
+   Debian, `nodejs22` on Fedora, `nodejs.org` on a Mac, into
+   `~/.local/lib/arigami-tools`. Only Arigami uses that one: a node that you
+   already have stays the default.
 4. **bun** — `bun.sh/install`, into the service user's `~/.bun`.
 5. **claude** — the native installer (`claude.ai/install.sh`, self-updating;
    not npm).
 6. **Desktop stack** (`--desktop`, default on a Linux workstation) —
    `xvfb x11vnc openbox tint2 x11-utils fonts-noto` + Google Chrome on amd64 /
-   Chromium on arm64. The host starts `:99` itself on boot.
+   Chromium on arm64. The host starts `:99` itself on boot. Not available on
+   macOS. Fedora has no `tint2`, so the desktop has no panel there. If this step
+   fails, the install continues without a desktop.
 7. **Clone or `git pull --ff-only`** into `--dir` (default `/opt/arigami` as
    root, `~/.local/share/arigami` otherwise). Running `bash install.sh` from an
    existing checkout uses that checkout.
@@ -45,7 +55,8 @@ re-running is a no-op):
    with `--unattended`, the `env` file (see below).
 10. **Service** — renders `deploy/systemd/arigami.service` through
     `bin/host render-unit`, `systemctl enable --now arigami`. macOS → launchd
-    via `bin/host install`. `--no-service` skips this.
+    via `bin/host install`. Without systemd (WSL1, a container) it starts the
+    host, which then does not start by itself after a reboot. `--no-service` skips this.
 11. **Waits for `/__api/config`** and prints the cockpit URL + the pairing code
     (`$ARIGAMI_DIR/run/pairing-code`).
 12. `--profile <src>` — stages a [Profile Bundle](#3-profile-bundles).
@@ -54,11 +65,11 @@ re-running is a no-op):
 
 | flag | meaning |
 |---|---|
-| `--server` | VPS mode: no desktop stack; as root, creates the `arigami` user |
+| `--server` | VPS mode: no desktop stack |
 | `--desktop` / `--no-desktop` | force the Xvfb/VNC/Chrome stack on or off |
 | `--unattended` | no prompts; persist secrets from the environment to `$ARIGAMI_DIR/env` (0600) |
 | `--dir DIR` | checkout location |
-| `--user USER` | service user (created on Linux when missing) |
+| `--user USER` | service user (created on Linux when missing). Default: you, or `arigami` when you run the installer as root |
 | `--profile <name\|dir\|git-url>` | profile bundle to apply after first start |
 | `--no-service` | install everything, start nothing |
 | `--dry-run` | print the plan, change nothing |
@@ -79,8 +90,10 @@ re-running is a no-op):
 | `COMPOSIO_API_KEY`, `GH_TOKEN` | integrations |
 | `ARIGAMI_PROFILE` | same as `--profile` |
 
-They are written as `KEY=VALUE` lines to `$ARIGAMI_DIR/env`, which the systemd
-unit loads with `EnvironmentFile=-`. The installer never prints their values.
+They are written as `KEY=VALUE` lines to `$ARIGAMI_DIR/env`, which the service
+loads on Linux and on macOS. The installer never prints their values.
+`ARIGAMI_PORT` is kept there also without `--unattended`, so
+`… | ARIGAMI_PORT=3100 bash` is enough when another program uses port 3099.
 
 ### After install
 
@@ -97,8 +110,8 @@ stays on loopback. `bin/host doctor` is the health screen; `bin/host pair`
 mints a new code.
 
 What follows the code is the **minimal setup** (F8): one screen — *Connect
-Claude* (authorize link + paste the code, or a token) or *Connect Codex* (ChatGPT sign-in, or an
-OpenAI API key); either one enables **Start**, which opens
+Claude* (authorize link + paste the code, or a token), *Connect Codex* (ChatGPT sign-in, or an
+OpenAI API key) or *Connect Gemini*; one of them enables **Start**, which opens
 the first session in the empty `$ARIGAMI_DIR/workspace`. `onboarding.json`
 records `mode:"minimal"`; nothing else is asked up front — GitHub, WhatsApp,
 Gmail, remote access connect from the chat the moment the agent needs them
@@ -110,7 +123,7 @@ and the Linear tab only appears once Linear is connected.
 
 ### Codex-only
 
-The installer sets up `claude` only. For Codex, as the service user: `npm i -g @openai/codex` (or a
+The installer sets up `claude` only. For Codex, as the service user: `npm i -g --prefix ~/.local @openai/codex` (or a
 release binary from github.com/openai/codex/releases, pointed at with `ARIGAMI_CODEX_BIN`), then
 *Connect Codex* on the first screen (ChatGPT sign-in or an OpenAI API key), or `codex login` on the host
 (picked up as the `codex-home` account). Claude stays optional; `bin/host doctor` prints a `codex:` row.
@@ -122,7 +135,38 @@ Engine differences: [ENGINES.md](ENGINES.md).
 bash /opt/arigami/install.sh update     # or: Settings → Host → Upgrade in the cockpit
 ```
 
-Refuses to run on a dirty checkout (same guard as the cockpit).
+It updates the checkout that holds this `install.sh`. The installer prints the exact line for your computer at the end.
+Refuses to run on a dirty checkout (same guard as the cockpit). `bin/host upgrade --check` only looks.
+
+### Root
+
+Claude Code refuses to work without permission prompts as root, so Arigami must not run as root.
+When you run the installer as root, it creates the user `arigami` and runs the service as that user: the program is in
+`/opt/arigami`, the data in `/home/arigami/.arigami`. `/opt/arigami/bin/host …` works from root and uses the data of that user.
+
+An older install that already keeps its data in `/root/.arigami` stays as it is, and the installer warns.
+To move it to a normal user, make a full backup, uninstall, rename `/root/.arigami`, install again and restore ([BACKUP.md](BACKUP.md)).
+
+### Uninstall
+
+```sh
+~/.local/share/arigami/bin/host uninstall      # /opt/arigami/bin/host for an install as root
+```
+
+It stops Arigami and removes its service. It keeps everything else, because `~/.arigami` can hold work that exists nowhere
+else, and prints what stays and how to delete it:
+
+| stays | what it is |
+|---|---|
+| `~/.arigami` | conversations, sign-ins (tokens), settings, and the folders in which sessions worked |
+| `~/.local/share/arigami` or `/opt/arigami` | the program |
+| `~/.local/lib/whatsapp-mcp` | the WhatsApp bridge and its pairing |
+| `~/.local/lib/arigami-tools` (Mac) | node, `gh` and `rg` that the installer downloaded |
+| `~/.bun`, `~/.local/bin/claude`, `~/.claude` | bun and Claude Code, which you may use without Arigami |
+| system packages | git, node, ffmpeg, Chrome and the rest of step 2, 3 and 6 |
+
+Docker: `docker compose down` keeps the data, `docker compose down -v` deletes it.
+Desktop app: select **Quit** in the tray menu first, then remove the app as any other. Its data stays in `~/.arigami-desktop`.
 
 ## 2. Verifying on a clean VM
 
@@ -138,13 +182,12 @@ bash /opt/arigami/install.sh update
 
 `--desktop` on the same VM: `DISPLAY=:99 xdpyinfo` works after the host boots.
 
-Without root (e.g. a shared box) the installer still works for everything it
-can do as the user — it lists the packages you must install yourself and
-prints the `render-unit | sudo tee` commands for the service:
+Without root (e.g. a shared box) the installer works when git, curl, unzip and
+node ≥ 22 are already there. If one is missing, it stops at the start and says which:
 
 ```sh
 bash install.sh --dir ~/arigami --no-service
-ARIGAMI_DIR=~/.arigami ~/arigami/bin/host start
+~/arigami/bin/host start
 ```
 
 ## 3. Profile bundles

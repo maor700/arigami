@@ -9,6 +9,7 @@ const RULES = [
   [/^display :?\d+ not reachable/i, 'server.desktopDown'],
   [/^screen disabled/i, 'server.desktopOff'],
   [/skipped by the human/i, 'server.skippedByHuman'],
+  [/invalid_grant/i, 'server.badCode'],
   [/state mismatch/i, 'server.stateMismatch'],
   [/^no pairing code issued/i, 'server.noPairingCode'],
   [/^wrong pairing code/i, 'server.wrongPairingCode'],

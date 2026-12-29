@@ -4,14 +4,51 @@
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+UNIT_NAME="arigami"
+UNIT_DIR="${ARIGAMI_UNIT_DIR:-/etc/systemd/system}"
+UNIT_DST="$UNIT_DIR/$UNIT_NAME.service"
+unit_value() { sed -n "s/^$1=//p" "$UNIT_DST" 2>/dev/null | head -1; }
+
+# A server install runs as its own user. Root then works on the data of that user, and never writes files there as root.
+RUN_USER="$(id -un)"
+if [ "$(id -u)" = 0 ] && [ -z "${ARIGAMI_DIR:-}" ] && [ "$(unit_value WorkingDirectory)" = "$ROOT" ] && unit_value User | grep -qvx root; then
+  RUN_USER="$(unit_value User)"
+  HOME="$(unit_value Environment=HOME)"; ARIGAMI_DIR="$(unit_value Environment=ARIGAMI_DIR)"
+  export HOME ARIGAMI_DIR
+  case "${1:-status}" in
+    start|stop|restart|status|logs|install|uninstall|render-unit) ;;
+    *) exec runuser -u "$RUN_USER" -- "$ROOT/bin/host" "$@" ;;
+  esac
+fi
+
 DIR="${ARIGAMI_DIR:-$HOME/.arigami}"
+# The bun and claude installers use these folders, and a new terminal does not always have them on PATH.
+PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}:$HOME/.bun/bin:$HOME/.local/bin"
+# install.sh leaves an older node of the person alone on a Mac, and puts node 22 only here.
+if [ "$(uname -s)" = Darwin ] && ! [ "$(node -v 2>/dev/null | sed 's/^v//;s/\..*//')" -ge 22 ] 2>/dev/null; then
+  for d in /usr/local/opt/node@22/bin /opt/homebrew/opt/node@22/bin "$HOME/.local/lib/arigami-tools/node/bin"; do [ -d "$d" ] && PATH="$d:$PATH"; done
+fi
+export PATH
 LOGDIR="$DIR/logs"
 PIDFILE="$DIR/host.pid"
 LOG="$LOGDIR/host.log"
 ERRLOG="$LOGDIR/host.err.log"
 CONFIG="$DIR/config.json"
 
-# port: ARIGAMI_PORT env > config.json > default (3099; a non-default
+# env_value KEY — from $DIR/env (KEY=VALUE lines, the file that the systemd unit loads)
+env_value() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$DIR/env" 2>/dev/null | tail -1 | sed 's/^["'"'"']//; s/["'"'"']$//'; }
+# load_env — the same file for a host that systemd does not start. A variable that is already set wins.
+load_env() {
+  [ -f "$DIR/env" ] || return 0
+  while IFS= read -r k; do
+    [ -n "$(eval "printf '%s' \"\${$k:-}\"")" ] || export "$k=$(env_value "$k")"
+  done <<EOF
+$(sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=.*/\1/p' "$DIR/env")
+EOF
+}
+
+# port: ARIGAMI_PORT env > $DIR/env > config.json > default (3099; a non-default
 # ARIGAMI_DIR defaults to 4099 — the server shifts every range by +1000, T5)
 PORT=3099
 [ "$DIR" != "$HOME/.arigami" ] && PORT=4099
@@ -19,7 +56,8 @@ if [ -f "$CONFIG" ]; then
   p="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG" | head -1)"
   [ -n "$p" ] && PORT="$p"
 fi
-[ -n "${ARIGAMI_PORT:-}" ] && PORT="$ARIGAMI_PORT"
+p="${ARIGAMI_PORT:-$(env_value ARIGAMI_PORT)}"
+[ -n "$p" ] && PORT="$p"
 URL="http://127.0.0.1:$PORT"
 
 # Dedicated Chrome profile for the cockpit window: a clean app-mode window,
@@ -38,7 +76,7 @@ yl() { printf '\033[33m%s\033[0m\n' "$1"; }
 dl() { printf '\033[2m%s\033[0m\n' "$1"; }
 
 read_pid() { cat "$PIDFILE" 2>/dev/null || true; }
-alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+alive() { [ "${1:-0}" != 0 ] && kill -0 "$1" 2>/dev/null; }
 health() { curl -fsS -m 2 "$URL/__api/config" >/dev/null 2>&1; }
 
 PLIST_LABEL="io.arigami.host"
@@ -49,9 +87,7 @@ launchd_loaded() { launchctl list 2>/dev/null | grep -q "$PLIST_LABEL"; }
 # Units live in the repo (deploy/systemd/); `install` renders them with this
 # checkout's paths and enables them. Once installed, start/stop/restart/status
 # defer to systemctl so KeepAlive-style respawn and our pidfile never fight.
-UNIT_NAME="arigami"
 UNIT_SRC="$ROOT/deploy/systemd/arigami.service"
-UNIT_DST="/etc/systemd/system/$UNIT_NAME.service"
 # The watchdog next to it: restarts the host when it is alive but not answering
 # (deploy/systemd/arigami-healthcheck — systemd alone only acts on a crash).
 HC_UNITS="arigami-healthcheck.service arigami-healthcheck.timer"
@@ -60,8 +96,15 @@ have_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2
 systemd_managed() { have_systemd && systemctl cat "$UNIT_NAME" >/dev/null 2>&1; }
 as_root() {
   if [ "$(id -u)" = "0" ]; then "$@"
-  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then sudo "$@"
+  elif ! command -v sudo >/dev/null 2>&1; then return 126
+  elif sudo -n true 2>/dev/null || { : </dev/tty; } 2>/dev/null; then sudo "$@"
   else return 126; fi
+}
+# service_ctl <start|stop|restart>
+service_ctl() {
+  as_root systemctl "$1" "$UNIT_NAME" && return 0
+  rl "systemctl $1 did not work. In a terminal, run:  sudo systemctl $1 $UNIT_NAME"
+  return 1
 }
 
 # F8: a fresh host (no admin yet) prints its one-time pairing code right after
@@ -71,7 +114,7 @@ pairing_hint() {
   echo "  pairing code: $(y "$(cat "$DIR/run/pairing-code")")   (enter it once in the cockpit → creates the admin)"
 }
 render_unit() { # render_unit <src> — substitutes the __TOKENS__ for this checkout
-  sed -e "s#__ROOT__#$ROOT#g" -e "s#__USER__#$(id -un)#g" -e "s#__HOME__#$HOME#g" -e "s#__BUN_DIR__#$BUN_DIR#g" "$1"
+  sed -e "s#__ROOT__#$ROOT#g" -e "s#__USER__#$RUN_USER#g" -e "s#__HOME__#$HOME#g" -e "s#__BUN_DIR__#$BUN_DIR#g" "$1"
 }
 # The claude CLI the host resolves (mirrors server/claude.js): an explicit
 # ARIGAMI_CLAUDE_BIN — from the env, $DIR/env (systemd EnvironmentFile) or
@@ -102,7 +145,7 @@ start() {
     return 0
   fi
   if systemd_managed; then
-    as_root systemctl start "$UNIT_NAME" || { rl "systemctl start failed (need root/sudo?)"; return 1; }
+    service_ctl start || return 1
     i=0
     while [ "$i" -lt 60 ]; do
       if health; then echo "$(g "✓ host started") (systemd) → $URL"; pairing_hint; return 0; fi
@@ -124,7 +167,11 @@ start() {
     return 1
   fi
   mkdir -p "$LOGDIR" "$DIR"
-  nohup bun "$ROOT/server/index.ts" >>"$LOG" 2>>"$ERRLOG" </dev/null &
+  command -v bun >/dev/null 2>&1 || { rl "bun is not installed: https://bun.sh/docs/installation"; return 1; }
+  load_env
+  # The server handles SIGHUP itself, so nohup alone does not keep it when the terminal closes.
+  detach=""; command -v setsid >/dev/null 2>&1 && detach=setsid
+  $detach nohup bun "$ROOT/server/index.ts" >>"$LOG" 2>>"$ERRLOG" </dev/null &
   pid=$!
   echo "$pid" >"$PIDFILE"
   i=0
@@ -174,7 +221,7 @@ sweep_children() {
 
 stop() {
   if systemd_managed; then
-    as_root systemctl stop "$UNIT_NAME" || { rl "systemctl stop failed (need root/sudo?)"; return 1; }
+    service_ctl stop || return 1
     sweep_children
     gl "✓ stopped (systemd)"
     return 0
@@ -207,12 +254,17 @@ stop() {
 
 status() {
   pid="$(read_pid)"
+  systemd_managed && pid="$(systemctl show -p MainPID --value "$UNIT_NAME" 2>/dev/null)"
   # launchd-managed instances have no pidfile — resolve by port.
   [ -z "$pid" ] && pid="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1)"
   if health; then
-    sessions="$(curl -fsS -m 2 "$URL/__api/sessions" 2>/dev/null | grep -o '"id":"sess_' | wc -l | tr -d ' ')"
+    # The list needs a credential. Without one the number is unknown, not 0.
+    sessions=""
+    if list="$(curl -fsS -m 2 -H "Authorization: Bearer ${ARIGAMI_TOKEN:-}" "$URL/__api/sessions" 2>/dev/null)"; then
+      sessions="  sessions: $(printf '%s' "$list" | grep -o '"id":"sess_' | wc -l | tr -d ' ')"
+    fi
     mgr="$(manager_name)"; [ "$mgr" = none ] && mgr="" || mgr=" ($mgr)"
-    echo "$(g "● running")  pid ${pid:-?}$mgr  :$PORT  sessions: ${sessions:-?}"
+    echo "$(g "● running")  pid ${pid:-?}$mgr  :$PORT$sessions"
   elif alive "$pid"; then
     echo "$(y "◍ process alive but not responding") (pid $pid) — check: host logs"
   else
@@ -221,6 +273,14 @@ status() {
 }
 
 logs() {
+  if systemd_managed; then
+    mode=--no-pager
+    if [ "${1:-}" = "-f" ] || [ "${1:-}" = "--follow" ]; then mode=-f; fi
+    set -- journalctl -q -u "$UNIT_NAME" -n 200 "$mode"
+    if [ -n "$(journalctl -q -u "$UNIT_NAME" -n 1 --no-pager 2>/dev/null)" ]; then "$@"
+    else as_root "$@" || { rl "the log needs administrator access. In a terminal, run:  sudo journalctl -u $UNIT_NAME -n 200"; return 1; }; fi
+    return 0
+  fi
   if [ ! -f "$LOG" ]; then
     dl "(no log yet)"
     return 0
@@ -263,7 +323,7 @@ doctor() {
     v="$("$xbin" --version 2>/dev/null | head -1)"
     echo "  codex: $(g "${v:-found}") $(d "($xbin)")"
   else
-    echo "  codex: $(y "not found") — optional engine: npm i -g @openai/codex (or set ARIGAMI_CODEX_BIN)"
+    echo "  codex: $(y "not found") — optional engine: npm i -g --prefix ~/.local @openai/codex (or set ARIGAMI_CODEX_BIN)"
   fi
   echo
   dl "files:"
@@ -273,9 +333,11 @@ doctor() {
   echo
   dl "auth (C1):"
   bind="$(sed -n 's/.*"bind"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" 2>/dev/null | head -1)"
-  mode="$(sed -n 's/.*"mode"[[:space:]]*:[[:space:]]*"\(pairing\|oidc\|off\)".*/\1/p' "$CONFIG" 2>/dev/null | head -1)"
-  echo "  bind: ${ARIGAMI_BIND:-${bind:-127.0.0.1 (default)}}"
-  echo "  mode: ${ARIGAMI_AUTH:-${mode:-pairing (default)}}"
+  mode="$(CONFIG="$CONFIG" bun -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.env.CONFIG, "utf8")).auth?.mode || "") } catch {}' 2>/dev/null)"
+  bind_env="${ARIGAMI_BIND:-$(env_value ARIGAMI_BIND)}"
+  mode_env="${ARIGAMI_AUTH:-$(env_value ARIGAMI_AUTH)}"
+  echo "  bind: ${bind_env:-${bind:-127.0.0.1 (default)}}"
+  echo "  mode: ${mode_env:-${mode:-pairing (default)}}"
   if [ -f "$DIR/users.json" ]; then echo "  users.json: $(g "✓")"; else echo "  users.json: $(y "none — run: host pair, then enter the code at /__host/")"; fi
   [ -f "$DIR/run/pairing-code" ] && echo "  pairing code pending: $(y "$(cat "$DIR/run/pairing-code")")"
   [ -f "$DIR/pending-profile" ] && echo "  profile pending: $(y "$(cat "$DIR/pending-profile")") $(d "(host profile apply pending)")"
@@ -310,7 +372,7 @@ doctor() {
   status
   if health; then
     printf '  '
-    curl -fsS -m 2 "$URL/__api/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*"commit":"\([^"]*\)".*/version: \1 (\2)/p'
+    echo "version: $(local_version) ($(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "${ARIGAMI_COMMIT:-?}"))"
   fi
 }
 
@@ -349,11 +411,36 @@ install_healthcheck() {
 }
 
 uninstall_systemd() {
-  as_root systemctl disable --now arigami-healthcheck.timer 2>/dev/null || true
-  for u in $HC_UNITS; do as_root rm -f "/etc/systemd/system/$u"; done
-  as_root systemctl disable --now "$UNIT_NAME" 2>/dev/null || true
-  as_root rm -f "$UNIT_DST" && as_root systemctl daemon-reload
+  left=""
+  for u in "$UNIT_NAME.service" $HC_UNITS; do [ -e "$UNIT_DIR/$u" ] && left="$left $u"; done
+  if [ -z "$left" ]; then yl "no systemd service to remove"; return 0; fi
+  # shellcheck disable=SC2086  # a list of unit names
+  as_root systemctl disable --now $left >/dev/null 2>&1 || true
+  for u in $left; do as_root rm -f "$UNIT_DIR/$u" 2>/dev/null || true; done
+  for u in $left; do
+    [ -e "$UNIT_DIR/$u" ] || continue
+    rl "the service was NOT removed: it needs administrator access. In a terminal, run:"
+    echo "  sudo systemctl disable --now$left && cd $UNIT_DIR && sudo rm -f$left && sudo systemctl daemon-reload"
+    return 1
+  done
+  as_root systemctl daemon-reload
   gl "✓ removed systemd unit $UNIT_NAME"
+}
+
+# What uninstall keeps, because it can hold work that exists nowhere else.
+print_leftovers() {
+  echo
+  echo "Still on this computer:"
+  row() { [ -e "$1" ] && printf '  %-6s %s   %s\n' "$(du -sh "$1" 2>/dev/null | cut -f1)" "$1" "$(d "$2")"; }
+  row "$DIR" "conversations, sign-ins, settings and the sessions' work"
+  row "$ROOT" "the program"
+  row "${ARIGAMI_WA_MCP_DIR:-$HOME/.local/lib/whatsapp-mcp}" "the WhatsApp bridge and its pairing"
+  row "$HOME/.local/lib/arigami-tools" "node, gh and rg that the installer downloaded"
+  row "$HOME/.bun" "bun (other programs may use it)"
+  row "$HOME/.local/bin/claude" "Claude Code (you may use it without Arigami)"
+  echo
+  echo "To delete the data and the program too (there is no way back):"
+  printf '  rm -rf %q %q\n' "$DIR" "$ROOT"
 }
 
 # C1 — pairing + users. Delegates to server/auth.ts (same ARIGAMI_DIR rules as
@@ -409,7 +496,7 @@ profile() {
 # the host flat rather than draining it, and works with the host DOWN. Use that
 # one for a dead host; use this one on a live host with sessions running.
 #
-# `--check` only reports (no token needed for the read), and exits 1 when
+# `--check` only reports (without a token it compares the checkout with its remote), and exits 1 when
 # there is nothing to update, so cron can do: host upgrade --check && host upgrade
 # Two tiny readers instead of a JSON parser (curl+sed is all bin/host may
 # assume). grep -o yields matches in document order, so `head -1` is the FIRST
@@ -421,6 +508,30 @@ json_str() { # json_str <key> — first "key":"value"
 }
 json_bool() { # json_bool <key> — first "key":true|false
   grep -o "\"$1\"[[:space:]]*:[[:space:]]*\(true\|false\)" | head -1 | sed 's/^[^:]*:[[:space:]]*//'
+}
+
+local_version() { head -1 "$ROOT/VERSION" 2>/dev/null | tr -d '[:space:]'; }
+# Without a token the host answers 401, so this compares the checkout with its remote.
+upgrade_local() {
+  if [ ! -e "$ROOT/.git" ]; then
+    echo "  current:   $(local_version)"
+    rl "this copy has no git history, so it cannot look for updates here"
+    [ -f /.dockerenv ] && dl "  in Docker, outside the container: docker compose pull && docker compose up -d"
+    return 1
+  fi
+  git -C "$ROOT" fetch --quiet 2>/dev/null || { rl "could not reach $(git -C "$ROOT" remote get-url origin 2>/dev/null || echo 'the git remote')"; return 1; }
+  up="$(git -C "$ROOT" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo origin/master)"
+  behind="$(git -C "$ROOT" rev-list --count "HEAD..$up" 2>/dev/null || echo 0)"
+  echo "  current:   $(local_version)"
+  echo "  available: $(git -C "$ROOT" show "$up:VERSION" 2>/dev/null | head -1)"
+  if [ "$behind" = 0 ]; then gl "  up to date"; [ "$check_only" = 1 ] && return 1; return 0; fi
+  yl "  an update is available"
+  [ "$check_only" = 1 ] && return 0
+  echo
+  echo "  To install it, select Update in Settings > Host, or run:"
+  printf '    bash %q/install.sh update\n' "$ROOT"
+  dl "  the command restarts Arigami immediately. ARIGAMI_TOKEN=<admin api token> with this command waits for busy sessions"
+  return 1
 }
 
 upgrade_cmd() {
@@ -443,8 +554,10 @@ upgrade_cmd() {
     return 1
   fi
 
+  if [ -z "${ARIGAMI_TOKEN:-}" ]; then upgrade_local; return $?; fi
+
   # ?refresh=1 makes the host fetch before answering (rate-limited its side).
-  v="$(curl -fsS -m 60 "$URL/__api/version?refresh=1" 2>/dev/null || true)"
+  v="$(curl -fsS -m 60 -H "Authorization: Bearer $ARIGAMI_TOKEN" "$URL/__api/version?refresh=1" 2>/dev/null || true)"
   [ -n "$v" ] || { rl "could not read $URL/__api/version"; return 1; }
   cur="$(printf '%s' "$v" | json_str version)"
   avail="$(printf '%s' "$v" | sed -n 's/.*"available":{\([^}]*\).*/\1/p' | json_str version)"
@@ -464,12 +577,6 @@ upgrade_cmd() {
   fi
   yl "  an update is available"
   [ "$check_only" = 1 ] && return 0
-
-  if [ -z "${ARIGAMI_TOKEN:-}" ]; then
-    rl "no ARIGAMI_TOKEN — the upgrade endpoint is admin-only"
-    dl "  export ARIGAMI_TOKEN=<admin api token> and re-run, or press Update in Settings > Version"
-    return 1
-  fi
 
   # X-Arigami-Confirm is required by every POST under /__api/host (server/api.ts).
   out="$(curl -fsS -m 900 -X POST "$URL/__api/host/upgrade?when=$when" \
@@ -652,7 +759,14 @@ import_cmd() {
       dl "  with a supervisor the host restarts itself; the reply says restart.scheduled:false otherwise — then: host restart"
       return 0
     fi
-    rl "host is running: a full restore replaces $DIR under it."
+    rl "host is running: a full restore replaces $DIR under it, also with --force."
+    if [ -f /.dockerenv ]; then
+      dl "  outside the container, in the folder with docker-compose.yml:"
+      echo "    docker compose stop arigami"
+      echo "    docker compose run --rm -v \"\$PWD/$(basename "$file"):/tmp/restore.tgz:ro\" arigami bin/host import /tmp/restore.tgz"
+      echo "    docker compose up -d"
+      return 1
+    fi
     dl "  either:  host stop && host import $file && host start"
     dl "  or:      ARIGAMI_TOKEN=<admin api token> host import $file   (REST; the host restarts itself)"
     return 1
@@ -677,14 +791,16 @@ install() {
   <key>Label</key><string>$PLIST_LABEL</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$bun_bin</string>
-    <string>$ROOT/server/index.ts</string>
+    <string>/bin/bash</string>
+    <string>$ROOT/bin/host</string>
+    <string>run</string>
   </array>
   <key>WorkingDirectory</key><string>$ROOT</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>${PATH:-/usr/local/bin:/usr/bin:/bin}</string>
     <key>HOME</key><string>$HOME</string>
+    <key>ARIGAMI_DIR</key><string>$DIR</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -704,7 +820,24 @@ EOF
 }
 
 uninstall() {
-  if [ "$(uname -s)" = Linux ]; then uninstall_systemd; return $?; fi
+  yes=0
+  for a in "$@"; do
+    case "$a" in
+      -y|--yes) yes=1 ;;
+      *) rl "unknown flag: $a"; echo "usage: host uninstall [--yes]"; return 2 ;;
+    esac
+  done
+  if [ "$yes" = 0 ] && [ -t 0 ]; then
+    printf 'Stop Arigami and remove its service? Your data stays. [y/N] '; read -r ans
+    case "$ans" in y|Y|yes|YES) ;; *) echo "nothing changed"; return 1 ;; esac
+  fi
+  remove_service && print_leftovers
+}
+remove_service() {
+  if [ "$(uname -s)" = Linux ]; then
+    if [ ! -e "$UNIT_DST" ] && alive "$(read_pid)"; then stop; fi
+    uninstall_systemd; return $?
+  fi
   p="$PLIST"
   launchctl unload "$p" 2>/dev/null || true
   [ -f "$p" ] && rm -f "$p"
@@ -732,13 +865,22 @@ launch() {
   echo "$(g "✓ Arigami open") → $URL/__host/"
 }
 
+USAGE="usage: host <launch|start|stop|restart|status|logs [-f]|doctor|pair|upgrade [--check]|user list|user remove <id|email>|profile list|apply <src>|ext list|add <src>|remove <name>|export --full|--bundle [out] [--no-memory]|import <file.tgz>|install|uninstall [--yes]|render-unit [unit]>"
+# Help never changes anything: `uninstall --help` must not remove the service.
+case "${1:-}" in
+  -h|--help|help) echo "$USAGE"; exit 0 ;;
+  upgrade) ;;
+  *) for a in "${@:2}"; do case "$a" in -h|--help) echo "$USAGE"; exit 0 ;; esac; done ;;
+esac
+
 case "${1:-status}" in
   start) start ;;
+  run) load_env; cd "$ROOT" && exec bun server/index.ts ;; # in the foreground, for launchd
   launch|app) launch ;;
   stop) stop ;;
   restart)
     if systemd_managed; then
-      as_root systemctl restart "$UNIT_NAME" || { rl "systemctl restart failed (need root/sudo?)"; exit 1; }
+      service_ctl restart || exit 1
       i=0; while [ "$i" -lt 60 ]; do health && { echo "$(g "✓ restarted") (systemd) → $URL"; exit 0; }; sleep 0.25; i=$((i+1)); done
       rl "restarted but health check failed — see: journalctl -u $UNIT_NAME"; exit 1
     fi
@@ -760,10 +902,10 @@ case "${1:-status}" in
   export) shift; export_cmd "$@" ;;
   import) shift; import_cmd "$@" ;;
   install) install ;;
-  uninstall) uninstall ;;
+  uninstall) shift; uninstall "$@" ;;
   upgrade) shift; upgrade_cmd "$@" ;;
   *)
-    echo "usage: host <launch|start|stop|restart|status|logs [-f]|doctor|pair|upgrade [--check]|user list|user remove <id|email>|profile list|apply <src>|ext list|add <src>|remove <name>|export --full|--bundle [out] [--no-memory]|import <file.tgz>|install|uninstall|render-unit [unit]>"
+    echo "$USAGE"
     exit 1
     ;;
 esac

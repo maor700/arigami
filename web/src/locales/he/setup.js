@@ -269,6 +269,7 @@ export const strings = {
   'server.skippedByHuman': 'דילגת — בחרת ״לא עכשיו״.',
   'setup.oauth.showLink': 'הצג את הקישור',
   'setup.oauth.paste': 'הדבק',
+  'server.badCode': 'הקוד לא התקבל. אולי הוא חלקי או ישן מדי. יש ללחוץ על ״נסה שוב״ ולהעתיק את כל הקוד החדש.',
   'server.stateMismatch': 'הקוד הזה שייך לניסיון התחברות ישן. לחץ ״נסה שוב״ והשתמש בקוד החדש.',
   'server.pasteAddress': 'הדבק את הכתובת משורת הכתובת של הדפדפן אחרי שהתחברת.',
   'server.noPairingCode': 'אין כרגע קוד פעיל. אפשר להנפיק קוד עם `bin/host pair` במחשב שמריץ את Arigami, או בהגדרות במכשיר שכבר מחובר.',

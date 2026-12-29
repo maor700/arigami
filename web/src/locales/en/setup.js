@@ -283,6 +283,7 @@ export const strings = {
   'server.skippedByHuman': 'Skipped — you chose “Not now”.',
   'setup.oauth.showLink': 'Show the link',
   'setup.oauth.paste': 'Paste',
+  'server.badCode': 'This code did not work. It can be incomplete or too old. Press “Try again” and copy the whole new code.',
   'server.stateMismatch': 'That code belongs to an older sign-in attempt. Press “Try again” and use the new code.',
   'server.pasteAddress': 'Paste the address from the browser’s address bar after you signed in.',
   'server.noPairingCode': 'There is no active code. Issue one with `bin/host pair` on the computer that runs Arigami, or in Settings on a device that is already signed in.',
