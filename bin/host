@@ -10,14 +10,53 @@ UNIT_DIR="${ARIGAMI_UNIT_DIR:-/etc/systemd/system}"
 UNIT_DST="$UNIT_DIR/$UNIT_NAME.service"
 unit_value() { sed -n "s/^$1=//p" "$UNIT_DST" 2>/dev/null | head -1; }
 
+# root_archive export|import … — for a backup file in a folder that the service user cannot open, such as /root.
+root_archive() {
+  local cmd="$1" file="" t dir rc f args=(); shift
+  while [ $# -gt 0 ]; do
+    case "$1" in --include|--name) args+=("$1" "${2:-}"); shift ;; -*) args+=("$1") ;; *) file="$1" ;; esac
+    shift
+  done
+  dir="$(cd "$(dirname "${file:-x}")" 2>/dev/null && pwd)" || { echo "no such folder: $(dirname "$file")" >&2; return 1; }
+  t="$(mktemp -d /var/tmp/arigami-XXXXXX)" || return 1
+  if [ "$cmd" = import ] && [ -f "$file" ]; then cp "$file" "$t/" || { rm -rf "$t"; return 1; }; fi
+  chown -R "$RUN_USER:" "$t"
+  (cd "$t" && runuser -u "$RUN_USER" -- "$ROOT/bin/host" "$cmd" ${args[@]+"${args[@]}"} ${file:+"$t/$(basename "$file")"}) 2>&1 | sed "s#$t#$dir#g"
+  rc=${PIPESTATUS[0]}
+  if [ "$cmd" = export ]; then
+    chown -Rh root: "$t"
+    for f in "$t"/*; do
+      [ -e "$f" ] || continue
+      if [ -d "$f" ] && [ -d "$dir/$(basename "$f")" ]; then cp -a "$f/." "$dir/$(basename "$f")/"; else mv -f "$f" "$dir/"; fi || rc=1
+    done
+  fi
+  rm -rf "$t"
+  return "$rc"
+}
+
 # A server install runs as its own user. Root then works on the data of that user, and never writes files there as root.
 RUN_USER="$(id -un)"
-if [ "$(id -u)" = 0 ] && [ -z "${ARIGAMI_DIR:-}" ] && [ "$(unit_value WorkingDirectory)" = "$ROOT" ] && unit_value User | grep -qvx root; then
-  RUN_USER="$(unit_value User)"
-  HOME="$(unit_value Environment=HOME)"; ARIGAMI_DIR="$(unit_value Environment=ARIGAMI_DIR)"
-  export HOME ARIGAMI_DIR
+HAS_UNIT=0; [ "$(unit_value WorkingDirectory)" = "$ROOT" ] && HAS_UNIT=1
+svc_user=""
+if [ "$HAS_UNIT" = 1 ] && [ -z "${ARIGAMI_DIR:-}" ]; then
+  svc_user="$(unit_value User)"
+  if [ "$(id -u)" = 0 ] || [ "$svc_user" = "$RUN_USER" ]; then ARIGAMI_DIR="$(unit_value Environment=ARIGAMI_DIR)"; fi
+elif [ "$HAS_UNIT" = 0 ] && [ "$(id -u)" = 0 ]; then
+  # Without a service, the owner of the program is the user, when the data belongs to the same user.
+  svc_user="$(stat -c %U "$ROOT" 2>/dev/null)"
+  data="${ARIGAMI_DIR:-$(getent passwd "$svc_user" 2>/dev/null | cut -d: -f6)/.arigami}"
+  if [ "$(stat -c %U "$data" 2>/dev/null)" = "$svc_user" ]; then ARIGAMI_DIR="$data"; else svc_user=""; fi
+fi
+[ -n "${ARIGAMI_DIR:-}" ] && export ARIGAMI_DIR
+if [ "$(id -u)" = 0 ] && [ -n "$svc_user" ] && [ "$svc_user" != root ]; then
+  RUN_USER="$svc_user"
+  HOME="$(unit_value Environment=HOME)"; { [ "$HAS_UNIT" = 1 ] && [ -n "$HOME" ]; } || HOME="$(getent passwd "$svc_user" | cut -d: -f6)"
+  export HOME USER="$svc_user" LOGNAME="$svc_user"
+  unset XDG_RUNTIME_DIR
   case "${1:-status}" in
-    start|stop|restart|status|logs|install|uninstall|render-unit) ;;
+    install|uninstall|render-unit) ;;
+    start|stop|restart|status|logs) [ "$HAS_UNIT" = 1 ] || { cd "$ROOT" && exec runuser -u "$RUN_USER" -- "$ROOT/bin/host" "$@"; } ;;
+    export|import) root_archive "$@"; exit $? ;;
     *) exec runuser -u "$RUN_USER" -- "$ROOT/bin/host" "$@" ;;
   esac
 fi
@@ -48,17 +87,26 @@ $(sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*=.*/\1/p' "$DIR/e
 EOF
 }
 
-# port: ARIGAMI_PORT env > $DIR/env > config.json > default (3099; a non-default
+PLIST_LABEL="io.arigami.host"
+PLIST="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
+# An agent of version 0.40 or older starts the server without $DIR/env.
+old_agent() { [ -f "$PLIST" ] && ! grep -q '<string>run</string>' "$PLIST"; }
+# port: ARIGAMI_PORT env > $DIR/env > the unit > config.json > default (3099; a non-default
 # ARIGAMI_DIR defaults to 4099 — the server shifts every range by +1000, T5)
-PORT=3099
-[ "$DIR" != "$HOME/.arigami" ] && PORT=4099
-if [ -f "$CONFIG" ]; then
-  p="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG" | head -1)"
+resolve_port() {
+  PORT=3099
+  [ "$DIR" != "$HOME/.arigami" ] && PORT=4099
+  if [ -f "$CONFIG" ]; then
+    p="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG" | head -1)"
+    [ -n "$p" ] && PORT="$p"
+  fi
+  p="${ARIGAMI_PORT:-}"
+  [ -z "$p" ] && ! old_agent && p="$(env_value ARIGAMI_PORT)"
+  [ -z "$p" ] && [ "$HAS_UNIT" = 1 ] && p="$(unit_value Environment=ARIGAMI_PORT)"
   [ -n "$p" ] && PORT="$p"
-fi
-p="${ARIGAMI_PORT:-$(env_value ARIGAMI_PORT)}"
-[ -n "$p" ] && PORT="$p"
-URL="http://127.0.0.1:$PORT"
+  URL="http://127.0.0.1:$PORT"
+}
+resolve_port
 
 # Dedicated Chrome profile for the cockpit window: a clean app-mode window,
 # isolated from your everyday Chrome, with its own persistent cockpit sign-in.
@@ -79,8 +127,6 @@ read_pid() { cat "$PIDFILE" 2>/dev/null || true; }
 alive() { [ "${1:-0}" != 0 ] && kill -0 "$1" 2>/dev/null; }
 health() { curl -fsS -m 2 "$URL/__api/config" >/dev/null 2>&1; }
 
-PLIST_LABEL="io.arigami.host"
-PLIST="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
 launchd_loaded() { launchctl list 2>/dev/null | grep -q "$PLIST_LABEL"; }
 
 # ---- systemd (Linux) --------------------------------------------------------
@@ -114,7 +160,7 @@ pairing_hint() {
   echo "  pairing code: $(y "$(cat "$DIR/run/pairing-code")")   (enter it once in the cockpit → creates the admin)"
 }
 render_unit() { # render_unit <src> — substitutes the __TOKENS__ for this checkout
-  sed -e "s#__ROOT__#$ROOT#g" -e "s#__USER__#$RUN_USER#g" -e "s#__HOME__#$HOME#g" -e "s#__BUN_DIR__#$BUN_DIR#g" "$1"
+  sed -e "s#__HOME__/\.arigami#$DIR#g" -e "s#__ROOT__#$ROOT#g" -e "s#__USER__#$RUN_USER#g" -e "s#__HOME__#$HOME#g" -e "s#__BUN_DIR__#$BUN_DIR#g" "$1"
 }
 # The claude CLI the host resolves (mirrors server/claude.js): an explicit
 # ARIGAMI_CLAUDE_BIN — from the env, $DIR/env (systemd EnvironmentFile) or
@@ -157,6 +203,7 @@ start() {
   # launchd-managed install: load the agent instead of forking our own process,
   # otherwise KeepAlive and the pidfile copy would fight over the port.
   if [ -f "$PLIST" ]; then
+    if old_agent; then install >/dev/null || return 1; fi
     launchctl load "$PLIST" 2>/dev/null || true
     i=0
     while [ "$i" -lt 40 ]; do
@@ -403,7 +450,7 @@ install_healthcheck() {
   for u in $HC_UNITS; do
     tmp="$(mktemp)"
     render_unit "$ROOT/deploy/systemd/$u" >"$tmp"
-    as_root install -m 0644 "$tmp" "/etc/systemd/system/$u" || { rm -f "$tmp"; yl "could not install $u — the host runs without the health watchdog"; return 1; }
+    as_root install -m 0644 "$tmp" "$UNIT_DIR/$u" || { rm -f "$tmp"; yl "could not install $u — the host runs without the health watchdog"; return 1; }
     rm -f "$tmp"
   done
   as_root systemctl daemon-reload
@@ -707,13 +754,13 @@ export_cmd() {
     --full)
       out="${out:-arigami-backup-$(date -u +%Y%m%dT%H%M%SZ).tgz}"
       if health; then yl "host is running — the snapshot is taken live (state.json may lag a few seconds; stop the host for a perfectly quiet copy)"; fi
-      ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" export --full "$out" "${extra[@]}" || return 1
+      ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" export --full "$out" ${extra[@]+"${extra[@]}"} || return 1
       dl "  contains accounts + secrets as they are on disk — keep it private. Restore: host import $out"
       ;;
     --bundle)
       out="${out:-arigami-bundle-$(date -u +%Y%m%dT%H%M%SZ)}"
       # backup.ts reports memoryWarning:true (and prints its own stderr warning) when USER.md/MEMORY.md went in
-      res="$(ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" export --bundle "$out" "${extra[@]}")" || return 1
+      res="$(ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" export --bundle "$out" ${extra[@]+"${extra[@]}"})" || return 1
       printf '%s\n' "$res"
       dl "  no secrets/accounts/chat inside. Apply elsewhere: host profile apply <dir>  (or host import <file.tgz>)"
       if printf '%s' "$res" | grep -q '"memoryWarning": true'; then
@@ -734,7 +781,8 @@ import_cmd() {
     esac
     shift
   done
-  if [ -z "$file" ] || [ ! -f "$file" ]; then echo "usage: host import <file.tgz> [--force] [--whatsapp]"; return 1; fi
+  if [ -n "$file" ] && [ ! -f "$file" ]; then rl "no such file: $file"; return 1; fi
+  if [ -z "$file" ]; then echo "usage: host import <file.tgz> [--force] [--whatsapp]"; return 1; fi
   kind="$(ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" inspect "$file" 2>/dev/null | sed -n 's/^[[:space:]]*"kind":[[:space:]]*"\([a-z]*\)".*/\1/p' | head -1)"
   [ -n "$kind" ] || { ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" inspect "$file"; return 1; }
   if [ "$kind" = "bundle" ]; then
@@ -771,7 +819,7 @@ import_cmd() {
     dl "  or:      ARIGAMI_TOKEN=<admin api token> host import $file   (REST; the host restarts itself)"
     return 1
   fi
-  ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" import "$file" $force "${extra[@]}" || return 1
+  ARIGAMI_DIR="$DIR" bun "$ROOT/server/backup.ts" import "$file" $force ${extra[@]+"${extra[@]}"} || return 1
   dl "  previous data kept as a timestamped .bak next to $DIR — start the host: host start"
 }
 
@@ -809,6 +857,7 @@ install() {
 </dict>
 </plist>
 EOF
+  resolve_port
   # Hand over from a pidfile-managed process to launchd cleanly.
   pid="$(read_pid)"
   if alive "$pid"; then stop_pid "$pid"; rm -f "$PIDFILE"; fi
