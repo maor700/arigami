@@ -17,8 +17,9 @@ bash -n "$SH" || fail "bash -n install.sh"
 pass "install.sh parses"
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -s bash "$SH" || fail "shellcheck install.sh"
+  shellcheck -s bash "$SH" & sc=$!
   shellcheck -s bash "$ROOT/bin/host" || fail "shellcheck bin/host"
+  wait "$sc" || fail "shellcheck install.sh"
   pass "shellcheck clean"
 else
   echo "skip - shellcheck not installed"

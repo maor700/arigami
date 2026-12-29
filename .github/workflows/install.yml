@@ -1,0 +1,27 @@
+# The installer on clean systems. Each job downloads several hundred MB, so it runs only when an installer file changes, and once a week
+# because package names in the distributions change without us.
+name: Installer
+on:
+  pull_request:
+    paths: [install.sh, bin/host, 'deploy/systemd/**', scripts/install-whatsapp.sh, test/install-clean.sh, .github/workflows/install.yml]
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:24.04', as: user }
+          - { image: 'ubuntu:24.04', as: root }
+          - { image: 'debian:12', as: user }
+          - { image: 'fedora:latest', as: user }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: bash test/install-clean.sh ${{ matrix.image }} ${{ matrix.as }}
