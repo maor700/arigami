@@ -619,20 +619,18 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_PUBLIC_URL) o.publicUrl = E.ARIGAMI_PUBLIC_URL.replace(/\/+$/, '');
   if (E.ARIGAMI_TRUST_PROXY != null && E.ARIGAMI_TRUST_PROXY !== '') o.trustProxy = /^(1|true|yes)$/i.test(E.ARIGAMI_TRUST_PROXY);
   if (E.ARIGAMI_AUTH && ['off', 'pairing', 'oidc'].includes(E.ARIGAMI_AUTH))
-    o.auth = { ...DEFAULTS.auth, mode: E.ARIGAMI_AUTH as AuthConfig['mode'] };
+    o.auth = { mode: E.ARIGAMI_AUTH } as AuthConfig;
   if (E.ARIGAMI_OIDC_ISSUER && E.ARIGAMI_OIDC_CLIENT_ID) {
     const list = (v?: string) => (v || '').split(',').map((x) => x.trim()).filter(Boolean);
     o.auth = {
-      ...DEFAULTS.auth,
       ...o.auth,
       oidc: {
         issuer: E.ARIGAMI_OIDC_ISSUER,
         clientId: E.ARIGAMI_OIDC_CLIENT_ID,
-        allowedEmails: list(E.ARIGAMI_OIDC_ALLOWED_EMAILS),
-        allowedDomains: list(E.ARIGAMI_OIDC_ALLOWED_DOMAINS),
-        autoCreate: true,
+        ...(E.ARIGAMI_OIDC_ALLOWED_EMAILS ? { allowedEmails: list(E.ARIGAMI_OIDC_ALLOWED_EMAILS) } : {}),
+        ...(E.ARIGAMI_OIDC_ALLOWED_DOMAINS ? { allowedDomains: list(E.ARIGAMI_OIDC_ALLOWED_DOMAINS) } : {}),
       },
-    };
+    } as AuthConfig;
   }
   if (E.ARIGAMI_REPOS_DIR || E.POC_REPOS_DIR)
     o.reposDir = E.ARIGAMI_REPOS_DIR || E.POC_REPOS_DIR;
@@ -746,6 +744,7 @@ const merged = deepMerge(
   deepMerge(DEFAULTS, loadFile()),
   envOverrides()
 ) as unknown as Config;
+if (merged.auth.oidc) merged.auth.oidc = { ...{ allowedEmails: [], allowedDomains: [], autoCreate: true }, ...merged.auth.oidc };
 
 const ticketsDir = tilde(merged.ticketsDir);
 

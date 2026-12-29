@@ -23,3 +23,10 @@ test('config.json stays as it is without the variables', () => {
   const file = { auth: { mode: 'oidc', cookieDays: 7, oidc: { issuer: 'https://a.example', clientId: 'x', allowedEmails: ['a@example.com'], allowedDomains: [], autoCreate: false } } };
   expect(auth({}, file).auth).toMatchObject(file.auth);
 });
+
+test('the variables change only what they name; the rest of config.json stays', () => {
+  const oidc = { issuer: 'https://a.example', clientId: 'x', allowedEmails: ['a@example.com'], allowedDomains: [], autoCreate: false };
+  const r = auth({ ARIGAMI_OIDC_ISSUER: 'https://new.example', ARIGAMI_OIDC_CLIENT_ID: 'y' }, { auth: { mode: 'oidc', cookieDays: 7, oidc } });
+  expect(r.auth).toEqual({ mode: 'oidc', cookieDays: 7, oidc: { ...oidc, issuer: 'https://new.example', clientId: 'y' } });
+  expect(auth({ ARIGAMI_AUTH: 'pairing' }, { auth: { mode: 'oidc', cookieDays: 7, oidc } }).auth).toEqual({ mode: 'pairing', cookieDays: 7, oidc });
+});
