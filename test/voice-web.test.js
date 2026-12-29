@@ -127,6 +127,11 @@ test('TokenStep: Twilio renders Account SID + Auth Token; a one-field provider s
   expect(render(h(TokenStep, { capability: 'git', manual: { kind: 'token', fields: [{ name: 'token', label: 'GitHub token', secret: true, placeholder: 'ghp_…' }] } }))).toContain('ghp_… / github_pat_…');
 });
 
+test('TokenStep: the GitHub token step says where Git keeps the token, before it is saved', () => {
+  expect(render(h(TokenStep, { capability: 'git' }))).toContain('~/.git-credentials');
+  expect(render(h(TokenStep, { capability: 'claude' }))).not.toContain('~/.git-credentials');
+});
+
 test('registry: voice ids have a token family and human titles in both locales', () => {
   expect(registry.manualFor('voice:openai').manual.kind).toBe('token');
   expect(registry.manualFor('telephony:twilio').autoCapable).toBe(false);

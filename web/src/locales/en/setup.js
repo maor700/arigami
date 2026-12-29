@@ -104,6 +104,7 @@ export const strings = {
   'setup.token.label': 'Token',
   'setup.token.save': 'Save token',
   'setup.token.saving': 'Verifying…',
+  'setup.token.gitStore': 'The token is saved as plain text in ~/.git-credentials on the computer that runs Arigami. Git on that computer will also save there every repository password that is typed from now on. Removing Arigami does not undo this.',
   'setup.token.placeholder.claude': 'sk-ant-oat… (claude setup-token) or sk-ant-api…',
   'setup.token.placeholder.codex': 'OpenAI API key (sk-…)',
   'setup.token.placeholder.git': 'ghp_… / github_pat_…',
