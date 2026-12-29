@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { autoInstallAllowed, inContainerEnv, codexNpmArgs, isUserInstall, ensureCodexCli, installerArgv, installerCommand } from '../server/lib/engine-install.ts';
 import { tmpDir } from './_tmp.js';
+import { runInChild } from './_child.js';
 
 test('autoInstallAllowed: on in a container, off on a bare host, knobs override both ways', () => {
   expect(autoInstallAllowed('claude', {}, true)).toBe(true);
@@ -82,4 +83,17 @@ test.skipIf(process.platform === 'win32')('the installer runs with wget when the
   expect(ok.stdout.toString()).toContain('via https://claude.ai/install.sh');
   tool('wget', 'exit 4');
   expect(run().exitCode).not.toBe(0);
+});
+
+test('installView: an install that nobody clicked for shows as done', () => {
+  const home = tmpDir('arigami-ei-home-');
+  const bin = path.join(home, '.local', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  for (const n of ['claude', 'codex']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\n', { mode: 0o755 });
+  const r = runInChild(
+    "const ei=await import('./server/lib/engine-install.ts');emit([(await ei.installView('claude')).state,(await ei.installView('codex')).state]);",
+    { ARIGAMI_DIR: tmpDir('arigami-ei-'), HOME: home, ARIGAMI_CLAUDE_BIN: '', ARIGAMI_CODEX_BIN: '' }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual(['done', 'done']);
 });

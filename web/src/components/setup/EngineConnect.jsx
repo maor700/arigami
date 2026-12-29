@@ -38,7 +38,7 @@ const INSTALL_POLL_MS = 2000;
 /** One button that installs the engine's CLI on the host. The host keeps the state, so a reload picks it up again. */
 function InstallStep({ spec, onChanged }) {
   const t = useT();
-  const [view, setView] = useState(null); // {state: 'idle'|'running'|'failed', error, command}
+  const [view, setView] = useState(null); // {state: 'idle'|'running'|'failed'|'done', error, command}
   const running = view?.state === 'running';
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
@@ -47,13 +47,13 @@ function InstallStep({ spec, onChanged }) {
     const load = () => setupApi.engineInstall(spec.id).then((v) => {
       if (!live) return;
       setView(v);
-      if (running && v.state === 'idle') changedRef.current?.();
+      if (v.state === 'done') changedRef.current?.();
     }).catch(() => {});
     load();
-    if (!running) return () => { live = false; };
+    // Not only after a click: the host can install the CLI by itself, and a person can do it in a terminal.
     const id = setInterval(load, INSTALL_POLL_MS);
     return () => { live = false; clearInterval(id); };
-  }, [spec.id, running]);
+  }, [spec.id]);
   const start = async () => {
     setView((v) => ({ ...v, state: 'running', error: null }));
     try { setView(await setupApi.startEngineInstall(spec.id)); } catch (e) { setView((v) => ({ ...v, state: 'failed', error: e.message })); }

@@ -123,18 +123,24 @@ export function ensureCodexCli(deps: {
   return codexInflight;
 }
 
-export interface InstallView { state: 'idle' | 'running' | 'failed'; error: string | null; command: string }
+export interface InstallView { state: 'idle' | 'running' | 'failed' | 'done'; error: string | null; command: string }
 
 let codexError: string | null = null;
 
 /** What the setup card shows while an engine's CLI is missing. */
 export async function installView(engine: Engine): Promise<InstallView> {
   const command = installerCommand(engine);
-  if (engine === 'codex') return { state: codexInflight ? 'running' : codexError ? 'failed' : 'idle', error: codexInflight ? null : codexError, command };
-  const st = (await (await import('./claude-update.js')).claudeUpdater()).status();
+  if (engine === 'codex') {
+    if (codexInflight) return { state: 'running', error: null, command };
+    return findCodex() ? { state: 'done', error: null, command } : { state: codexError ? 'failed' : 'idle', error: codexError, command };
+  }
+  const { claudeUpdater, isMissing } = await import('./claude-update.js');
+  const st = (await claudeUpdater()).status();
+  if (st.applying) return { state: 'running', error: null, command };
+  if (!isMissing((await import('./claude-bin.js')).claudeBin())) return { state: 'done', error: null, command };
   const last = st.lastUpdate?.reason === 'install' && !st.lastUpdate.ok ? st.lastUpdate.error : null;
   const error = st.deferred ? `not enough free memory: ${st.deferred.availableMb}MB available, ${st.deferred.minFreeMb}MB needed` : last;
-  return { state: st.applying ? 'running' : error ? 'failed' : 'idle', error: st.applying ? null : error, command };
+  return { state: error ? 'failed' : 'idle', error, command };
 }
 
 /** A person pressed Install. Starts it and returns at once; installView() follows it. */
