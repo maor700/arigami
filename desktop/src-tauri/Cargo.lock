@@ -65,6 +65,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

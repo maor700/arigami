@@ -152,6 +152,36 @@ fn port_memo_path(app: &AppHandle) -> PathBuf {
     arigami_dir(app).join("run").join("desktop-port")
 }
 
+/// End a server that an earlier run of this app left behind (the app crashed, or the task manager ended it).
+/// It still holds the port and this directory, so a new server would share the data with it.
+///
+/// Two facts prove that it is ours to end: only this app gives a server an instance id, and the
+/// single-instance plugin guarantees that no other copy of this app is alive.
+fn end_leftover_server(app: &AppHandle) {
+    let info = std::fs::read_to_string(arigami_dir(app).join("run").join("host.json")).unwrap_or_default();
+    let Some((pid, port)) = leftover_server(&info) else { return };
+    terminate(pid);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while port_occupied(port) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// (pid, port) of the server that run/host.json names, when a desktop app started it and it still answers.
+fn leftover_server(host_json: &str) -> Option<(u32, u16)> {
+    let info: serde_json::Value = serde_json::from_str(host_json).ok()?;
+    let pid = u32::try_from(info.get("pid")?.as_u64()?).ok()?;
+    let port = u16::try_from(info.get("port")?.as_u64()?).ok()?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let (code, body) = http_get(stream, "127.0.0.1", port, "/__api/config")?;
+    // The server sends the answer in chunks and http_get keeps the chunk sizes, so take only the JSON object.
+    let json = body.get(body.find('{')?..=body.rfind('}')?)?;
+    let config: serde_json::Value = serde_json::from_str(json).ok()?;
+    let theirs = config.get("instanceId")?.as_str()?;
+    (code == 200 && !theirs.is_empty() && theirs != instance_id()).then_some((pid, port))
+}
+
 /// Resolve the port ONCE, at startup, while the AppHandle is available.
 ///
 /// Order: an explicit `ARIGAMI_PORT` (a pin — honoured even if occupied, so a
@@ -518,6 +548,33 @@ fn open_in_browser(u: &url::Url) {
     });
 }
 
+/// Windows: the kernel ends the sidecar when this process ends, also after End task or a crash.
+/// The job handle stays open for the whole life of the process, because closing it is what ends the members.
+#[cfg(windows)]
+fn end_with_us(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::*;
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&info) as u32;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size) == 0 {
+            return 0;
+        }
+        job as usize
+    });
+    let ok = job != 0 && unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE) } != 0;
+    if !ok {
+        eprintln!("[arigami-desktop] the local server is not in a job object: {}", std::io::Error::last_os_error());
+    }
+}
+
 fn spawn_server(app: &AppHandle) -> std::io::Result<Child> {
     let bin = resolve_server_binary(app).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve resource_dir()")
@@ -576,7 +633,10 @@ fn spawn_server(app: &AppHandle) -> std::io::Result<Child> {
     // Keep the console-subsystem sidecar from opening a window of its own.
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn()
+    let child = cmd.spawn()?;
+    #[cfg(windows)]
+    end_with_us(&child);
+    Ok(child)
 }
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
@@ -1978,6 +2038,7 @@ fn main() {
             let handle = app.handle().clone();
             // Before anything reads arigami_port(): local_machine() bakes the
             // port into the origin, and that origin is the window's identity.
+            end_leftover_server(&handle);
             init_port(&handle);
 
             let cfg_path = handle
@@ -2134,6 +2195,18 @@ mod tests {
         assert_eq!(fixes["APPDIR"], None);
         assert!(!fixes.contains_key("HOME"));
         assert!(!fixes.contains_key("OTHER"), "a path that only starts with the same letters is not inside the image");
+    }
+
+    #[test]
+    fn leftover_server_is_only_one_that_a_desktop_app_started() {
+        let host_json = |origin: &str| format!("{{\"pid\":4242,\"port\":{}}}", origin.rsplit(':').next().unwrap());
+        let theirs = serve_once("200 OK", "2e\r\n{\"version\":\"1\",\"instanceId\":\"an-earlier-run\"}\r\n0\r\n\r\n");
+        assert_eq!(leftover_server(&host_json(&theirs)).map(|(pid, _)| pid), Some(4242));
+
+        let by_hand = serve_once("200 OK", "{\"version\":\"1\",\"instanceId\":null}");
+        assert_eq!(leftover_server(&host_json(&by_hand)), None, "a server started by hand is not ours to end");
+        assert_eq!(leftover_server("{\"pid\":4242,\"port\":1}"), None, "nothing answers");
+        assert_eq!(leftover_server(""), None);
     }
 
     #[test]
