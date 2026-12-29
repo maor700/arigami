@@ -1,4 +1,16 @@
 // PWA push notification subscription manager.
+import { t } from './i18n.js';
+
+// iPadOS says that it is a Mac. No Mac has a touch screen.
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const isInstalled = () => navigator.standalone === true || !!globalThis.matchMedia?.('(display-mode: standalone)').matches;
+
+/** Why this browser cannot get notifications here: 'insecure' (no https), 'install' (an iPhone has them only in the installed app), 'unsupported', or null. */
+export function pushBlocker() {
+  if (typeof window === 'undefined' || 'PushManager' in window) return null;
+  if (window.isSecureContext === false) return 'insecure';
+  return isIos() && !isInstalled() ? 'install' : 'unsupported';
+}
 
 async function ensureSW() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
@@ -8,7 +20,7 @@ async function ensureSW() {
 
 export async function subscribePush() {
   const reg = await ensureSW();
-  if (!reg) throw new Error('Push not supported');
+  if (!reg) throw new Error(t(`settings.push.${pushBlocker() || 'unsupported'}`));
 
   const res = await fetch('/__api/push/vapid-public-key');
   if (!res.ok) throw new Error('Failed to fetch VAPID key');

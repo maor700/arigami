@@ -262,6 +262,8 @@ export const en = {
   'settings.connections.channels': 'Channels',
   'settings.channels.whatsapp.linked': 'Linked — sessions can read and send WhatsApp messages.',
   'settings.channels.whatsapp.hint': 'Link the WhatsApp bridge by scanning a QR code with your phone.',
+  'settings.push.insecure': 'Notifications need a secure address (https). See:',
+  'settings.push.install': 'On iPhone and iPad: in Safari tap Share, then Add to Home Screen. Open Arigami from the new icon and turn notifications on here.',
   'settings.push.unsupported': 'This browser does not support push notifications.',
   'settings.automation.cron': 'Scheduled sessions',
   'settings.automation.cron.hint': 'Cron and event triggers live in the launcher.',

@@ -156,7 +156,8 @@ test('findSettings: translated name or keyword, page + section, empty query → 
   expect(Find.findSettings('zzzz', t)).toEqual([]);
   // every target section really exists on its page
   for (const [, cat, section] of Find.SETTINGS_INDEX) {
-    const pages = { appearance: ['Appearance', 'MemoryLearning', 'Automation', 'Voice'], connections: ['Connections', 'Integrations', 'Channels', 'Accounts'], host: ['Host'], extensions: ['Extensions'], customization: ['SessionLook', 'StateSettings'] }[cat];
+    if (!section) continue;
+    const pages = { appearance: ['Appearance', 'MemoryLearning', 'Automation', 'Voice'], connections: ['Connections', 'Integrations', 'Channels', 'Accounts', 'RemoteAccess'], host: ['Host', 'Access'], extensions: ['Extensions'], customization: ['SessionLook', 'StateSettings'] }[cat];
     const hit = pages.some((f) => fs.readFileSync(web(`components/settings/${f}.jsx`), 'utf8').match(new RegExp(`id=["{']${section}["}']`)));
     expect(hit).toBe(true);
   }
@@ -304,4 +305,13 @@ test('several waiting cards: only the newest keeps the accent button', () => {
 test('chat follows the app theme by default; explicit chat theme stays in Appearance (follow app / light / dark)', () => {
   expect(read('lib/prefs.js')).toContain("termTheme: 'auto'");
   expect(read('components/settings/Appearance.jsx')).toContain("settings.chatTheme.auto");
+});
+
+test('findSettings: a page by the word a person has for it, in English and in Hebrew, in any order of the words', async () => {
+  const dict = {};
+  for (const f of ['he.js', 'he/chrome.js', 'he/permissions.js']) { const m = await import(web(`locales/${f}`)); Object.assign(dict, m.he || m.strings); }
+  const he = (k) => dict[k] ?? k;
+  const first = (q, t = (k) => k) => { const r = Find.findSettings(q, t)[0]; return r && `${r.cat}/${r.section}`; };
+  for (const q of ['permission', 'sandbox', 'הרשאות', 'אבטחה']) expect(first(q, he)).toBe('permissions/');
+  for (const q of ['remote access', 'access remote', 'tailscale', 'גישה מרחוק', 'טלפון']) expect(first(q, he)).toBe('connections/remote');
 });
