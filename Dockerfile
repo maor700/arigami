@@ -132,6 +132,7 @@ RUN bun install
 COPY server/ ./server/
 COPY mcp/ ./mcp/
 COPY mods/ ./mods/
+COPY sdk/ ./sdk/
 COPY skills/ ./skills/
 COPY docs/ ./docs/
 COPY profiles/ ./profiles/
