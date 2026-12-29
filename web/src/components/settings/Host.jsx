@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { MachinePanel } from '../Machine.jsx';
 import { useStore, loadConfig } from '../../lib/store.js';
+import CodeText from './CodeText.jsx';
 import { useT } from '../../lib/i18n.js';
 import { confirmDialog } from '../../lib/confirm.js';
 import { toast, toastError } from '../../lib/toast.js';
@@ -346,7 +347,7 @@ export default function Host({ section = '' }) {
           <div className="flex w-full max-w-full flex-col items-end gap-1.5">
             <span className="max-w-full break-all font-mono text-xs text-fg" dir="ltr">
               <span className="text-fgdim">{t('host.ver.current')} </span>
-              {ver ? `v${ver.version} · ${ver.commit || '?'}${ver.branch ? ` · ${ver.branch}` : ''}` : '…'}
+              {ver ? `v${ver.version}${ver.commit ? ` · ${ver.commit}` : ''}${ver.branch ? ` · ${ver.branch}` : ''}` : '…'}
             </span>
             {ver && !st?.docker && (
               <span className="max-w-full break-all font-mono text-xs text-fg" dir="ltr">
@@ -377,7 +378,7 @@ export default function Host({ section = '' }) {
                   {dirtyList.slice(0, 20).map((f) => <li key={f}>{f}</li>)}
                   {dirtyList.length > 20 && <li>… +{dirtyList.length - 20}</li>}
                 </ul>
-                <div className="text-fgdim">{t('host.ver.dirty.how')}</div>
+                <div className="text-fgdim"><CodeText text={t('host.ver.dirty.how')} /></div>
               </div>
             )}
             {ver?.sharedBase === false && (
@@ -410,7 +411,7 @@ export default function Host({ section = '' }) {
             {hasLog && <a href="#/settings/host/upgrade-log" className="cursor-pointer text-xs text-fgdim underline coarse:min-h-11">{t('host.log')}</a>}
           </div>
         </Field>
-        <Field label={t('host.cli')} hint={t('host.cli.hint')} wrap>
+        <Field label={t('host.cli')} hint={<CodeText text={t('host.cli.hint')} />} wrap>
           <span className="flex flex-wrap items-center justify-end gap-2">
             <span className="font-mono text-xs text-fg" dir="ltr">{cli?.installed ? t('host.cli.installed', { v: cli.installed }) : '…'}</span>
             {cli?.updateAvailable
@@ -421,7 +422,7 @@ export default function Host({ section = '' }) {
             )}
           </span>
         </Field>
-        <Field label={t('host.codexCli')} hint={t('host.codexCli.hint')} wrap>
+        <Field label={t('host.codexCli')} hint={<CodeText text={t('host.codexCli.hint')} />} wrap>
           <span className="flex flex-wrap items-center justify-end gap-2">
             <span className="font-mono text-xs text-fg" dir="ltr">{!cx ? '…' : cx.installed ? t('host.cli.installed', { v: cx.installed }) : t('host.codexCli.missing')}</span>
             {cx?.updateAvailable
@@ -485,7 +486,7 @@ export default function Host({ section = '' }) {
 
       <Advanced section={section} ids={advIds}>
         <Section id="cli-details" title={t('settings.host.cliDetails')}>
-          <Field label={t('host.cli')} hint={t('host.cli.hint')} wrap>
+          <Field label={t('host.cli')} hint={<CodeText text={t('host.cli.hint')} />} wrap>
             <div className="flex flex-col items-end gap-1.5">
               <span className="flex items-center gap-2 text-xs text-fgdim">
                 {cli?.checkError ? <span className="text-err">{t('host.cli.checkError', { error: cli.checkError })}</span> : cli?.checkedAt ? t('host.cli.checkedAt', { when: relTime(cli.checkedAt) }) : cli ? t('host.cli.unknown') : ''}

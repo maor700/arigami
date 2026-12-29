@@ -40,7 +40,7 @@ export default function ChatTextSize() {
             value={px}
             onChange={(e) => set(Number(e.target.value))}
             aria-label={t('settings.fontSize.slider')}
-            className="w-28 cursor-pointer accent-[var(--color-brand)]"
+            className="w-28 coarse:h-11 coarse:w-36 cursor-pointer accent-[var(--color-brand)]"
           />
           <Button type="button" aria-label={t('settings.fontSize.larger')} onClick={() => set(stepChatText(px, 'up'))} disabled={px >= CHAT_TEXT.max}><span dir="ltr">A+</span></Button>
           <span className="min-w-10 text-center text-sm tabular-nums text-fg" dir="ltr">{px}px</span>

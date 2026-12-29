@@ -37,6 +37,7 @@ function useStable(handlers) {
 export default function Rail({
   sessions,
   selectedId,
+  onScreenId,
   agentOpen,
   onSelect,
   onNew,
@@ -123,7 +124,7 @@ export default function Rail({
 
   const waits = inOrder(layout).filter(needsOwner).length;
   const next = () => {
-    const s = nextWaiting({ sessions, folders, sections }, selectedRow);
+    const s = nextWaiting({ sessions, folders, sections }, onScreenId);
     if (s) onSelect(s.id);
   };
 

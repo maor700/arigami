@@ -150,7 +150,7 @@ function ActionCardView({ props: { sessionId, action } }) {
           onClick={dismiss}
           title={t('chat.dismissNoneTitle')}
           aria-label={t('chat.dismiss')}
-          className={`cursor-pointer rounded px-1.5 text-[13px] leading-none ${ACCENT.dim} hover:text-[var(--term-accent-strong)] disabled:opacity-40`}
+          className={`cursor-pointer rounded px-1.5 text-[13px] leading-none coarse:-my-3 coarse:-me-2 coarse:size-11 ${ACCENT.dim} hover:text-[var(--term-accent-strong)] disabled:opacity-40`}
         >
           <Icon icon={faXmark} />
         </button>

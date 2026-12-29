@@ -12,9 +12,10 @@
 #   xinput.py drag X1 Y1 X2 Y2        # press at 1, move in steps, release at 2
 #   xinput.py scroll X Y DY           # wheel at X,Y: DY>0 scrolls down, DY<0 up (|DY| ticks)
 #   xinput.py key  NAME[+NAME...]     # e.g. Return, Tab, Escape, ctrl+l, ctrl+a, alt+F4
-#   xinput.py type TEXT               # printable ASCII only (URLs, one-time device
-#                                     # codes). NEVER passwords / 2FA / OTP — those are
-#                                     # the human's (request_screen). Non-ASCII → error 3.
+#   xinput.py type TEXT               # any printable text, newline and tab (URLs, one-time
+#                                     # device codes). NEVER passwords / 2FA / OTP — those are
+#                                     # the human's (request_screen). Text that cannot be typed
+#                                     # → error 3 before a key goes out.
 #   xinput.py type-secret             # HOST ONLY (sign_in's vault fill): the value comes on stdin, never argv
 #                                     # (argv shows in `ps`), is checked whole before a key goes out, and no error
 #                                     # ever names a character of it.
@@ -26,6 +27,7 @@ import ctypes.util
 import os
 import sys
 import time
+import unicodedata
 
 MODS = {
     'ctrl': 'Control_L', 'control': 'Control_L',
@@ -63,6 +65,11 @@ def libs():
     X.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     X.XKeycodeToKeysym.restype = ctypes.c_ulong
     X.XKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int]
+    X.XDisplayKeycodes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+    X.XGetKeyboardMapping.restype = ctypes.POINTER(ctypes.c_ulong)
+    X.XGetKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    X.XChangeKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ulong), ctypes.c_int]
+    X.XFree.argtypes = [ctypes.c_void_p]
     X.XDefaultScreen.argtypes = [ctypes.c_void_p]
     X.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
     X.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -166,17 +173,31 @@ class Driver:
             self._press(mkc, False)
         time.sleep(0.03)
 
-    def type(self, text):
+    def _spare_keycodes(self):
+        """The keycodes with no symbol, and how many symbols the keymap has for each keycode."""
+        lo, hi, per = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        self.X.XDisplayKeycodes(self.d, ctypes.byref(lo), ctypes.byref(hi))
+        count = hi.value - lo.value + 1
+        syms = self.X.XGetKeyboardMapping(self.d, lo.value, count, ctypes.byref(per))
+        n = per.value
+        spare = [lo.value + k for k in range(count) if not any(syms[k * n + c] for c in range(n))]
+        self.X.XFree(syms)
+        return spare, n
+
+    def _map(self, codes, keysym, per):
+        for kc, ch in codes:
+            row = (ctypes.c_ulong * per)(*([keysym(ch)] * per))
+            self.X.XChangeKeyboardMapping(self.d, kc, per, row, 1)
+        self.X.XSync(self.d, 0)
+        # An app reads the new keymap when it gets the change, not when the key arrives.
+        time.sleep(0.15)
+
+    def _chars(self, text, extra):
         for ch in text:
-            if ch == '\n':
-                self.key('Return'); continue
-            if ch == '\t':
-                self.key('Tab'); continue
-            if not (0x20 <= ord(ch) <= 0x7e):
-                die(f'unsupported character {ch!r} — only printable ASCII can be typed', 3)
-            kc, need_shift = self._keycode(ord(ch))
-            if not kc:
-                die(f'character {ch!r} is not on the keymap', 3)
+            if ch in '\n\t':
+                self.key('Return' if ch == '\n' else 'Tab')
+                continue
+            kc, need_shift = (extra[ch], False) if ch in extra else self._keycode(ord(ch))
             if need_shift:
                 skc = self.X.XKeysymToKeycode(self.d, self.X.XStringToKeysym(b'Shift_L'))
                 self._press(skc, True)
@@ -186,6 +207,37 @@ class Driver:
                 self._press(skc, False)
             time.sleep(0.015)
 
+    def type(self, text):
+        text = text.replace('\r\n', '\n')
+        for ch in text:
+            if not ch.isprintable() and ch not in '\n\t' and unicodedata.category(ch) != 'Cf':
+                die(f'character {ch!r} cannot be typed, so nothing was typed', 3)
+        # A character that the keymap does not have borrows a spare key. The key is empty again at the end.
+        missing = {ch for ch in text if ch not in '\n\t' and not (ord(ch) <= 0x7e and self._keycode(ord(ch))[0])}
+        if not missing:
+            return self._chars(text, {})
+        spare, per = self._spare_keycodes()
+        if not spare:
+            die('the keymap has no spare key for this text, so nothing was typed', 3)
+        rest = text
+        while rest:
+            here, end = [], 0
+            while end < len(rest):
+                ch = rest[end]
+                if ch in missing and ch not in here:
+                    if len(here) == len(spare):
+                        break
+                    here.append(ch)
+                end += 1
+            codes = list(zip(spare, here))
+            try:
+                self._map(codes, lambda ch: ord(ch) if ord(ch) <= 0xff else 0x01000000 | ord(ch), per)
+                self._chars(rest[:end], {ch: kc for kc, ch in codes})
+                self.X.XSync(self.d, 0)
+                time.sleep(0.15)
+            finally:
+                self._map(codes, lambda ch: 0, per)
+            rest = rest[end:]
 
     def type_secret(self, value):
         # every character first: nothing is typed when one of them cannot be, and the error names none

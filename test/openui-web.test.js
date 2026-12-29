@@ -159,6 +159,7 @@ test('stats, bar chart, line chart, table and markdown render with our component
   expect(b.host.querySelectorAll('svg circle').length).toBe(6);
   const table = b.host.querySelector('table');
   expect(table.getAttribute('dir')).toBe('rtl');
+  expect(table.parentElement.getAttribute('dir')).toBe('rtl'); // the scroll box opens on the first column
   expect(table.querySelectorAll('th').length).toBe(3);
   expect(table.querySelectorAll('tbody tr').length).toBe(3);
   expect(b.host.querySelector('.md strong').textContent).toBe('מסקנה:');

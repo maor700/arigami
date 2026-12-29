@@ -69,6 +69,7 @@ export const strings = {
   'ext.remove.body': 'The directory is deleted. Its settings are kept, so reinstalling restores them.',
   'ext.remove.confirm': 'Remove',
   'ext.removed': '“{name}” removed',
+  'ext.tabGone': 'The extension of this tab was removed.',
 
   // add
   'ext.add': 'Add an extension',

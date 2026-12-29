@@ -59,6 +59,7 @@ export const strings = {
   'screen.typeIntoHint': 'Cmd/Ctrl+C and Cmd/Ctrl+V now work between your computer and this screen. The field below is still here for typing text in one go (Enter also presses Enter).',
   'screen.copyFailed': 'Could not copy from the remote screen: {error}',
   'screen.pasteFailed': 'Could not paste into the remote screen: {error}',
+  'screen.typeFailed': 'Could not type the text: {error}',
   'screen.typeSend': 'Type it',
   'screen.cancelRequest': 'Cancel',
   'screen.cancelRequestHint': 'Cancel this request — the agent continues without you taking over',
@@ -280,6 +281,7 @@ export const strings = {
 
   // --- DiffView ---
   'chat.addCommentLine': 'Add a comment on this line',
+  'chat.tapLineNumber': 'Tap a line number to add a comment.',
   'chat.commentOnLine': 'Comment on {label}…',
   'chat.selectFileDiff': 'Select a file to view its diff.',
   'chat.binaryNoDiff': 'Binary file — no text diff.',

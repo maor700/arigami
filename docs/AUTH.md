@@ -61,8 +61,22 @@ Rules enforced at boot (exit 2 otherwise):
 
 `bind` defaults to `127.0.0.1`. Reaching the host from other devices goes
 through something that forwards to loopback — `tailscale serve` (Settings →
-Remote access does this for you), or Caddy (C2). Direct `http://<lan-ip>:3099`
+Connections → Phone and remote access does this for you), or Caddy (C2). Direct `http://<lan-ip>:3099`
 needs `ARIGAMI_BIND=0.0.0.0` *and* auth on.
+
+### On a phone
+
+1. Install Tailscale on the computer that runs Arigami, and sign in.
+2. Install Tailscale on the phone, and sign in with the same account.
+3. In Settings → Connections → Phone and remote access, turn on the address.
+   Scan the QR code with the phone.
+4. The phone asks for a pairing code. Issue one in Settings → Host → Users &
+   access.
+
+Push notifications need this `https` address. On iPhone and iPad they also need
+the installed app: in Safari tap Share → Add to Home Screen, open Arigami from
+the new icon, then turn on Settings → Connections → Push notifications. The
+installed app has its own sign-in, so it can ask for a new pairing code.
 
 ### OIDC
 

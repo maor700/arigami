@@ -14,5 +14,5 @@ export function escInterruptStep(armed, sessionId, now) {
 
 /** An open menu / popover / dialog / lightbox anywhere — Esc belongs to it. */
 export function overlayOpen(doc = document) {
-  return !!doc.querySelector('[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-lightbox]');
+  return !!doc.querySelector('[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-lightbox],[data-screen-modal]');
 }

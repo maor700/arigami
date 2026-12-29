@@ -1,13 +1,14 @@
 // "Find a setting" — a jump list for the common settings that live in different
-// pages (theme, language, text size, accent, notifications, voice, memory…).
-// Typing filters a small index by the translated name plus English keywords;
-// picking one goes to #/settings/<page>/<section>, which scrolls to it (and
+// pages (theme, language, text size, accent, notifications, voice, memory…),
+// and for the pages themselves. Typing filters a small index: every typed word
+// must be in the translated name, the translated keywords (`settings.find.kw.<key>`)
+// or the English keywords. Picking one goes to #/settings/<page>/<section>, which scrolls to it (and
 // opens the Advanced drawer when the section lives in one).
 import { useId, useState } from 'react';
 import { SearchIcon } from 'lucide-react';
 import { useT } from '../../lib/i18n.js';
 
-// [i18n key of the setting's own name, page, section, extra keywords]
+// [i18n key of the setting's own name, page, section ('' = the page itself), extra keywords]
 export const SETTINGS_INDEX = [
   ['settings.theme', 'appearance', 'chrome', 'dark light mode system appearance'],
   ['rail.chatTheme', 'appearance', 'chrome', 'chat theme dark light terminal'],
@@ -15,7 +16,8 @@ export const SETTINGS_INDEX = [
   ['settings.uiScale', 'appearance', 'chrome', 'interface size zoom large small'],
   ['settings.fontSize', 'appearance', 'chrome', 'chat text size font bigger smaller'],
   ['settings.accent', 'appearance', 'chrome', 'colour color brand'],
-  ['settings.pushTitle', 'connections', 'notifications', 'notifications push alerts browser'],
+  ['remote.title', 'connections', 'remote', 'remote access phone mobile iphone android tailscale vpn tunnel https outside network qr'],
+  ['settings.pushTitle', 'connections', 'notifications', 'notifications push alerts browser iphone home screen'],
   ['settings.notify.whatsapp', 'connections', 'notifications', 'whatsapp jid notify target owner number'],
   ['chrome.voice.section', 'appearance', 'voice', 'voice microphone dictation hotkey'],
   ['memory.title', 'appearance', 'memory', 'memory learning brain'],
@@ -30,14 +32,21 @@ export const SETTINGS_INDEX = [
   ['settings.connections.channels', 'connections', 'channels', 'whatsapp slack channels'],
   ['host.backup', 'host', 'backup', 'backup restore export'],
   ['machine.title', 'host', 'resources', 'machine resources cpu memory disk'],
+  ['auth.settings.title', 'host', 'users', 'users access pairing pair code device invite sign in login'],
+  ['settings.danger', 'host', 'danger', 'reset clear preferences'],
+  ['settings.cat.permissions', 'permissions', '', 'permission permissions sandbox security bypass approve allow block ask tools network folders profile'],
+  ['settings.cat.extensions', 'extensions', '', 'extension extensions plugin plugins add-on tab install'],
+  ['settings.cat.host', 'host', '', 'host server version update upgrade restart'],
+  ['settings.cat.connections', 'connections', '', 'connection connections integrations mcp composio gmail slack linear github'],
 ];
 
 export function findSettings(query, t, index = SETTINGS_INDEX) {
-  const q = String(query || '').trim().toLowerCase();
-  if (!q) return [];
+  const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const local = (key) => { const id = `settings.find.kw.${key}`; const s = t(id); return s === id ? '' : s; };
   return index
-    .map(([key, cat, section, kw]) => ({ key, cat, section, label: t(key), hay: `${t(key)} ${kw}`.toLowerCase() }))
-    .filter((e) => e.hay.includes(q))
+    .map(([key, cat, section, kw]) => ({ key, cat, section, label: t(key), hay: `${t(key)} ${local(key)} ${kw}`.toLowerCase() }))
+    .filter((e) => words.every((w) => e.hay.includes(w)))
     .slice(0, 6);
 }
 
@@ -66,12 +75,12 @@ export default function SettingsFind() {
           {results.map((r) => (
             <li key={r.key}>
               <a
-                href={`#/settings/${r.cat}/${r.section}`}
+                href={`#/settings/${r.cat}${r.section ? `/${r.section}` : ''}`}
                 onClick={() => setQ('')}
                 className="flex min-h-8 items-center justify-between gap-2 px-3 py-1.5 text-sm text-foreground no-underline hover:bg-muted focus-visible:bg-muted coarse:min-h-11"
               >
                 <span className="min-w-0 truncate">{r.label}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{t(`settings.cat.${r.cat}`)}</span>
+                {r.section && <span className="shrink-0 text-xs text-muted-foreground">{t(`settings.cat.${r.cat}`)}</span>}
               </a>
             </li>
           ))}

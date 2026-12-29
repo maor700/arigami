@@ -8,7 +8,7 @@ session's **own** desktop (a private Xvfb, see `server/lib/screen-driver-x11.ts`
 |---|---|
 | `desktop_screenshot` | A **fresh** frame of the session's desktop, returned as an IMAGE (plus `width`, `height`, and a `file` path). Coordinates in the image are screen pixels — what the pointer tool takes. |
 | `desktop_pointer` | `move` / `click` / `double_click` / `right_click` / `middle_click` / `drag` (x,y → x2,y2) / `scroll` (dy wheel ticks) at screen coordinates. |
-| `desktop_keyboard` | `text` (printable ASCII) or `key` (a key or combo: `Return`, `ctrl+l`, `alt+F4`) into whatever has focus. |
+| `desktop_keyboard` | `text` (any printable text) or `key` (a key or combo: `Return`, `ctrl+l`, `alt+F4`) into whatever has focus. |
 | `desktop_launch` / `desktop_quit` | Start a program on that desktop **detached** (it outlives the call), stop one you started. |
 
 Passwords, 2FA and OTP codes are never typed by the agent — that is `request_screen` (the human types).

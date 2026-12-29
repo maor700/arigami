@@ -5509,6 +5509,8 @@ export async function handle(
         ...pub,
         effectiveDefaultEngine: defaultEngine(), // what a new session really gets: a host with only Codex connected defaults to Codex
         version: VERSION,
+        editor: process.platform === 'darwin' || !!which('code'), // false: "Open in VS Code" has nothing to open
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, // cron expressions run by this clock
         auth: { ...authCfg, oidc: authCfg?.oidc ? oidcPub : undefined },
         ...auth.publicInfo(),
         screen: { ...screenPub, hasVncPassword: !!vncPassword },
@@ -9559,6 +9561,7 @@ export async function handle(
           : isWin
             ? ['cmd', '/c', codeBin || 'code', dir]
             : ['code', dir];
+      if (process.platform !== 'darwin' && !which('code')) return json(res, { error: 'the `code` command of VS Code is not installed on the computer that runs Arigami' }, 409);
       try {
         const proc = Bun.spawn(cmd, { stdout: 'ignore', stderr: 'pipe' });
         const code = await proc.exited;

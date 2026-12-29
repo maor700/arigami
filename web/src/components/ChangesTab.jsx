@@ -5,6 +5,7 @@ import {
   MessageSquareIcon, MoreHorizontalIcon, RotateCwIcon, ScaleIcon, ShrinkIcon, TriangleAlertIcon, WandSparklesIcon, XIcon,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { useBackLayer } from '../lib/backLayer.js';
 import { useStore, changesExplanationsOf, ensureChangesExplanations } from '../lib/store.js';
 import { explanationsKey } from '../lib/resume.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
@@ -302,7 +303,7 @@ function ReviewBar({ count, onSubmit, mode, desktop, side, mergeReady, approval 
   // that expands the full controls. Reclaims the footer's vertical space while reading.
   if (!full) {
     return (
-      <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-3 py-1.5" data-review-bar="collapsed">
+      <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-3 py-1.5 low:py-0" data-review-bar="collapsed">
         <span className="text-xs text-muted-foreground tabular-nums">{pending}</span>
         <Button size="sm" className="ms-auto" onClick={() => setExpanded(true)}>
           {t('chat.review')} <ChevronUpIcon className="size-3.5" />
@@ -386,7 +387,7 @@ function ChangesMenu({ desktop, side, noWorktree, expl, hasReview, explaining, r
             <RotateCwIcon /> {loading ? t('chat.refreshingMenu') : t('chat.refreshCap')}
           </DropdownMenuItem>
         )}
-        {(desktop || side) && !noWorktree && (
+        {(desktop || side) && !noWorktree && onOpenEditor && (
           <DropdownMenuItem disabled={opening} onSelect={onOpenEditor}>
             <ExternalLinkIcon className="rtl:-scale-x-100" /> {opening ? t('chat.opening') : t('chat.openInVsCode')}
           </DropdownMenuItem>
@@ -641,6 +642,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   };
   // Open the session's worktree in the local desktop editor (VS Code).
   const [opening, setOpening] = useState(false);
+  const hasEditor = useStore().config?.editor !== false;
   const openEditor = async () => {
     setOpening(true);
     const confirm = (dir) => confirmDialog({
@@ -801,7 +803,9 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   const nextFile = fileIdx >= 0 && fileIdx < files.length - 1 ? files[fileIdx + 1] : null;
   // Mobile file-view fullscreen: lift the detail column into a fixed overlay
   // that covers the app chrome so the diff gets the whole screen.
-  const fsActive = fullscreen && !desktop && !curFeature && !!selected && !guide;
+  const fileOpen = !curFeature && !!selected && !guide;
+  const fsActive = fullscreen && !desktop && fileOpen;
+  useBackLayer(fsActive && active, () => setFullscreen(false));
 
   // Modes: Work (this session's base..HEAD + working tree), Uncommitted (HEAD),
   // or PR (merge-base comparison). Work only exists for a host-managed child
@@ -972,7 +976,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
 
   return (
     <div className="@container/changes flex min-h-0 flex-1 flex-col bg-background" data-changes-tab={side ? 'side' : ''}>
-      <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-background ${side ? 'px-2 py-1.5 @min-[28rem]/changes:flex-nowrap' : 'px-3 py-2'}`}>
+      <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-background ${side ? 'px-2 py-1.5 @min-[28rem]/changes:flex-nowrap' : 'px-3 py-2 low:py-0.5'}`}>
         {!side && <h2 className="me-1 text-base font-semibold text-foreground">{t('chat.changes')}</h2>}
         {!side && !noWorktree && history.length > 1 && (
           <span className="flex items-center" title={t('chat.navViewedFiles')}>
@@ -1066,7 +1070,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
               </Tip>
               {/* QA round 1: the editor action is a visible button again (it was behind "⋯"
                   next to its visible neighbours); the desktop "⋯" menu held nothing else */}
-              {!noWorktree && (
+              {!noWorktree && hasEditor && (
                 <Tip label={t('chat.openInVsCode')}>
                   <Button variant="outline" size="sm" onClick={openEditor} disabled={opening} data-action="open-editor">
                     <ExternalLinkIcon className="size-3.5 rtl:-scale-x-100" /> {opening ? t('chat.opening') : t('chat.openInVsCodeShort')}
@@ -1077,7 +1081,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
           ) : (
             <ChangesMenu
               side={side}
-              onOpenEditor={openEditor}
+              onOpenEditor={hasEditor ? openEditor : null}
               opening={opening}
               noWorktree={noWorktree}
               expl={expl}
@@ -1166,7 +1170,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
                 <button
                   type="button"
                   onClick={() => setListOpen(true)}
-                  className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 border-b border-border bg-background px-3 text-start text-sm"
+                  className={`flex min-h-11 shrink-0 cursor-pointer items-center gap-2 border-b border-border bg-background px-3 text-start text-sm ${fileOpen ? 'low:hidden' : ''}`}
                   data-files-toggle=""
                 >
                   <span className="font-medium text-foreground tabular-nums">{t('chat.files')} · {files.length}</span>
@@ -1252,7 +1256,10 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
                 </div>
               ) : (
                 <>
-                  <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-3 py-1" data-file-bar="">
+                  <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-3 py-1 low:py-0" data-file-bar="">
+                    {!desktop && !side && !fullscreen && (
+                      <Button variant="ghost" size="sm" className="hidden tabular-nums low:inline-flex" onClick={() => setListOpen(true)}>{t('chat.files')} · {files.length}</Button>
+                    )}
                     {fromFeature && (
                       <Tip label={t('chat.backToFeature', { title: fromFeature.title })}>
                         <Button variant="outline" size="xs" onClick={() => go(-1)} className="max-w-40">

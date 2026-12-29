@@ -4,6 +4,7 @@ import { CHANGES_TAB_ID, resolveTabs } from '../components/session/tabs.js';
 import { pinTab, setSide } from './side.js';
 import { getState, openScreenRequest, openScreenTakeover } from './store.js';
 import { toastError } from './toast.js';
+import { isWide } from './useMedia.js';
 
 const send = (type, detail) => window.dispatchEvent(new CustomEvent(type, { detail }));
 export const goToSession = (id) => send('host:select-session', { id });
@@ -18,8 +19,6 @@ export function goToSessionTab(session, tabId) {
   setTimeout(() => goToTab(session.id, tabId), MOUNT_MS);
 }
 
-const wide = () => typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(min-width: 768px)').matches;
-
 /** Opens one helper's conversation (server/lib/subagents.ts): beside the chat on a wide screen, as a tab on a phone. */
 export async function openHelper(session, id) {
   let tab;
@@ -28,7 +27,7 @@ export async function openHelper(session, id) {
   } catch (e) {
     return void toastError(e);
   }
-  if (!wide()) {
+  if (!isWide()) {
     setSide({ sheet: false });
     return goToSessionTab(session, tab.id);
   }

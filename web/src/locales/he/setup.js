@@ -97,6 +97,7 @@ export const strings = {
   'setup.token.label': 'טוקן',
   'setup.token.save': 'שמור טוקן',
   'setup.token.saving': 'מאמת…',
+  'setup.token.gitStore': 'הטוקן נשמר כטקסט גלוי בקובץ ‎~/.git-credentials‎ במחשב שמריץ את Arigami. מעכשיו Git במחשב הזה ישמור שם גם כל סיסמה למאגר שיקלידו בו. הסרה של Arigami לא מבטלת את זה.',
   'setup.token.placeholder.claude': 'sk-ant-oat… (claude setup-token) או sk-ant-api…',
   'setup.token.placeholder.codex': 'מפתח OpenAI API ‏(sk-…)',
   'setup.token.placeholder.git': 'ghp_… / github_pat_…',

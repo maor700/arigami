@@ -62,11 +62,11 @@ test('hiddenInSimple: activity folds, the conversation and anything needing the 
     { kind: 'result', subtype: 'success' },
     { kind: 'system', text: 'session restarted' },
     { kind: 'action-auto' },
-    { kind: 'delegated' },
     { kind: 'agent-adopt' },
   ];
   for (const e of folded) expect(hiddenInSimple(e)).toBe(true);
   const kept = [
+    { kind: 'delegated' },
     { kind: 'user', text: 'hi' },
     { kind: 'assistant-text', text: 'done.' },
     { kind: 'assistant', text: 'done.' },

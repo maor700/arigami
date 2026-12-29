@@ -79,6 +79,7 @@ export const strings = {
   'rail.clickPreviewItem': 'לחצו לפרטים',
   'rail.dragToReorder': 'גררו כדי לסדר מחדש',
   'rail.fromX': 'מאת: {x}',
+  'rail.pendingManual': 'ידני',
   'rail.startNow': 'התחל עכשיו',
   'rail.dismiss': 'דחייה',
   'rail.couldntSetConcurrency': 'הגדרת מקביליות נכשלה: {msg}',

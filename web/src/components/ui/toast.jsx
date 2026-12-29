@@ -1,6 +1,8 @@
+import { useLayoutEffect, useState } from 'react';
 import { XIcon } from 'lucide-react';
 import { useToasts, dismissToast } from '../../lib/toast.js';
 import { useT } from '../../lib/i18n.js';
+import { useIsDesktop } from '../../lib/useMedia.js';
 import { cn } from '../../lib/utils.js';
 import { Button } from './button.jsx';
 import { StatusDot } from './badge.jsx';
@@ -45,13 +47,34 @@ export function ToastView({ toast, dismissLabel, onDismiss = dismissToast, class
   );
 }
 
+const BAR = '[data-composer-footer], [data-review-bar], [data-screen-type]';
+
+// On a phone the stack is as wide as the screen, so it sits above the bar with the text field and Send, not on it.
+function useAboveBar(count) {
+  const wide = useIsDesktop();
+  const [bottom, setBottom] = useState(null);
+  useLayoutEffect(() => {
+    if (wide || !count) return setBottom(null);
+    const measure = () => {
+      const tops = [...document.querySelectorAll(BAR)].filter((el) => !el.closest('[inert]')).map((el) => el.getBoundingClientRect()).filter((r) => r.height).map((r) => r.top);
+      setBottom(tops.length ? Math.round(window.innerHeight - Math.min(...tops)) + 8 : null);
+    };
+    measure();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', measure);
+    return () => vv?.removeEventListener('resize', measure);
+  }, [wide, count]);
+  return bottom == null ? undefined : { bottom };
+}
+
 export function Toaster() {
   const t = useT();
   const toasts = useToasts();
+  const place = useAboveBar(toasts.length);
   if (!toasts.length) return null;
   const dismissLabel = t('dialogs.dismiss');
   return (
-    <div className="fixed bottom-4 left-4 z-[80] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite" aria-atomic="false">
+    <div className="fixed bottom-4 left-4 z-[80] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2" style={place} aria-live="polite" aria-atomic="false">
       {toasts.map((x) => (
         <ToastView key={x.id} toast={x} dismissLabel={dismissLabel} />
       ))}

@@ -59,6 +59,7 @@ export default function TokenStep({ capability, manual, onDone, onCancel, placeh
         aria-label={fields ? fields.find((f) => f.name === 'token')?.label || t('setup.token.label') : t('setup.token.label')}
         onKeyDown={(e) => e.key === 'Enter' && complete && save()}
       />
+      {fam === 'git' && <p data-token-where="" className="text-xs leading-relaxed text-fgdim">{t('setup.token.gitStore')}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={BTN} disabled={busy || !complete} onClick={save}>
           {busy ? t('setup.token.saving') : t('setup.token.save')}

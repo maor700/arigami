@@ -69,6 +69,7 @@ export const strings = {
   'ext.remove.body': 'התיקייה נמחקת. ההגדרות נשמרות, כך שהתקנה חוזרת מחזירה אותן.',
   'ext.remove.confirm': 'הסר',
   'ext.removed': '“{name}” הוסרה',
+  'ext.tabGone': 'ההרחבה של הלשונית הזו הוסרה.',
 
   // הוספה
   'ext.add': 'הוספת הרחבה',

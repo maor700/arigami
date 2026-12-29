@@ -88,7 +88,8 @@ function HunkRow({ text }) {
   return <div dir="ltr" className="border-y border-border/50 bg-[var(--diff-hunk-bg)] px-3 py-0.5 text-start font-mono text-2xs text-muted-foreground">{text || '⋯'}</div>;
 }
 
-// The "+" add-comment affordance, shown on row hover (always on touch). Code
+// The "+" add-comment affordance, shown on row hover. On touch the line number is
+// the button: this one lies over it with nothing drawn, and is as high as the row. Code
 // rows are forced LTR, so the physical `left` is the gutter side in both
 // directions.
 function AddBtn({ onClick }) {
@@ -99,9 +100,9 @@ function AddBtn({ onClick }) {
       onClick={onClick}
       title={t('chat.addCommentLine')}
       aria-label={t('chat.addCommentLine')}
-      className="absolute left-1 top-1/2 z-10 hidden size-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm border border-border bg-card text-muted-foreground shadow-sm hover:bg-foreground hover:text-background focus-visible:flex group-hover:flex coarse:flex coarse:size-6 coarse:after:absolute coarse:after:-inset-[11px]"
+      className="absolute left-1 top-1/2 z-10 hidden size-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm border border-border bg-card text-muted-foreground shadow-sm hover:bg-foreground hover:text-background focus-visible:flex group-hover:flex coarse:inset-y-0 coarse:left-0 coarse:flex coarse:h-auto coarse:w-11 coarse:translate-y-0 coarse:border-0 coarse:bg-transparent coarse:shadow-none coarse:active:bg-foreground/15"
     >
-      <PlusIcon className="size-3" />
+      <PlusIcon className="size-3 coarse:hidden" />
     </button>
   );
 }
@@ -190,6 +191,7 @@ export function DiffView({ diff, mode = 'split', comments = [], onAddComment, co
   }
   const labelFor = (li) => lines.find((l) => l.li === li)?.label || `line ${li}`;
 
+  const TouchHint = onAddComment ? <div className="hidden border-b border-border/50 px-3 py-1 text-xs text-muted-foreground coarse:block">{t('chat.tapLineNumber')}</div> : null;
   const OrphanComments = orphans.length ? (
     <div className="border-b border-border/60 bg-muted/40 px-3 py-2">
       <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
@@ -206,6 +208,7 @@ export function DiffView({ diff, mode = 'split', comments = [], onAddComment, co
     const rows = toSplitRows(lines);
     return (
       <div className="diff-syntax min-w-0">
+        {TouchHint}
         {OrphanComments}
         {rows.map((r, i) => {
           if (r.hunk !== undefined) return <HunkRow key={i} text={r.hunk} />;
@@ -229,6 +232,7 @@ export function DiffView({ diff, mode = 'split', comments = [], onAddComment, co
 
   return (
     <div className="diff-syntax min-w-0">
+      {TouchHint}
       {OrphanComments}
       {lines.map((l, i) => {
         if (l.type === 'hunk') return <HunkRow key={i} text={l.text} />;

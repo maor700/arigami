@@ -1,6 +1,6 @@
 # Arigami — Triggers & the Pending Queue
 
-Design record (grill-me session 2026-06-30). Adds a third "From trigger" launcher
+Design record (grill-me session 2026-06-30). Adds a third "Scheduled & triggers" launcher
 tab, a server-side trigger producer, and a Pending-tasks queue with autoplay.
 
 The host stays an **unopinionated platform**: a trigger is a pure *producer* (it
@@ -288,7 +288,7 @@ POST   /__api/triggers/:id/run    → fire now (bypasses schedule + maxConcurren
 
 ### UI
 
-A sub-tab switch (`TriggerKindSwitch`) inside the existing "From trigger" tab
+A sub-tab switch (`TriggerKindSwitch`) inside the existing "Scheduled & triggers" tab
 — "Linear filter" (unchanged) / "Cron" (`CronSubPanel`, `Launcher.jsx`):
 new-job form (name, prompt, schedule kind+value, session mode, deliver,
 autonomous) + a list (enabled dot, schedule summary, last/next run, Run now,
