@@ -56,6 +56,10 @@ const DeleteDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'Delete
 const EditSessionDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'EditSessionDialog');
 const ViewFallback = () => <div className="min-h-0 flex-1" aria-busy="true" />;
 
+const WIZARD_KEY = 'arigami.wizardDismissed';
+const wizardDismissed = () => { try { return !!(localStorage.getItem(WIZARD_KEY) || sessionStorage.getItem(WIZARD_KEY)); } catch { return false; } };
+const dismissWizard = () => { try { localStorage.setItem(WIZARD_KEY, '1'); } catch { /* no storage */ } };
+
 // matchesHotkey (the "Cmd+Shift+V" parser) lives in lib/voice.js (VOICE2).
 
 // Next unused "scratch-N" name for an instant empty session.
@@ -344,7 +348,8 @@ function Cockpit() {
   const [wizardOpen, setWizardOpen] = useState(initial.wizard ? true : null);
   useEffect(() => {
     if (wizardOpen !== null || !storeState.auth) return; // only once signed in (a 401 here would sign us out)
-    if (sessionStorage.getItem('arigami.wizardDismissed')) { setWizardOpen(false); return; }
+    // An address that names a page wins over the first-run screens.
+    if (initial.view !== 'home' || wizardDismissed()) { setWizardOpen(false); return; }
     api.get('/onboarding/wizard').then((v) => {
       if (v?.done) { setWizardOpen(false); return; }
       // F8: minimal mode (the default) never opens the 8-step wizard — the
@@ -356,22 +361,31 @@ function Cockpit() {
   // F8: "Start" from the wizard/hero — one session in the empty workspace, then straight into it.
   const startFirstSession = async () => {
     const s = await api.post('/sessions', { title: t('setup.minimal.sessionTitle'), permissionMode: 'bypassPermissions' });
-    sessionStorage.setItem('arigami.wizardDismissed', '1');
-    setWizardOpen(false);
-    setSetupOpen(false);
+    dismissWizard();
     onCreated(s);
   };
-  const closeWizard = () => { sessionStorage.setItem('arigami.wizardDismissed', '1'); setWizardOpen(false); };
+  const closeWizard = () => { dismissWizard(); setWizardOpen(false); };
+  const wizardWasOpen = useRef(false);
+  useEffect(() => {
+    if (wizardWasOpen.current && !wizardOpen) dismissWizard();
+    wizardWasOpen.current = !!wizardOpen;
+  }, [wizardOpen]);
   const [dialog, setDialog] = useState(null); // null | {type:'archive'|'delete', session}
   const [addTabOpen, setAddTabOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false); // mobile drawer
   // B27: any navigation (row tap, hash change, deep link, ⌘K) closes the drawer.
   useEffect(() => { setRailOpen(false); }, [selectedId, settingsOpen, skillsOpen, brainOpen, agentOpen, setupOpen, launcher, previewTicket]);
-  // The machine modal opened from the drawer's footer: the drawer is a modal
-  // sheet too and would otherwise sit on top, swallowing every tap meant for
-  // Take control / close.
+  // The drawer and the overview sheet are modal: left open under the machine, they swallow every tap meant for it.
   const screenModalOpen = !!storeState.screen.modal;
-  useEffect(() => { if (screenModalOpen) setRailOpen(false); }, [screenModalOpen]);
+  useEffect(() => { if (screenModalOpen) { setRailOpen(false); setSide({ sheet: false }); } }, [screenModalOpen]);
+  // Pages cover each other in a fixed order (see `main` below), so a page that stays open can hide the one that was asked for.
+  const closePages = () => {
+    setSettingsOpen(false); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false);
+    setLauncher(null); setPreviewTicket(null); setRailOpen(false);
+    setWizardOpen((w) => (w === true ? false : w));
+  };
+  const showSession = (id) => { closePages(); setSelectedId(id); };
+  const showLauncher = (mode) => { closePages(); setLauncher({ mode }); };
   const rowLookOpen = useRowLookOpen();
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -416,8 +430,9 @@ function Cockpit() {
 
   // Open Settings on a category (and optionally scroll to a section).
   const openSettings = (cat = 'appearance', section = '', add = false) => {
+    closePages();
     setSettingsCat(cat); setSettingsSection(section); setSettingsAdd(add);
-    setSettingsOpen(true); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false); setLauncher(null); setRailOpen(false);
+    setSettingsOpen(true);
   };
 
   // URL ↔ state sync, with real browser history.
@@ -539,7 +554,7 @@ function Cockpit() {
   const cmd = useRef({});
   cmd.current = {
     sessions, active, selectedId, config,
-    setSelectedId, setLauncher, setSettingsOpen, setDialog, setAddTabOpen,
+    showSession, showLauncher, closePages, setLauncher, setSettingsOpen, setDialog, setAddTabOpen,
     setQuickSwitcherOpen, setShortcutsOpen, searchRef,
   };
   useEffect(() => {
@@ -554,9 +569,7 @@ function Cockpit() {
       if (!id) return;
       const dispatch = () => window.dispatchEvent(new CustomEvent('host:activate-tab', { detail: { sessionId: id, tabId } }));
       if (id !== C().selectedId) {
-        C().setSelectedId(id);
-        C().setLauncher(null);
-        C().setSettingsOpen(false);
+        C().showSession(id);
         setTimeout(dispatch, 60);
       } else {
         dispatch();
@@ -575,18 +588,18 @@ function Cockpit() {
       select_session: (a, ctx) => {
         const s = findSession(a.sessionId);
         if (!s) return;
-        C().setSelectedId(s.id); C().setLauncher(null); C().setSettingsOpen(false);
+        C().showSession(s.id);
         ctx.targetSessionId = s.id;
       },
       next_session: () => {
         const list = C().active; if (!list.length) return;
         const i = list.findIndex((s) => s.id === C().selectedId);
-        C().setSelectedId(list[(i + 1 + list.length) % list.length].id);
+        C().showSession(list[(i + 1 + list.length) % list.length].id);
       },
       prev_session: () => {
         const list = C().active; if (!list.length) return;
         const i = list.findIndex((s) => s.id === C().selectedId);
-        C().setSelectedId(list[(i - 1 + list.length) % list.length].id);
+        C().showSession(list[(i - 1 + list.length) % list.length].id);
       },
       new_session: async (a, ctx) => {
         const cfg = C().config;
@@ -594,9 +607,9 @@ function Cockpit() {
           title: scratchName(C().sessions),
           cwd: cfg?.reposDir || cfg?.defaultCwd || undefined,
         }).catch(() => null);
-        if (s?.id) { C().setSelectedId(s.id); C().setLauncher(null); ctx.targetSessionId = s.id; }
+        if (s?.id) { C().showSession(s.id); ctx.targetSessionId = s.id; }
       },
-      open_launcher: () => { C().setLauncher({ mode: 'ticket' }); },
+      open_launcher: () => { C().showLauncher('ticket'); },
       open_terminal: (a) => {
         const s = findSession(resolveId(a)); if (!s) return;
         goToTab(s.id, sessionTabId(s));
@@ -638,7 +651,7 @@ function Cockpit() {
         if (['auto', 'ltr', 'rtl'].includes(a.dir)) patch.dir = a.dir;
         if (Object.keys(patch).length) setTermOverride(id, patch);
       },
-      open_settings: () => { C().setSettingsOpen(true); C().setLauncher(null); },
+      open_settings: () => { C().closePages(); C().setSettingsOpen(true); },
       dismiss: () => { closeOverlays(); },
       interrupt: async (a) => {
         const id = resolveId(a); if (id) await interruptSession(id);
@@ -659,22 +672,22 @@ function Cockpit() {
   // D13: jump to the next session that waits for the owner, in the order of the list (rail/layout.js).
   // Reads the live store, so the keyboard handler and the palette share it.
   const goToNextNeedingMe = () => {
-    const s = nextWaiting(getState(), keyCtx.current.selected?.id);
+    const s = nextWaiting(getState(), keyCtx.current.onScreenId);
     if (!s) return false;
-    setSelectedId(s.id);
-    setLauncher(null);
-    setPreviewTicket(null);
-    setSettingsOpen(false);
-    setSkillsOpen(false);
-    setBrainOpen(false);
-    setAgentOpen(null);
-    setSetupOpen(false);
+    showSession(s.id);
     return true;
   };
 
+  // When a session is the main view its header carries the mobile hamburger, so
+  // the extra top bar would only duplicate the title — skip it there and keep
+  // the pixels for the chat. Every other view still gets it for drawer access.
+  const sessionIsMain =
+    !!selected && !settingsOpen && !skillsOpen && !brainOpen && !agentOpen && !setupOpen && !launcher && !previewTicket && !wizardOpen;
+  const onScreenId = sessionIsMain ? selected.id : null;
+
   // keyboard: '/' search, cmd+1..9 sessions, cmd+t tab popover, esc closes
   const keyCtx = useRef({});
-  keyCtx.current = { active, dialog, launcher, selected, settingsOpen, addTabOpen, railOpen, quickSwitcherOpen, shortcutsOpen, sessionCount: sessions.length };
+  keyCtx.current = { onScreenId, active, dialog, launcher, selected, settingsOpen, addTabOpen, railOpen, quickSwitcherOpen, shortcutsOpen, sessionCount: sessions.length };
   const escArm = useRef(null); // the first Esc of an Esc-Esc interrupt: {id, at, toast}
   const pttActive = useRef(false); // push-to-talk: recording while the hotkey is held
   useEffect(() => {
@@ -750,8 +763,7 @@ function Cockpit() {
           const i = list.findIndex((s) => s.id === ctx.selected?.id);
           const from = i < 0 ? 0 : i;
           const delta = e.key === 'ArrowUp' ? -1 : 1;
-          setSelectedId(list[(from + delta + list.length) % list.length].id);
-          setLauncher(null);
+          showSession(list[(from + delta + list.length) % list.length].id);
           return;
         }
         if (e.key.toLowerCase() === 'n') {
@@ -763,10 +775,7 @@ function Cockpit() {
               cwd: cfg?.reposDir || cfg?.defaultCwd || undefined,
             })
             .then((s) => {
-              if (s?.id) {
-                setSelectedId(s.id);
-                setLauncher(null);
-              }
+              if (s?.id) showSession(s.id);
             })
             .catch(() => {});
           return;
@@ -789,8 +798,7 @@ function Cockpit() {
           const target = ctx.active[idx];
           if (target) {
             e.preventDefault();
-            setSelectedId(target.id);
-            setLauncher(null);
+            showSession(target.id);
           }
           return;
         }
@@ -817,14 +825,7 @@ function Cockpit() {
   useEffect(() => {
     const onJump = (e) => {
       const id = e.detail?.id;
-      if (id && sessions.some((s) => s.id === id)) {
-        setSelectedId(id);
-        setLauncher(null);
-        setSettingsOpen(false);
-        setSkillsOpen(false);
-        setBrainOpen(false);
-        setSetupOpen(false);
-      }
+      if (id && sessions.some((s) => s.id === id)) showSession(id);
     };
     window.addEventListener('host:select-session', onJump);
     return () => window.removeEventListener('host:select-session', onJump);
@@ -838,10 +839,9 @@ function Cockpit() {
     if (!selectedId) return;
     const s = sessions.find((x) => x.id === selectedId);
     if (!s?.metadata?.agentHome || !s.metadata?.agent) return;
-    setSelectedId(null);
+    showSession(null);
     setAgentOpen(s.metadata.agent);
     setAgentTab('home');
-    setSettingsOpen(false); setSkillsOpen(false); setBrainOpen(false); setSetupOpen(false); setLauncher(null); setPreviewTicket(null);
   }, [selectedId, sessions]);
 
   // A4: open an agent page from anywhere (the /team panel).
@@ -850,10 +850,9 @@ function Cockpit() {
     const onOpen = (e) => {
       const slug = e.detail?.slug;
       if (!slug) return;
+      showSession(null);
       setAgentOpen(slug); setAgentTab(e.detail?.tab || 'home');
       setAgentDraftName(e.detail?.draftName || '');
-      setSelectedId(null);
-      setSettingsOpen(false); setSkillsOpen(false); setBrainOpen(false); setSetupOpen(false); setLauncher(null); setRailOpen(false);
     };
     window.addEventListener('host:open-agent', onOpen);
     return () => window.removeEventListener('host:open-agent', onOpen);
@@ -876,11 +875,7 @@ function Cockpit() {
   useEffect(() => {
     const onMessage = (e) => {
       if (e.data?.type === 'navigate-session' && e.data.sessionId) {
-        setSelectedId(e.data.sessionId);
-        setSettingsOpen(false);
-        setSkillsOpen(false);
-        setBrainOpen(false);
-        setSetupOpen(false);
+        showSession(e.data.sessionId);
         const eventId = e.data.eventId;
         // Wait for React to render, then scroll to the target event or bottom
         const tryScroll = (attempt = 0) => {
@@ -922,15 +917,15 @@ function Cockpit() {
   }, []);
 
   const onCreated = (session) => {
-    if (session?.id) setSelectedId(session.id);
-    setLauncher(null);
+    if (session?.id) showSession(session.id);
+    else setLauncher(null);
   };
 
   // ⌘K command-palette actions — everything reachable keyboard-only. Building
   // fresh each render is cheap and keeps `selected` current.
   const goToChanges = () => {
     if (!selected) return;
-    setSelectedId(selected.id);
+    showSession(selected.id);
     requestAnimationFrame(() =>
       window.dispatchEvent(new CustomEvent('host:activate-tab', { detail: { sessionId: selected.id, tabId: CHANGES_TAB_ID } })),
     );
@@ -939,14 +934,14 @@ function Cockpit() {
     { id: 'new-empty', label: t('chrome.palette.newEmpty'), keywords: t('chrome.palette.newEmpty.kw'), icon: Plus, run: () => {
       const cfg = getState().config;
       api.post('/sessions', { title: scratchName(getState().sessions), cwd: cfg?.reposDir || cfg?.defaultCwd || undefined })
-        .then((s) => { if (s?.id) { setSelectedId(s.id); setLauncher(null); } }).catch(() => {});
+        .then((s) => { if (s?.id) showSession(s.id); }).catch(() => {});
     } },
-    { id: 'new-ticket', label: t('chrome.palette.newTicket'), keywords: t('chrome.palette.newTicket.kw'), icon: Plus, run: () => setLauncher({ mode: 'ticket' }) },
+    { id: 'new-ticket', label: t('chrome.palette.newTicket'), keywords: t('chrome.palette.newTicket.kw'), icon: Plus, run: () => showLauncher('ticket') },
     { id: 'settings', label: t('chrome.palette.settings'), keywords: t('chrome.palette.settings.kw'), icon: SettingsIcon, run: () => setSettingsOpen(true) },
     { id: 'skills', label: t('chrome.palette.skills'), keywords: t('chrome.palette.skills.kw'), icon: Puzzle, run: () => setSkillsOpen(true) },
     { id: 'brain', label: t('chrome.palette.brain'), keywords: t('chrome.palette.brain.kw'), icon: Brain, run: () => setBrainOpen(true) },
     { id: 'accounts', label: t('chrome.palette.accounts'), keywords: t('chrome.palette.accounts.kw'), icon: CircleUser, run: () => openSettings('connections', 'claude') },
-    { id: 'setup', label: t('chrome.palette.setup'), keywords: t('chrome.palette.setup.kw'), icon: House, run: () => setSetupOpen(true) },
+    { id: 'setup', label: t('chrome.palette.setup'), keywords: t('chrome.palette.setup.kw'), icon: House, run: () => { closePages(); setSetupOpen(true); } },
     { id: 'shortcuts', label: t('chrome.palette.shortcuts'), keywords: t('chrome.palette.shortcuts.kw'), icon: CircleHelp, run: () => setShortcutsOpen(true) },
     { id: 'next-needs', label: t('chrome.palette.nextNeedsYou'), keywords: t('chrome.palette.nextNeedsYou.kw'), icon: Bell, shortcut: '⌘J', run: () => { goToNextNeedingMe(); } },
     { id: 'language', label: t('chrome.palette.language'), keywords: t('chrome.palette.language.kw'), icon: Languages, run: () => setPrefs({ language: currentLang() === 'he' ? 'en' : 'he' }) },
@@ -959,11 +954,6 @@ function Cockpit() {
     ] : []),
   ];
 
-  // When a session is the main view its header carries the mobile hamburger, so
-  // the extra top bar would only duplicate the title — skip it there and keep
-  // the pixels for the chat. Every other view still gets it for drawer access.
-  const sessionIsMain =
-    !!selected && !settingsOpen && !skillsOpen && !brainOpen && !agentOpen && !setupOpen && !launcher && !previewTicket;
   // AGENT-PAGE: the agent surface's one-row header hosts the hamburger too.
   const mainHasHamburger = sessionIsMain || (!!agentOpen && !settingsOpen && !skillsOpen && !brainOpen);
   // Top-bar label names the view you're IN, not the session you came from.
@@ -975,7 +965,7 @@ function Cockpit() {
         ? t('chrome.topbar.brain')
         : agentOpen
           ? t('agent.page.title')
-        : setupOpen
+        : setupOpen || wizardOpen
           ? t('chrome.topbar.setup')
           : launcher
             ? t('chrome.topbar.newSession')
@@ -996,7 +986,7 @@ function Cockpit() {
         draftName={agentDraftName}
         onTab={setAgentTab}
         onClose={() => setAgentOpen(null)}
-        onOpenSession={(id) => { setAgentOpen(null); setSelectedId(id); }}
+        onOpenSession={showSession}
         // UX2: create mode's POST succeeded — flip the surface into normal
         // (existing-agent) mode for the new slug, still on the persona
         // tab (its own "Open home" button is what lazily mints the home chat).
@@ -1006,7 +996,7 @@ function Cockpit() {
   } else if (wizardOpen) {
     main = <Wizard onDone={closeWizard} onExit={closeWizard} onStart={startFirstSession} />;
   } else if (setupOpen) {
-    main = <Setup onClose={() => setSetupOpen(false)} onCreated={(s) => { onCreated(s); setSetupOpen(false); }} onRunWizard={() => { setSetupOpen(false); sessionStorage.removeItem('arigami.wizardDismissed'); setWizardOpen(true); }} />;
+    main = <Setup onClose={() => setSetupOpen(false)} onCreated={(s) => { setSetupOpen(false); onCreated(s); }} onRunWizard={() => { setSetupOpen(false); setWizardOpen(true); }} />;
   } else if (launcher) {
     main = (
       <Launcher
@@ -1071,30 +1061,20 @@ function Cockpit() {
     <Rail
       sessions={sessions}
       selectedId={selected?.id}
+      onScreenId={onScreenId}
       agentOpen={agentOpen}
       isDesktop={isDesktop}
       onClose={() => setRailOpen(false)}
-      onSelect={(id) => {
-        setSelectedId(id);
-        setLauncher(null);
-        setPreviewTicket(null);
-        setSettingsOpen(false);
-        setSkillsOpen(false);
-        setBrainOpen(false);
-        setAgentOpen(null);
-        setSetupOpen(false);
-        setAddTabOpen(false);
-        setRailOpen(false);
-      }}
-      onNew={() => { setLauncher({ mode: 'ticket' }); setPreviewTicket(null); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false); setRailOpen(false); }}
+      onSelect={(id) => { showSession(id); setAddTabOpen(false); }}
+      onNew={() => showLauncher('ticket')}
       onOpenSettings={() => { setSettingsOpen(true); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false); setRailOpen(false); }}
       onOpenSkills={() => { setSkillsOpen(true); setSettingsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false); setRailOpen(false); }}
       onOpenBrain={() => { setBrainOpen(true); setSettingsOpen(false); setSkillsOpen(false); setSetupOpen(false); setRailOpen(false); }}
-      onOpenSetup={() => { setSetupOpen(true); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSettingsOpen(false); setLauncher(null); setRailOpen(false); }}
-      onPreviewTicket={(t) => { setPreviewTicket(t); setLauncher(null); setSettingsOpen(false); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false); setRailOpen(false); }}
-      onOpenTriggers={() => { setLauncher({ mode: 'trigger' }); setPreviewTicket(null); setSettingsOpen(false); setSkillsOpen(false); setBrainOpen(false); setAgentOpen(null); setSetupOpen(false); setRailOpen(false); }}
+      onOpenSetup={() => { closePages(); setSetupOpen(true); }}
+      onPreviewTicket={(id) => { closePages(); setPreviewTicket(id); }}
+      onOpenTriggers={() => showLauncher('trigger')}
       onOpenShortcuts={() => setShortcutsOpen(true)}
-      onOpenAgent={(slug, tab) => { setAgentOpen(slug); setAgentTab(tab || 'home'); setAgentDraftName(''); setSelectedId(null); setSettingsOpen(false); setSkillsOpen(false); setBrainOpen(false); setSetupOpen(false); setLauncher(null); setPreviewTicket(null); setRailOpen(false); }}
+      onOpenAgent={(slug, tab) => { showSession(null); setAgentOpen(slug); setAgentTab(tab || 'home'); setAgentDraftName(''); }}
       searchRef={searchRef}
       onArchive={(s) => setDialog({ type: 'archive', session: s })}
       onEdit={(s) => setDialog({ type: 'edit', session: s })}
@@ -1187,7 +1167,7 @@ function Cockpit() {
           selectedId={selectedId}
           actions={paletteActions}
           onSelect={(id) => {
-            setSelectedId(id);
+            showSession(id);
             setQuickSwitcherOpen(false);
           }}
           onClose={() => setQuickSwitcherOpen(false)}
