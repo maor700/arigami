@@ -387,7 +387,7 @@ function ChangesMenu({ desktop, side, noWorktree, expl, hasReview, explaining, r
             <RotateCwIcon /> {loading ? t('chat.refreshingMenu') : t('chat.refreshCap')}
           </DropdownMenuItem>
         )}
-        {(desktop || side) && !noWorktree && (
+        {(desktop || side) && !noWorktree && onOpenEditor && (
           <DropdownMenuItem disabled={opening} onSelect={onOpenEditor}>
             <ExternalLinkIcon className="rtl:-scale-x-100" /> {opening ? t('chat.opening') : t('chat.openInVsCode')}
           </DropdownMenuItem>
@@ -639,6 +639,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   };
   // Open the session's worktree in the local desktop editor (VS Code).
   const [opening, setOpening] = useState(false);
+  const hasEditor = useStore().config?.editor !== false;
   const openEditor = async () => {
     setOpening(true);
     const confirm = (dir) => confirmDialog({
@@ -1061,7 +1062,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
               </Tip>
               {/* QA round 1: the editor action is a visible button again (it was behind "⋯"
                   next to its visible neighbours); the desktop "⋯" menu held nothing else */}
-              {!noWorktree && (
+              {!noWorktree && hasEditor && (
                 <Tip label={t('chat.openInVsCode')}>
                   <Button variant="outline" size="sm" onClick={openEditor} disabled={opening} data-action="open-editor">
                     <ExternalLinkIcon className="size-3.5 rtl:-scale-x-100" /> {opening ? t('chat.opening') : t('chat.openInVsCodeShort')}
@@ -1072,7 +1073,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
           ) : (
             <ChangesMenu
               side={side}
-              onOpenEditor={openEditor}
+              onOpenEditor={hasEditor ? openEditor : null}
               opening={opening}
               noWorktree={noWorktree}
               expl={expl}
