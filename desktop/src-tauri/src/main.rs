@@ -463,11 +463,52 @@ fn open_log_file(app: &AppHandle) -> Stdio {
     }
 }
 
+/// Variables the AppImage launcher sets to a fixed value, with no path inside the image to recognise them by.
+const APPIMAGE_FIXED_VARS: [&str; 7] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GDK_BACKEND", "GTK_THEME", "PYTHONDONTWRITEBYTECODE"];
+
+/// The variables to change so that a program of this computer runs with this computer's libraries: (name, None = remove).
+/// The AppImage launcher points LD_LIBRARY_PATH, PYTHONHOME and others into the image. With those, curl, git and python3 fail to start.
+fn appimage_env_fixes(appdir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
+    let root = appdir.trim_end_matches('/');
+    if root.is_empty() {
+        return Vec::new();
+    }
+    let inside = |p: &str| p == root || p.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+    vars.filter_map(|(name, value)| {
+        if APPIMAGE_FIXED_VARS.contains(&name.as_str()) {
+            return Some((name, None));
+        }
+        if !value.split(':').any(|p| inside(p)) {
+            return None;
+        }
+        // An empty entry means "the current directory" in a search path, so it goes too.
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+        Some((name, if kept.is_empty() { None } else { Some(kept.join(":")) }))
+    })
+    .collect()
+}
+
+/// Give a child process the environment of the desktop session, not the one of the AppImage.
+fn clean_env(cmd: &mut Command) {
+    let Ok(appdir) = std::env::var("APPDIR") else { return };
+    let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+    for (name, value) in appimage_env_fixes(&appdir, vars) {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
 fn spawn_server(app: &AppHandle) -> std::io::Result<Child> {
     let bin = resolve_server_binary(app).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve resource_dir()")
     })?;
     let mut cmd = Command::new(&bin);
+    clean_env(&mut cmd);
+    if std::env::var_os("APPIMAGE").is_some() {
+        cmd.env("ARIGAMI_PACKAGE", "appimage");
+    }
     // Decision #3: commit to relaunching after exit(0) (restart/upgrade).
     let dir = arigami_dir(app);
     // The sidecar creates this itself on boot, but doing it here means a
@@ -2017,6 +2058,28 @@ mod tests {
         assert!(port_occupied(port), "a bound port must read as occupied");
         drop(l);
         assert!(!port_occupied(port), "a released port must read as free");
+    }
+
+    #[test]
+    fn appimage_paths_are_removed_and_the_persons_own_values_stay() {
+        let vars = [
+            ("LD_LIBRARY_PATH", "/tmp/.mount_a/usr/lib/:/tmp/.mount_a/usr/lib64/:/opt/own/lib:"),
+            ("PYTHONHOME", "/tmp/.mount_a/usr/"),
+            ("PATH", "/tmp/.mount_a/usr/bin:/home/dana/.local/bin:/usr/bin"),
+            ("GDK_BACKEND", "x11"),
+            ("APPDIR", "/tmp/.mount_a"),
+            ("HOME", "/home/dana"),
+            ("OTHER", "/tmp/.mount_abc/usr:/x"),
+        ];
+        let fixes: HashMap<String, Option<String>> =
+            appimage_env_fixes("/tmp/.mount_a", vars.iter().map(|(k, v)| (k.to_string(), v.to_string()))).into_iter().collect();
+        assert_eq!(fixes["LD_LIBRARY_PATH"].as_deref(), Some("/opt/own/lib"));
+        assert_eq!(fixes["PYTHONHOME"], None);
+        assert_eq!(fixes["PATH"].as_deref(), Some("/home/dana/.local/bin:/usr/bin"));
+        assert_eq!(fixes["GDK_BACKEND"], None);
+        assert_eq!(fixes["APPDIR"], None);
+        assert!(!fixes.contains_key("HOME"));
+        assert!(!fixes.contains_key("OTHER"), "a path that only starts with the same letters is not inside the image");
     }
 
     #[test]
