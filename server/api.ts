@@ -1237,8 +1237,8 @@ function handleAgentCard(res: ServerResponse, body: Record<string, unknown>): vo
 function openPendingAgentCard(sessionId: string, draft: agents.AgentInput, cardId = 'agc_' + nano()): { cardId: string; slug: string } | { error: string; status: number } {
   const name = String(draft.name || '').trim();
   if (!name) return { error: 'name required', status: 400 };
-  const slug = agents.slugFor({ name, slug: draft.slug });
-  if (agents.getAgent(slug)) return { error: `agent "${slug}" already exists — use update_agent`, status: 409 };
+  const slug = agents.namedSlug({ name, slug: draft.slug });
+  if (slug && agents.getAgent(slug)) return { error: `agent "${slug}" already exists — use update_agent`, status: 409 };
   claude.appendChat(sessionId, { kind: 'agent-card', cardId, action: 'create', state: 'pending', draft: { ...draft, slug, name } });
   return { cardId, slug };
 }

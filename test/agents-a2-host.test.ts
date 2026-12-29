@@ -213,6 +213,16 @@ test('cron: created from an agent session defaults to the agent; explicit "" = n
   expect((await api('GET', '/__api/agents/bot/routine')).json.cron.map((t: any) => t.name)).toEqual(['from plain']);
 });
 
+test('two open cards for Hebrew names can both be confirmed', async () => {
+  const sid = (await api('POST', '/__api/sessions', { title: 'cards', empty: true })).json.id;
+  const names = ['שיווק', 'תמיכה'];
+  const cards = [];
+  for (const name of names) cards.push((await api('POST', `/__api/sessions/${sid}/agent-card`, { name })).json);
+  const made = [];
+  for (const [i, c] of cards.entries()) made.push(await api('POST', '/__api/agents', { name: names[i], slug: c.slug || undefined, cardId: c.cardId, sessionId: sid }));
+  expect(made.map((r) => [r.status, r.json.slug])).toEqual([[201, 'agent-1'], [201, 'agent-2']]);
+});
+
 test('save_browser_logins from an agent session → the agent profile only; shared:true and plain sessions are refused', async () => {
   const prof = path.join(dir, 'chrome-sessions', botSession, 'Default');
   fs.mkdirSync(prof, { recursive: true });

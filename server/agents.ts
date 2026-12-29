@@ -116,7 +116,7 @@ function readFileSafe(p: string): string {
   }
 }
 
-/** "Marketing Lead" → "marketing-lead"; Hebrew/other scripts → '' (see slugFor). */
+/** "Marketing Lead" → "marketing-lead"; Hebrew/other scripts → '' (see namedSlug). */
 export function slugify(name: string): string {
   return String(name || '')
     .toLowerCase()
@@ -125,10 +125,13 @@ export function slugify(name: string): string {
     .slice(0, 40);
 }
 
-export function slugFor(input: { name?: unknown; slug?: unknown }): string {
+/** '' for a name in another script: createAgent numbers it, and not sooner, or two open cards would hold one number. */
+export function namedSlug(input: { name?: unknown; slug?: unknown }): string {
   const given = String(input.slug || '').trim();
-  const slug = SLUG_RE.test(given) ? given : slugify(given) || slugify(String(input.name || ''));
-  if (slug) return slug;
+  return SLUG_RE.test(given) ? given : slugify(given) || slugify(String(input.name || ''));
+}
+
+function freeSlug(): string {
   for (let n = 1; ; n++) if (!fs.existsSync(agentDir(`agent-${n}`))) return `agent-${n}`;
 }
 
@@ -288,7 +291,7 @@ function validateFields(input: AgentInput): string | null {
 export function createAgent(input: AgentInput): AgentResult {
   const name = String(input.name || '').trim();
   if (!name) return { ok: false, error: 'name required', status: 400 };
-  const slug = slugFor({ name, slug: input.slug });
+  const slug = namedSlug({ name, slug: input.slug }) || freeSlug();
   if (readRecord(slug)) return { ok: false, error: `agent "${slug}" already exists`, status: 409 };
   const err = validateFields({ ...input, name });
   if (err) return { ok: false, error: err, status: 400 };
