@@ -38,6 +38,6 @@ check() { docker exec -u "$owner" -e HOME="/home/$owner" "$name" bash -c "$1" ||
 dir="/home/dana/.local/share/arigami"; [ "$as" = root ] && dir=/opt/arigami
 check 'curl -fsS http://127.0.0.1:3099/__api/config | grep -q "\"authMode\":\"pairing\""'
 check "$dir/bin/host pair"
-check "$dir/bin/host status | grep -q running"
+check "$dir/bin/host status | grep -q '● running'"
 check "[ -w \$HOME/.local ] && [ -x \$HOME/.bun/bin/bun ]"
 echo "ok - $image as $as"

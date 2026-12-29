@@ -12,7 +12,7 @@ unit_value() { sed -n "s/^$1=//p" "$UNIT_DST" 2>/dev/null | head -1; }
 
 # A server install runs as its own user. Root then works on the data of that user, and never writes files there as root.
 RUN_USER="$(id -un)"
-if [ "$(id -u)" = 0 ] && [ -z "${ARIGAMI_DIR:-}" ] && [ "$(unit_value WorkingDirectory)" = "$ROOT" ] && [ "$(unit_value User)" != root ]; then
+if [ "$(id -u)" = 0 ] && [ -z "${ARIGAMI_DIR:-}" ] && [ "$(unit_value WorkingDirectory)" = "$ROOT" ] && unit_value User | grep -qvx root; then
   RUN_USER="$(unit_value User)"
   HOME="$(unit_value Environment=HOME)"; ARIGAMI_DIR="$(unit_value Environment=ARIGAMI_DIR)"
   export HOME ARIGAMI_DIR
@@ -76,7 +76,7 @@ yl() { printf '\033[33m%s\033[0m\n' "$1"; }
 dl() { printf '\033[2m%s\033[0m\n' "$1"; }
 
 read_pid() { cat "$PIDFILE" 2>/dev/null || true; }
-alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+alive() { [ "${1:-0}" != 0 ] && kill -0 "$1" 2>/dev/null; }
 health() { curl -fsS -m 2 "$URL/__api/config" >/dev/null 2>&1; }
 
 PLIST_LABEL="io.arigami.host"

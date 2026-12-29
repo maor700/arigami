@@ -98,3 +98,9 @@ test('start puts the host in its own session, so a closed terminal does not stop
   expect(sid).toBe(pid);
   expect(fs.readFileSync(path.join(p.dir, 'host.pid'), 'utf8').trim()).toBe(pid);
 });
+
+test('status of a stopped systemd service is "not running" (systemd gives pid 0)', () => {
+  const p = pc();
+  p.stub('systemctl', '[ "$1" = show ] && echo 0; exit 0');
+  expect(p.run(['status']).out).toContain('not running');
+});
