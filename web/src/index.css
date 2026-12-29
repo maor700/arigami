@@ -1038,7 +1038,7 @@ samp {
   ) {
   font-size: var(--text-2xs);
 }
-@media (min-width: 768px) {
+@variant md {
   :is([class*="md:text-[8"], [class*="md:text-[9"], [class*="md:text-[10"], [class*="md:text-[0.5"], [class*="md:text-[0.6"]) {
     font-size: var(--text-2xs);
   }
