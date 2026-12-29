@@ -49,7 +49,8 @@ export const hostOrigin = (req: IncomingMessage): string =>
 export const targetOrigin = (raw: string | null | undefined): TargetOrigin => {
   if (!raw) return null;
   try {
-    return new URL(raw).origin;
+    const u = new URL(raw);
+    return /^https?:$/.test(u.protocol) ? u.origin : null;
   } catch {
     return null;
   }
@@ -218,9 +219,9 @@ const splitTarget = (raw: string | null): TargetSplit => {
       u.pathname !== '/' || u.search || u.hash
         ? u.pathname + u.search + u.hash
         : '';
-    return { origin: u.origin, path };
+    return { origin: targetOrigin(raw), path };
   } catch {
-    return { origin: targetOrigin(raw), path: '' };
+    return { origin: null, path: '' };
   }
 };
 
@@ -358,6 +359,17 @@ const tcpUp = (port: number): Promise<boolean> =>
     s.once('error', () => fin(false));
   });
 
+/** A throw inside a stream callback is an uncaught exception, which ends the host and every session: fail this one request instead. */
+const guarded = <A extends unknown[]>(res: ServerResponse, fn: (...a: A) => void) => (...a: A): void => {
+  try {
+    fn(...a);
+  } catch (e) {
+    console.error('[proxy] request failed:', (e as Error).message);
+    if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+    res.end('proxy error');
+  }
+};
+
 export function createProxy(opts: ProxyOptions = {}): ProxyHandlers {
   const VERCEL_BYPASS =
     opts.vercelBypass !== undefined
@@ -432,7 +444,7 @@ export function createProxy(opts: ProxyOptions = {}): ProxyHandlers {
     const preq = mod.request(
       upstream,
       { method: req.method, headers, rejectUnauthorized: false },
-      (pres: IncomingMessage) => {
+      guarded(res, (pres: IncomingMessage) => {
         const out: Record<string, string | string[] | undefined> = { ...pres.headers };
 
         if (out.location) {
@@ -505,7 +517,7 @@ export function createProxy(opts: ProxyOptions = {}): ProxyHandlers {
         if (String(out['content-type'] || '').includes('text/html')) {
           const chunks: Buffer[] = [];
           pres.on('data', (c: Buffer) => chunks.push(c));
-          pres.on('end', () => {
+          pres.on('end', guarded(res, () => {
             const buf = decompressBody(
               Buffer.concat(chunks),
               String(out['content-encoding'] || '').toLowerCase()
@@ -543,7 +555,7 @@ export function createProxy(opts: ProxyOptions = {}): ProxyHandlers {
             }
             res.writeHead(pres.statusCode || 200, out);
             res.end(body);
-          });
+          }));
           pres.on('error', () => res.end());
           return;
         }
@@ -560,7 +572,7 @@ export function createProxy(opts: ProxyOptions = {}): ProxyHandlers {
         }
         res.writeHead(pres.statusCode || 200, out);
         pres.pipe(res);
-      }
+      })
     );
 
     preq.on('error', (e: Error) => {
@@ -621,6 +633,11 @@ export function createProxy(opts: ProxyOptions = {}): ProxyHandlers {
     if (u.searchParams.has('__target')) {
       const rawTarget = u.searchParams.get('__target') || '';
       const { origin, path } = splitTarget(rawTarget);
+      if (rawTarget && !origin) {
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Not a web address: ' + rawTarget + '\n');
+        return;
+      }
       target = origin;
       targetForInjection = rawTarget;
       landPath = path;

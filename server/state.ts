@@ -2000,6 +2000,14 @@ export function normalizeTabUrl(url: string | null | undefined): TabNormResult {
   return { url: u };
 }
 
+const isWebAddress = (u: string): boolean => {
+  try {
+    return /^https?:$/.test(new URL(u).protocol);
+  } catch {
+    return false;
+  }
+};
+
 /** `{type:'ext', ext, tab, params}` → the url tab that actually gets stored. */
 function resolveExtTab(ext: string, tabId: string, params?: Record<string, unknown>): { url: string; title: string; ext: string; tab: string } {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(ext)) throw new Error('tab type "ext" needs `ext` (the extension name)');
@@ -2095,6 +2103,7 @@ export function addTab(
 
   if (type === 'url') {
     const norm = normalizeTabUrl(url);
+    if (url && !isHostPath(norm.url) && !isWebAddress(norm.url)) throw new Error(`not a web address: ${url} — give a full http(s) URL`);
     const urlTab = tab as TabUrl;
     urlTab.url = norm.url;
     if (norm.external) urlTab.external = true;

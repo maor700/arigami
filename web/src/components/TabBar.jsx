@@ -73,14 +73,14 @@ function AddTabForm({ sessionId, onClose }) {
     let target = url.trim();
     if (!target) return;
     if (!/^https?:\/\//i.test(target)) target = `http://${target}`;
-    let name = title.trim();
-    if (!name) {
-      try {
-        name = new URL(target).host;
-      } catch {
-        name = 'Tab';
-      }
+    let host;
+    try {
+      host = new URL(target).host;
+    } catch {
+      setError(t('rail.badUrl'));
+      return;
     }
+    const name = title.trim() || host;
     setBusy(true);
     setError(null);
     try {

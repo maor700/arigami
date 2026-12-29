@@ -379,7 +379,12 @@ const server = http.createServer(
       return;
     }
     if (proxy?.handle) {
-      proxy.handle(req, res);
+      try {
+        proxy.handle(req, res);
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+        res.end('proxy error: ' + (e as Error).message);
+      }
       return;
     }
     res.writeHead(502, { 'content-type': 'text/plain' });

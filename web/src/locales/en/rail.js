@@ -161,6 +161,7 @@ export const strings = {
 
   // ---- TabBar.jsx ----
   'rail.openUrlAsTab': 'Open a URL as a tab',
+  'rail.badUrl': 'This is not a web address. Example: example.com or localhost:3000',
   'rail.titleOptional': 'Title (optional)',
   'rail.opening': 'Opening…',
   'rail.openTab': 'Open tab',

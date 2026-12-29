@@ -158,6 +158,7 @@ export const strings = {
 
   // ---- TabBar.jsx ----
   'rail.openUrlAsTab': 'פתיחת כתובת URL כלשונית',
+  'rail.badUrl': 'זו לא כתובת אתר. לדוגמה: example.com או localhost:3000',
   'rail.titleOptional': 'כותרת (אופציונלי)',
   'rail.opening': 'פותח…',
   'rail.openTab': 'פתיחת לשונית',
