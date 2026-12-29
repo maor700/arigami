@@ -80,6 +80,8 @@ if [ "$(id -u)" = "0" ]; then
     chown -R node:node /data
     touch /data/.chowned
   fi
+  # A restored backup has no logs/, so the prelude above made it again as root.
+  chown node:node "$ARIGAMI_DIR/logs" "$ARIGAMI_DIR/chat" 2>/dev/null || true
   chown node:node "$WA_STATE" "$WA_STATE/auth_info" "$WA_STATE/data" 2>/dev/null || true
   replay_apt
   # gosu resets HOME to the target user's passwd home (/home/node); force the
