@@ -40,6 +40,7 @@ export interface LinearFilterTrigger {
   name: string;
   enabled: boolean;
   autonomous: boolean; // skip ALL questions — run unattended (bypass perms + no-pause directive)
+  asksFirst?: true; // its creator explicitly said "not autonomous": its sessions ask before they act
   injectPrompt: string; // extra instructions appended to the task prompt on start
   skill?: string; // skill dir name to run (e.g. 'onboarding'); '' = plain ticket prompt
   model?: string; // engine model value; '' = engine default
@@ -521,7 +522,7 @@ export async function startPending(
     model: item.model ?? t?.model,
     effort: item.effort ?? t?.effort,
     engine: item.engine ?? t?.engine,
-    permissionMode: item.permissionMode,
+    permissionMode: item.permissionMode ?? (t?.asksFirst ? 'default' : undefined),
     folderId: folder?.folderId,
     folderName: folder?.folderName,
     profile: item.profile,
@@ -609,6 +610,7 @@ export async function createTrigger(input: {
     name: (input.name || '').trim() || 'Untitled trigger',
     enabled: true,
     autonomous: !!input.autonomous,
+    ...(input.autonomous === false ? { asksFirst: true as const } : {}),
     injectPrompt: typeof input.injectPrompt === 'string' ? input.injectPrompt : '',
     skill: typeof input.skill === 'string' ? input.skill : '',
     model: typeof input.model === 'string' ? input.model : '',
@@ -661,7 +663,7 @@ export function patchTrigger(id: string, patch: Record<string, unknown>): Trigge
   if (typeof patch.enabled === 'boolean') t.enabled = patch.enabled;
   if (typeof patch.autonomous === 'boolean') {
     t.autonomous = patch.autonomous;
-    if (t.type === 'cron') t.asksFirst = patch.autonomous ? undefined : true;
+    t.asksFirst = patch.autonomous ? undefined : true;
   }
   // Create falls back to the default on junk; PATCH ignores it so a typo never moves a live trigger to another CLI.
   const pe = triggerEngine(patch.engine);

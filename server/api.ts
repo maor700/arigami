@@ -2326,6 +2326,18 @@ function startSetupAuto(id: string): PendingSetup | { error: string } | null {
 }
 
 /** DELETE /__api/setup/:capability — disconnect a provider through its existing implementation. */
+/** Undo setGitToken: drop the github.com line from ~/.git-credentials and the env token. With `only`, just where they hold that token. */
+function forgetGitToken(only?: string): void {
+  const file = path.join(HOME, '.git-credentials');
+  try {
+    const kept = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l && !(/@github\.com$/.test(l) && (!only || l.includes(`:${only}@`))));
+    // The gate is "file exists" — an empty file would still read as authed.
+    if (kept.length) fs.writeFileSync(file, kept.join('\n') + '\n', { mode: 0o600 });
+    else fs.unlinkSync(file);
+  } catch {}
+  for (const k of ['GH_TOKEN', 'GITHUB_TOKEN']) if (!only || process.env[k] === only) delete process.env[k];
+}
+
 async function disconnectCapability(capability: string, owner: caps.Owner = caps.GLOBAL_OWNER): Promise<Record<string, unknown>> {
   if (capability === 'identity') {
     return { ok: caps.clearIdentity(owner), identity: null, owner };
@@ -2355,7 +2367,10 @@ async function disconnectCapability(capability: string, owner: caps.Owner = caps
     // The host's own grant (lib/mcp-grants.ts): forget its tokens and client.
     // Also clear any CLI grant of the same name below, so nothing is left behind.
     const hostGrants = await import('./lib/mcp-grants.js');
+    const token = hostGrants.getGrant(name)?.header?.value.replace(/^Bearer /, '');
     hostGrants.remove(name);
+    // Connecting GitHub can also save this token for git, and a disconnect must leave no copy that still works.
+    if (slug === 'github' && owner === caps.GLOBAL_OWNER && token) forgetGitToken(token);
     const { scope, cwd } = mcpScope(owner);
     const cli = mcpConn.readMcpState();
     if ((rec?.auth || spec?.auth) !== 'bearer' && cli.grants.has(name)) await mcpAuth.logout(name, cwd);
@@ -2370,16 +2385,7 @@ async function disconnectCapability(capability: string, owner: caps.Owner = caps
     return { ok: true, remote: remote.setRemote(false) };
   }
   if (capability === 'git') {
-    // Undo setGitToken: drop the github.com line from ~/.git-credentials and the env token.
-    const file = path.join(HOME, '.git-credentials');
-    try {
-      const kept = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l && !/@github\.com$/.test(l));
-      // The gate is "file exists" — an empty file would still read as authed.
-      if (kept.length) fs.writeFileSync(file, kept.join('\n') + '\n', { mode: 0o600 });
-      else fs.unlinkSync(file);
-    } catch {}
-    delete process.env.GH_TOKEN;
-    delete process.env.GITHUB_TOKEN;
+    forgetGitToken();
     return { ok: true };
   }
   if (capability === 'whatsapp') {
@@ -3384,7 +3390,7 @@ export async function cleanupPlan(s: any): Promise<CleanupPlanResult> {
   // session. Never derive a cleanup plan for a worker from the on-disk worktree;
   // only the explicit metadata.cleanup path (mutating workers) is removable.
   // The same for a session with no recorded worktree: it was only opened there.
-  if (s.metadata?.role === 'worker' || !s.metadata?.worktree) {
+  if (s.metadata?.role === 'worker' || !reap.madeItsWorktree(s.metadata)) {
     return { removable: false, recorded: false, cmds: [], worktree: null, branch: null };
   }
   const info = await worktreeInfo(s);
@@ -4943,7 +4949,7 @@ export async function handle(
       if (rest === 'identity' && m === 'GET') return json(res, { identity: caps.readIdentity(qOwner), owner: qOwner });
       const inst = /^engines\/(claude|codex)\/install$/.exec(rest);
       if (inst && (m === 'GET' || m === 'POST')) {
-        if (m === 'POST' && !mayAct) return json(res, { error: 'admin only' }, 403);
+        if (m === 'POST' && !(auth.isAdmin(me) && isPerson(req))) return json(res, { error: 'admin only' }, 403);
         const ei = await import('./lib/engine-install.js');
         const engine = inst[1] as import('./lib/engine-install.js').Engine;
         return json(res, m === 'POST' ? await ei.installEngine(engine) : await ei.installView(engine));
@@ -5506,7 +5512,7 @@ export async function handle(
       if (!(req as any).auth)
         return json(res, {
           version: VERSION,
-          ...(process.env.ARIGAMI_INSTANCE_ID ? { instanceId: process.env.ARIGAMI_INSTANCE_ID } : {}),
+          ...(process.env.ARIGAMI_INSTANCE_ID ? { instanceId: process.env.ARIGAMI_INSTANCE_ID, pid: process.pid } : {}),
           ...auth.publicInfo(),
         });
       const { groqApiKey, composioApiKey, screen, auth: authCfg, ...pub } = cfg as any;
@@ -7562,7 +7568,7 @@ export async function handle(
                 branch: provisioned.branch,
                 base: provisioned.base,
                 repo: provisioned.repo,
-                ...(provisioned.reused ? {} : { cleanup: defaultCleanupCmds(provisioned.dir, provisioned.branch) }),
+                ...(provisioned.reused ? { worktreeReused: true } : { cleanup: defaultCleanupCmds(provisioned.dir, provisioned.branch) }),
               }
             : {}),
         };
@@ -7580,7 +7586,7 @@ export async function handle(
         }
       }
       // A session with a profile gets a repo of its own instead (lib/restricted-repo.ts).
-      if (body.worktree === true && !body.master && !rme && !provisioned && !body.profile) {
+      if (body.worktree === true && !body.master && !rme && !provisioned && !profiles.asProfile(body.profile)) {
         const cwd = untildify(String(body.cwd || cfg.defaultCwd)) as string;
         const subtask = String(body.title || body.prompt || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-|-$/g, '') || 'task';
         try {
@@ -7831,10 +7837,13 @@ export async function handle(
     if (parts[3] === 'tabs' && parts[4]) {
       const tabId = parts[4];
       if (m === 'PATCH') {
-        const tab = state.patchTab(id, tabId, await readBody(req));
-        return tab
-          ? json(res, tab)
-          : notFound(res, `no such tab: ${tabId}`);
+        const patch = await readBody(req);
+        try {
+          const tab = state.patchTab(id, tabId, patch);
+          return tab ? json(res, tab) : notFound(res, `no such tab: ${tabId}`);
+        } catch (e) {
+          return badRequest(res, (e as Error).message);
+        }
       }
       if (m === 'DELETE') {
         try {

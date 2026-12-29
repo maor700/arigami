@@ -100,3 +100,15 @@ test('an answer that a restart of the host cut off is marked once, and a finishe
   await Bun.sleep(500);
   expect([await marks(cut), await marks(whole)]).toEqual([1, 0]);
 }, 60_000);
+
+test('a turn that waited for an approval when the host restarted is marked too', async () => {
+  const id = await make('asks');
+  await api('POST', `/sessions/${id}/message`, { text: 'LONG-ANSWER asks' });
+  await until(() => received('LONG-ANSWER asks').length);
+  await stop('SIGTERM');
+  const file = path.join(dir, 'state.json'), saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.sessions.find((s: any) => s.id === id).claude.state = 'awaiting-input';
+  fs.writeFileSync(file, JSON.stringify(saved));
+  await boot();
+  await until(async () => (await session(id)).sessionState?.state === 'fail');
+}, 60_000);

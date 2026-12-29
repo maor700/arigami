@@ -64,3 +64,11 @@ test('the browser sign-in passes the questions of gh and shows the code', async 
   await post('/__api/setup/git', { action: 'cancel' });
   expect(device).toMatchObject({ code: 'ABCD-1234', url: 'https://github.com/login/device', error: null });
 });
+
+test('after GitHub is disconnected no copy of the token stays for git', async () => {
+  await post('/__api/setup/mcp:github', { token: GOOD });
+  expect(saved()).toContain(GOOD);
+  expect((await fetch(`${base}/__api/setup/mcp:github`, { method: 'DELETE' })).status).toBe(200);
+  expect(saved()).not.toContain(GOOD);
+  expect((await capability('git')).ok).toBe(false);
+});

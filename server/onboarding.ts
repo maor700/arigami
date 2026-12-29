@@ -592,7 +592,12 @@ export function repoStatus(stored: RepoEntry): RepoStatus {
 export const repoStatuses = (): RepoStatus[] => listRepos().map(repoStatus);
 
 const sameSource = (a: string, b: string): boolean => {
-  const key = (s: string) => (isLocalPath(s) ? path.resolve(tilde(s)) : gitUrl(s).replace(/\.git$/, '').replace(/\/+$/, '').toLowerCase());
+  const key = (s: string) => {
+    if (isLocalPath(s)) return path.resolve(tilde(s));
+    const address = gitUrl(s).replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase();
+    // The same repository by SSH (git@host:me/proj, ssh://git@host:22/me/proj) and by https.
+    return address.replace(/^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\//, '$1/').replace(/^[^@/]+@([^/:]+):\/?/, '$1/').replace(/^https?:\/\/(?:[^@/]+@)?/, '');
+  };
   return key(a) === key(b);
 };
 

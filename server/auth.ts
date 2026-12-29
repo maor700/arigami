@@ -180,6 +180,7 @@ export function createAuth(opts: AuthOptions) {
   const usersFile = path.join(dir, 'users.json');
   const sessionsFile = path.join(dir, 'sessions.json');
   const pairingFile = path.join(runDir, PAIRING_FILE);
+  const pairingOwnerFile = path.join(runDir, 'pairing-owner.json');
   const log = opts.log || ((m: string) => console.log(m));
   let sessionExists = opts.sessionExists || (() => true);
   // Wired by the server once state.ts is loaded (avoids an import cycle).
@@ -217,7 +218,7 @@ export function createAuth(opts: AuthOptions) {
   const giveToDataOwner = (...paths: string[]): void => {
     if (process.getuid?.() !== 0) return;
     const { uid, gid } = fs.statSync(opts.dir);
-    if (uid !== 0) for (const p of paths) fs.chownSync(p, uid, gid);
+    if (uid !== 0) for (const p of paths) fs.lchownSync(p, uid, gid);
   };
   const writeJson = (file: string, v: unknown, restrict = true): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -346,15 +347,18 @@ export function createAuth(opts: AuthOptions) {
       return '';
     }
   }
-  // Whom a code from Settings signs in. A code from the CLI, or from before a restart, has no one here: the first admin.
-  let codeFor: { code: string; userId: string } | null = null;
+  /** Whom a code from Settings signs in. A code from the CLI names no one, and signs in the first admin. */
+  const codeOwner = (code: string): string | undefined => {
+    const v = readJson<{ code?: string; userId?: string }>(pairingOwnerFile, {});
+    return v.code === code ? v.userId : undefined;
+  };
   function issuePairingCode(userId?: string): string {
     const code = generatePairingCode();
     fs.mkdirSync(runDir, { recursive: true });
     fs.rmSync(pairingFile, { force: true }); // one that another user wrote cannot be opened for writing
     fs.writeFileSync(pairingFile, code + '\n', { mode: 0o600 });
     giveToDataOwner(runDir, pairingFile);
-    codeFor = userId ? { code: normCode(code), userId } : null;
+    if (userId) writeJson(pairingOwnerFile, { code: normCode(code), userId });
     return code;
   }
   function burnPairingCode(): void {
@@ -390,10 +394,12 @@ export function createAuth(opts: AuthOptions) {
       return { ok: false, status: 401, error: want ? 'wrong pairing code' : 'no pairing code issued — run: bin/host pair' };
     }
     fails = 0;
+    const ownerId = codeOwner(want);
     burnPairingCode(); // one-time
+    if (!email && ownerId && !getUser(ownerId)) return { ok: false, status: 401, error: 'the user who made this code was removed — ask an admin for a new one' };
     // Possession of the code == possession of the server's filesystem, so it
     // always yields admin: the existing user (by email) or a new admin.
-    const user = (email && findByEmail(email)) || (!email && ((codeFor?.code === want && getUser(codeFor.userId)) || users.find((u) => u.role === 'admin'))) || createUser(email || 'admin', 'admin');
+    const user = (email && findByEmail(email)) || (!email && ((ownerId && getUser(ownerId)) || users.find((u) => u.role === 'admin'))) || createUser(email || 'admin', 'admin');
     return { ok: true, user };
   }
 

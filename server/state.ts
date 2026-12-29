@@ -522,7 +522,7 @@ function load(): void {
     db.colorIndex = j.colorIndex || 0;
     for (const f of j.folders || []) db.folders.set(f.id, f);
     for (const s of j.sessions || []) {
-      if (s.claude?.state === 'working' && !s.archived) interruptedAtBoot.push(s.id);
+      if ((s.claude?.state === 'working' || s.claude?.state === 'awaiting-input') && !s.archived) interruptedAtBoot.push(s.id);
       if (s.claude) s.claude.state = 'idle';
       s.bg = [];
       delete (s as any).changesExplaining;
@@ -2037,6 +2037,12 @@ function resolveExtTab(ext: string, tabId: string, params?: Record<string, unkno
   return { url: `/__ext/${ext}/${rel}${q ? `?${q}` : ''}`, title: entry.title, ext, tab: entry.id };
 }
 
+function tabAddress(url: string | undefined): ReturnType<typeof normalizeTabUrl> {
+  const norm = normalizeTabUrl(url);
+  if (url && !isHostPath(norm.url) && !isWebAddress(norm.url)) throw new Error(`not a web address: ${url} — give a full http(s) URL`);
+  return norm;
+}
+
 export function addTab(
   id: string,
   {
@@ -2105,8 +2111,7 @@ export function addTab(
         };
 
   if (type === 'url') {
-    const norm = normalizeTabUrl(url);
-    if (url && !isHostPath(norm.url) && !isWebAddress(norm.url)) throw new Error(`not a web address: ${url} — give a full http(s) URL`);
+    const norm = tabAddress(url);
     const urlTab = tab as TabUrl;
     urlTab.url = norm.url;
     if (norm.external) urlTab.external = true;
@@ -2146,11 +2151,11 @@ export function patchTab(
   const s = getSession(id);
   const tab = s?.tabs.find((t) => t.id === tabId);
   if (!tab) return null;
-  for (const k of ['title', 'url', 'body', 'badge', 'color', 'format']) {
+  const norm = 'url' in patch ? tabAddress((patch as any).url) : null;
+  for (const k of ['title', 'body', 'badge', 'color', 'format']) {
     if (k in patch) (tab as any)[k] = (patch as any)[k];
   }
-  if ('url' in patch) {
-    const norm = normalizeTabUrl((patch as any).url);
+  if (norm) {
     (tab as any).url = norm.url;
     if (norm.external) (tab as any).external = true;
     else delete (tab as any).external;

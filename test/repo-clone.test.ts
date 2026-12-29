@@ -222,3 +222,17 @@ test('a repo whose package.json names no packages is ready without node_modules'
   if (!r.ok) throw new Error(r.error);
   expect(r.out).toEqual(['ok', 'missing']);
 });
+
+test('the same repository by SSH and by https is one repository, and the same path on another host is not', () => {
+  const dir = tmp();
+  const add = (source: string) => `try{const a=ob.addOrClone({name:'proj',source:${JSON.stringify(source)}});emit(a.existing)}catch(e){emit(e.message)}`;
+  const r = runInChild(
+    "const ob=await import('./server/onboarding.js');const {cfg}=await import('./server/lib/config.js');const fs=await import('node:fs');" +
+      "ob.addRepo({name:'proj',source:'git@github.com:me/proj.git'});fs.mkdirSync(cfg.reposDir+'/proj/.git',{recursive:true});" +
+      ['me/proj', 'https://github.com/me/proj.git', 'ssh://git@github.com:22/me/proj', 'https://gitlab.com/me/proj.git'].map(add).join(''),
+    env(dir)
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out.slice(0, 3)).toEqual([true, true, true]);
+  expect(r.out[3]).toContain('already used for');
+});

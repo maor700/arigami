@@ -2119,8 +2119,8 @@ function TriggerTab() {
             <Hint label={trg.enabled ? t('launcher.trigger.enabledTitle') : t('launcher.trigger.disabledTitle')}>
               <span className="inline-flex"><StatusDot status={trg.enabled ? 'ok' : 'idle'} className="size-2" /></span>
             </Hint>
-            {trg.autonomous && (
-              <Hint label={t('launcher.trigger.autonomousBadgeTip')}>
+            {!trg.asksFirst && (
+              <Hint label={t(trg.autonomous ? 'launcher.trigger.autonomousBadgeTip' : 'launcher.cron.noApprovalTip')}>
                 <span className="inline-flex shrink-0 cursor-help text-[var(--hb-warn)]">
                   <TriangleAlert className="size-4" aria-hidden="true" />
                 </span>

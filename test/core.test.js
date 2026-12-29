@@ -91,6 +91,8 @@ test('tabs: add/patch/activate/delete; session tab is protected', () => {
   expect(url.id).toStartWith('tab_');
   expect(state.getSession(s.id).activeTabId).toBe(url.id); // new tab activates
 
+  expect(() => state.patchTab(s.id, url.id, { title: 'New', url: 'not a url' })).toThrow('not a web address');
+  expect(url).toMatchObject({ title: 'App', url: 'http://localhost:3020' });
   const content = state.addTab(s.id, { type: 'content', title: 'Notes', format: 'markdown', body: '# hi' });
   expect(content.format).toBe('markdown');
   expect(state.getSession(s.id).tabs).toHaveLength(3);

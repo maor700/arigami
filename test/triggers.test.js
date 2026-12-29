@@ -29,3 +29,15 @@ test('flush() before the scheduler has loaded does not overwrite triggers.json',
   // File on disk is untouched by the premature flush.
   expect(JSON.parse(fs.readFileSync(storeFile, 'utf8'))).toEqual(JSON.parse(realData));
 });
+
+test('a Linear trigger made as not autonomous asks first, and one that never said stays as it was', () => {
+  const r = runInChild(
+    "const t=await import('./server/triggers.js');const made=[];" +
+      "for(const autonomous of [false,true,undefined])made.push(await t.createTrigger({name:'x',autonomous}));" +
+      "emit(made.map((x)=>[x.autonomous,!!x.asksFirst]));" +
+      "t.patchTrigger(made[2].id,{autonomous:false});t.patchTrigger(made[0].id,{autonomous:true});emit([!!made[2].asksFirst,!!made[0].asksFirst]);",
+    { ARIGAMI_DIR: tmpDir('arigami-trig-'), ARIGAMI_STATE_FILE: path.join(tmpDir('arigami-trig-'), 'state.json') }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out).toEqual([[[false, true], [true, false], [false, false]], [true, false]]);
+});
