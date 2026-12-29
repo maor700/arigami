@@ -19,7 +19,7 @@ bin/host install          # renders deploy/systemd/arigami.service → /etc/syst
 bin/host doctor           # manager: systemd
 ```
 
-`bin/host install` needs root or passwordless `sudo`. Without either it prints
+`bin/host install` needs root or `sudo` (it asks for the password in a terminal). Without either it prints
 the two commands to run by hand (`bin/host render-unit | sudo tee …`).
 
 Optional per-host overrides: `$HOME/.arigami/env` (`ARIGAMI_PORT=…`,

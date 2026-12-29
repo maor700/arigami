@@ -16,7 +16,7 @@ Prereq: Docker (Desktop, colima, or the engine on a VPS). Then:
 ```bash
 cp docker/.env.example .env      # optional: Claude auth, GH_TOKEN (see below)
 docker compose up -d             # pulls ghcr.io/maor700/arigami:latest
-docker compose logs -f arigami   # prints the one-time pairing code
+docker compose logs arigami      # prints the one-time pairing code
 open http://localhost:3199/__host/
 ```
 
@@ -29,11 +29,12 @@ auth (see below) — and **Start** opens the first session in the empty
 agent needs them.
 
 **Settings → Host in a container** shows the image ref (`ARIGAMI_IMAGE`,
-stamped by the compose build) and the commit it was built from
+stamped by the build) and the commit it was built from
 (`ARIGAMI_COMMIT` / `ARIGAMI_BRANCH` build args — set them in `.env` when you
 build locally), supervisor `docker (restart: unless-stopped)`, and replaces
 the git-based *Upgrade* with the two commands that do it here:
-`docker compose pull && docker compose up -d`. *Restart* works: the host exits
+`docker compose pull && docker compose up -d`. With a fixed `ARIGAMI_TAG` in `.env`, change the tag first, or
+nothing new comes down. *Check* compares with the newest GitHub release. *Restart* works: the host exits
 0 and the restart policy brings the container back.
 
 Pin a version with `ARIGAMI_TAG=0.1.0` (or `sha-<7>`) in `.env`. Tags follow
@@ -86,11 +87,40 @@ is set it *overrides* the subscription token, so leave it commented otherwise.
 
 ## Codex inside the container
 
-Not yet: the image ships no `codex` binary, so the Codex engine and *Connect Codex* do not work in
-Docker today. Also not wired: an `OPENAI_API_KEY` in `.env` (the host never reads it; API keys go
-through Settings › Connections › Accounts) and a mounted `$CODEX_HOME` (seeded as the `codex-home`
-account, but useless without the binary). Untested workaround: a codex release binary on `/data`
-plus `ARIGAMI_CODEX_BIN` in `.env`.
+Select *Connect Codex*: the host installs the Codex CLI into `~/.local` on the volume first (about a minute),
+then opens the ChatGPT sign-in, or takes an OpenAI API key. The CLI survives image upgrades.
+An `OPENAI_API_KEY` in `.env` does nothing: add API keys in Settings › Connections › Accounts.
+
+## Company sign-in (SSO)
+
+Set the `ARIGAMI_OIDC_*` lines of `docker/.env.example` in `.env`, for Google, Microsoft Entra or another OpenID Connect
+provider, and `docker compose up -d`. `ARIGAMI_PUBLIC_URL` must be the address that people type. The sign-in screen then
+shows *Sign in with your identity provider*. Rules and redirect address: [AUTH.md § OIDC](AUTH.md#oidc).
+
+## One instance per person
+
+Everybody who signs in to one Arigami shares its folders, accounts and terminal. To separate people, give each one an
+instance: its own container, volume and tokens.
+
+```bash
+cp docker/.env.example dana.env    # then set in it:
+#   ARIGAMI_CONTAINER=arigami-dana
+#   ARIGAMI_HOST_PORT=3201
+#   ARIGAMI_ENV_FILE=dana.env
+#   ARIGAMI_PUBLIC_URL=https://dana.agents.example.com
+docker compose -p dana --env-file dana.env up -d
+docker compose -p dana --env-file dana.env logs arigami   # the pairing code of Dana
+```
+
+Use the same `-p` and `--env-file` in each later command for that instance. Give each instance about 4 GB of memory.
+Put one Caddy (or your own proxy) on the machine in front of all of them, instead of the `tls` profile, which takes ports 80 and 443:
+
+```
+dana.agents.example.com { reverse_proxy 127.0.0.1:3201 }
+omer.agents.example.com { reverse_proxy 127.0.0.1:3202 }
+```
+
+For tens of people, see [K8S.md](K8S.md).
 
 ## What's in the image
 
@@ -184,6 +214,9 @@ Everything persists under `/data` (the named volume locally, the PVC in K8s):
 
 `docker compose down && up` keeps all of it; `docker volume rm arigami_arigami-data`
 is the factory reset.
+
+**Back up the volume, not only the cockpit's "full backup".** That one holds `/data/.arigami` and not your repos
+(`/data/repos`) or `/data/home` (SSH keys, Claude's own memory of each conversation). The commands: [BACKUP.md § Docker](BACKUP.md#docker-the-whole-volume).
 
 ## Handing it to DevOps (Kubernetes)
 

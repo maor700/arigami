@@ -136,8 +136,8 @@ in the UI (always wins, stored in `repos.json` as the resolved truth)**.
 A **profile is a declarative manifest that seeds the generic core** — *not* a
 skill. Workflows stay as skills; the profile only *references/enables* them.
 
-- **Lives in:** `profiles/*.json` shipped in the host repo (`profiles/acme.json`
-  is the first) **+** user profiles in `~/.arigami/profiles/`.
+- **Lives in:** `profiles/*.json` shipped in the host repo (none today,
+  see `profiles/README.md`) **+** user profiles in `~/.arigami/profiles/`.
 - **Apply = seed-then-auto-fix** (decision 5b): applying merges the profile's
   repo entries into `repos.json`, sets `envSource` strategy, enables plugins, and
   configures the issue source. Then the normal per-step auto-fix runs — visible,
