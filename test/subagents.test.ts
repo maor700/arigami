@@ -246,3 +246,19 @@ test("aftermath: the engine's helpers are named from the chat line, and what the
   expect(out.said).toEqual(['Push the fix']);
   expect(out.outside).toEqual(['git push origin fix']);
 });
+
+test('a command or a watch in the background is not a helper', () => {
+  const out = run(
+    "const c=await import('./server/claude-subagents.ts');" +
+      "for(const [i,x] of [['b',{task_type:'local_bash'}],['m',{task_type:'mcp_task'}],['n',{}]]){" +
+      "c.onTaskEvent(sid,{type:'system',subtype:'task_started',task_id:'t'+i,tool_use_id:'toolu_'+i,description:'Run the tests',...x});" +
+      "c.onTaskEvent(sid,{type:'system',subtype:'task_progress',task_id:'t'+i,tool_use_id:'toolu_'+i,description:'Running'});" +
+      "c.onTaskEvent(sid,{type:'system',subtype:'task_notification',task_id:'t'+i,tool_use_id:'toolu_'+i,status:'completed',summary:'ok'});}" +
+      "const none=helpers().length;" +
+      "c.onTaskEvent(sid,{type:'system',subtype:'task_started',task_id:'ta',tool_use_id:'toolu_a',description:'Read',task_type:'local_agent'});" +
+      "emit({none,agents:helpers().map((h)=>h.id),log:log('toolu_b')});",
+  );
+  expect(out.none).toBe(0);
+  expect(out.agents).toEqual(['toolu_a']);
+  expect(out.log.length).toBe(0);
+});
