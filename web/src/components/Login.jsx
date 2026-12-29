@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { afterLogin } from '../lib/store.js';
+import { afterLogin, loadAuth } from '../lib/store.js';
 import { useT, currentLang } from '../lib/i18n.js';
 import { setPrefs } from '../lib/prefs.js';
 import { Logo } from './Logo.jsx';
@@ -22,6 +22,7 @@ export default function Login({ info }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const hasAdmin = !!info?.hasAdmin;
+  const unknown = !info; // no answer from the host, which is not the same as a first run
   const oidc = !!info?.oidc;
   // Desktop shell, local machine: nobody should ever be asked for a pairing
   // code on the computer the app is installed on — the code is printed to a
@@ -69,10 +70,16 @@ export default function Login({ info }) {
       <Logo size="3rem" className="mb-4" />
       <div className="mb-1 text-2xl leading-tight font-semibold tracking-tight">{t('auth.login.heading')}</div>
       <div className="mb-5 max-w-[22.5rem] text-center text-sm text-fgdim">
-        {hasAdmin ? <Rich text={t('auth.login.subPaired')} /> : t('auth.login.subFirst')}
-        {!hasAdmin && <div className="mt-1.5 hidden text-xs leading-relaxed text-fgdim md:block"><Rich text={t('auth.login.whereCode')} /></div>}
-        {!hasAdmin && <div className="mt-1.5 text-xs leading-relaxed text-fgdim md:hidden">{t('auth.login.phoneHint')}</div>}
+        {unknown ? t('auth.login.noAnswer') : hasAdmin ? <Rich text={t('auth.login.subPaired')} /> : t('auth.login.subFirst')}
+        {!unknown && !hasAdmin && <div className="mt-1.5 hidden text-xs leading-relaxed text-fgdim md:block"><Rich text={t('auth.login.whereCode')} /></div>}
+        {!unknown && !hasAdmin && <div className="mt-1.5 text-xs leading-relaxed text-fgdim md:hidden">{t('auth.login.phoneHint')}</div>}
       </div>
+
+      {unknown && (
+        <Button size="lg" onClick={() => loadAuth()} className="mb-4 w-[20rem] max-w-[90%]">
+          {t('auth.login.retry')}
+        </Button>
+      )}
 
       {shellSignin && (
         <Button size="lg" onClick={shellSignIn} className="mb-4 w-[20rem] max-w-[90%]">
@@ -98,7 +105,7 @@ export default function Login({ info }) {
           spellCheck={false}
           className="h-10 text-center font-mono text-base tracking-[0.2em] coarse:h-11"
         />
-        {!hasAdmin && (
+        {!unknown && !hasAdmin && (
           <Input
             value={email}
             onChange={(e) => setEmail(e.target.value)}
