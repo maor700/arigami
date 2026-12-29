@@ -401,3 +401,21 @@ test('approveSession on a PR: someone else\'s → an APPROVE review handed to th
   await removeWorktree(repo, wt.dir);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('unmergedCount leaves out what the base or the branch of the master has', async () => {
+  const { unmergedCount } = await import('../server/merge.js');
+  const dir = tmpDir('arigami-unmerged-');
+  const g = (...a) => { const r = Bun.spawnSync(['git', '-C', dir, '-c', 'user.email=t@t.io', '-c', 'user.name=T', ...a]); if (r.exitCode) throw new Error(String(r.stderr)); };
+  g('init', '-q', '-b', 'main');
+  g('commit', '-q', '--allow-empty', '-m', 'init');
+  g('branch', 'master-work');
+  g('checkout', '-q', '-b', 'child/a');
+  g('commit', '-q', '--allow-empty', '-m', 'one');
+  g('commit', '-q', '--allow-empty', '-m', 'two');
+  expect(await unmergedCount(dir, 'child/a', 'main', 'master-work')).toBe(2);
+  g('checkout', '-q', 'master-work');
+  g('merge', '-q', '--no-ff', '-m', 'm', 'child/a');
+  expect(await unmergedCount(dir, 'child/a', 'main', 'master-work')).toBe(0);
+  expect(await unmergedCount(dir, 'child/a', 'main')).toBe(2);
+  expect(await unmergedCount(dir, 'child/a', 'gone')).toBe(0);
+});

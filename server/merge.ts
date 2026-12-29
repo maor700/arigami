@@ -65,6 +65,15 @@ export async function baseStatus(repoRoot: string, base: string, branch: string,
   return { repo: true, head, checkedOut: head === base, dirty: dirtyFiles.length > 0, dirtyFiles, branchExists, ahead, ...(why ? { unavailable: why } : {}) };
 }
 
+export async function unmergedCount(repoRoot: string, branch: string, base: string, masterBranch?: string | null): Promise<number> {
+  const known = async (b: string) => (await git(repoRoot, ['rev-parse', '--verify', '--quiet', `${b}^{commit}`])).code === 0;
+  const targets: string[] = [];
+  for (const b of [base, masterBranch]) if (b && b !== branch && (await known(b))) targets.push(b);
+  if (!targets.length) return 0;
+  const r = await git(repoRoot, ['rev-list', '--count', `refs/heads/${branch}`, '--not', ...targets]);
+  return r.code === 0 ? Number(r.out.trim()) || 0 : 0;
+}
+
 export interface MergeOpts {
   repoRoot: string;       // the checkout where `base` is checked out (master's repo)
   branch: string;

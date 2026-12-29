@@ -71,7 +71,7 @@ import {
   worktreeInfo,
   provisionChildWorktree,
 } from './git.js';
-import { mergeBranch, baseStatus, mergeMessage } from './merge.js';
+import { mergeBranch, baseStatus, mergeMessage, unmergedCount } from './merge.js';
 import { notePrWrite } from './pr-status.js';
 import { noteOpened } from './session-activity.js';
 import * as approval from './lib/review-approval.js';
@@ -4385,7 +4385,7 @@ function readOrchestration(s: any): { plan: unknown; planError?: string } {
 
 // Bounded per-child summary for the Orchestration view — NEVER the chat (the one
 // hard rule). Just identity + status + the capped result struct.
-function childSummary(c: any) {
+function childSummary(c: any, unmerged = 0) {
   return {
     id: c.id,
     title: c.title,
@@ -4400,8 +4400,15 @@ function childSummary(c: any) {
     result: c.metadata?.result ?? null,
     review: c.metadata?.review ?? null,
     merged: c.metadata?.merged ?? null,
+    ...(unmerged ? { unmerged } : {}),
     outputs: outputsOf(c),
   };
+}
+async function unreviewedCommits(c: any, master: any): Promise<number> {
+  const md = c.metadata || {};
+  const dir = untildify((md.worktree as string | undefined) ?? null) as string | null;
+  if (c.archived || c.profile || !md.branch || !md.base || md.merged || md.review || md.result?.state !== 'done' || !dir || !fs.existsSync(dir)) return 0;
+  return unmergedCount(dir, md.branch, md.base, master.metadata?.branch).catch(() => 0);
 }
 const outputsOf = (s: any) => ((s.artifacts || []) as state.Artifact[]).map((a) => ({ id: a.id, title: a.title, path: a.path, at: a.updatedAt }));
 
@@ -9497,10 +9504,10 @@ export async function handle(
     // summaries. NEVER reads a worker's chat (the one hard rule).
     if (sub === 'orchestration' && m === 'GET') {
       const { plan, planError } = readOrchestration(s);
-      const children = state
+      const own = state
         .listSessions({ archived: true })
-        .filter((c: any) => c.metadata?.master === id)
-        .map(childSummary);
+        .filter((c: any) => c.metadata?.master === id);
+      const children = await Promise.all(own.map(async (c: any) => childSummary(c, await unreviewedCommits(c, s))));
       return json(res, { id, plan, ...(planError ? { planError } : {}), children, outputs: outputsOf(s) });
     }
     if (sub === 'open-editor' && m === 'POST') {
