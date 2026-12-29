@@ -56,7 +56,7 @@ export const strings = {
   'wizard.git.title': 'גישה ל-Git / GitHub',
   'wizard.git.body': 'נדרש רק לשכפול ריפוזיטורים פרטיים ופתיחת PR. ריפו ציבורי עובד בלי זה.',
   'wizard.git.connected': 'פרטי הגישה ל-Git קיימים.',
-  'wizard.git.connectedAs': 'GitHub מחובר בתור {login}.',
+  'wizard.git.connectedAs': 'יש חיבור ל-GitHub בתור {login}.',
   'wizard.git.replace': 'החלפת החיבור',
   'wizard.git.ghWeb': 'התחבר עם gh (דפדפן)',
   'wizard.git.ghCode': 'הזן את הקוד הזה ב-',
