@@ -240,7 +240,10 @@ jobs:
           ver="$(tr -d '[:space:]' < VERSION)"
           [ "$tag" = "$ver" ] || { echo "::error::tag v$tag but VERSION says $ver — mint tags with 'bun run release'"; exit 1; }
       - name: release notes from CHANGELOG.md
-        run: bun scripts/release.ts notes "$GITHUB_REF_NAME" > /tmp/notes.md && cat /tmp/notes.md
+        run: |
+          echo "**Which file is for my computer?** See [the table in the README](https://github.com/$GITHUB_REPOSITORY#install)." > /tmp/notes.md
+          echo >> /tmp/notes.md
+          bun scripts/release.ts notes "$GITHUB_REF_NAME" >> /tmp/notes.md && cat /tmp/notes.md
       - name: create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
