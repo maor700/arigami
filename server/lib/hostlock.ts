@@ -64,8 +64,11 @@ export function portFree(port: number, host = '0.0.0.0'): Promise<boolean> {
  */
 export async function claimHost(port: number): Promise<void> {
   const me = { pid: process.pid, port };
-  const verdict = judgeHostInfo(readHostInfo(), me, pidAlive);
+  const prev = readHostInfo();
+  const verdict = judgeHostInfo(prev, me, pidAlive);
   if (!verdict.ok) throw new Error(verdict.reason);
+  // The desktop app moves to another port when its own is taken, so for it the port does not show that a second host is wanted.
+  if (verdict.warn && process.env.ARIGAMI_SUPERVISOR === 'self' && prev && !(await portFree(prev.port, '127.0.0.1'))) throw new Error(verdict.warn);
   if (verdict.warn) console.warn('[host] ' + verdict.warn);
   if (!(await portFree(port)))
     throw new Error(
