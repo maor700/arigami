@@ -259,7 +259,7 @@ test('heavy, rarely used parts are code-split: noVNC, highlighter, settings, lau
   const app = read('App.jsx');
   for (const f of ['Settings', 'SkillsView', 'BrainView', 'AgentView', 'Setup', 'Wizard', 'Launcher', 'QuickSwitcher', 'ShortcutsHelp', 'ScreenModal']) {
     expect(app).not.toMatch(new RegExp(`^import ${f}\\b`, 'm'));
-    expect(app).toMatch(new RegExp(`const ${f} = lazy\\(\\(\\) => import\\('./components/${f}.jsx'\\)\\)`));
+    expect(app).toMatch(new RegExp(`const ${f} = lazy(?:Screen)?\\(\\(\\) => import\\('./components/${f}.jsx'\\)\\)`));
   }
   expect(app).toContain('<Suspense fallback={<ViewFallback />}>{main}</Suspense>');
   expect(read('lib/useScreenConnection.js')).not.toMatch(/^import RFB/m);

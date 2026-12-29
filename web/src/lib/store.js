@@ -14,6 +14,21 @@ import { needsHuman, subscribeGrants } from './vault-grants.js';
 import { createBell } from './attention.js';
 import { needsOwner } from '../components/session-state/look.js';
 
+const DRAFTS_KEY = 'arigami.drafts';
+/** Load the page again and keep the text of the unsent messages. */
+export function reloadKeepingDrafts() {
+  const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([, d]) => d.text).map(([id, d]) => [id, { text: d.text, attachments: [] }]));
+  try { sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts)); } catch { /* storage is off */ }
+  window.location.reload();
+}
+function takeSavedDrafts() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) || '{}');
+    sessionStorage.removeItem(DRAFTS_KEY);
+    return saved;
+  } catch { return {}; }
+}
+
 let state = {
   sessions: [], // includes archived (REST snapshot merges them in)
   folders: [], // rail folders (session.folderId points here)
@@ -31,7 +46,7 @@ let state = {
   chatStale: {}, // RESUME: sessionId -> seq: a loaded chat a reconnect has not gap-filled yet (filled from that seq on open)
   chatJump: null, // {sessionId, seq, ready}: the message a search hit opens; the chat takes it once the message is on screen
   openSessionId: null, // RESUME: the session on screen — a reconnect refills its chat first
-  drafts: {}, // sessionId -> unsent composer draft {text, attachments}
+  drafts: takeSavedDrafts(), // sessionId -> unsent composer draft {text, attachments}
   lastSent: {}, // sessionId -> the draft most recently sent (for Esc-restore)
   conn: 'connecting', // 'open' | 'connecting' | 'down'
   reconnecting: false, // CHATWS: 'connecting' after a link that was once up (→ "reconnecting…" pill)

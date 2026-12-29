@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
 import { useStore, loadChat, setOpenSession, setAttentionHandler, interruptsOwner, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
@@ -13,7 +13,7 @@ import { toast, dismissToast } from './lib/toast.js';
 import { ESC_INTERRUPT_MS, escInterruptStep, overlayOpen } from './lib/esc-interrupt.js';
 import { Icon } from './lib/icons.js';
 import Rail from './components/Rail.jsx';
-import { useRowLookOpen } from './lib/rowLook.js';
+import { closeRowLook, useRowLookOpen } from './lib/rowLook.js';
 import { useSeen } from './lib/useSeen.js';
 import { nextWaiting } from './components/rail/layout.js';
 import SessionView, { resolveTabs, CHANGES_TAB_ID } from './components/SessionView.jsx';
@@ -26,6 +26,7 @@ import { installReadAloud } from './lib/speak.js';
 import Toaster from './components/Toaster.jsx';
 import Login from './components/Login.jsx';
 import ConfirmHost from './components/ConfirmHost.jsx';
+import ScreenBoundary, { lazyScreen } from './components/ScreenBoundary.jsx';
 import { Archive, Bell, Brain, ChevronDown, ChevronUp, CircleHelp, CircleUser, Contrast, Diff, House, Languages, Menu, Pencil, Plus, Puzzle, Settings as SettingsIcon, Trash2, X } from 'lucide-react';
 import { Button } from './components/ui/button.jsx';
 import { Badge } from './components/ui/badge.jsx';
@@ -38,22 +39,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 // first view (rail + session) ships without Settings, the launcher, setup, skills,
 // brain, agents, the palette, shortcuts and the dialogs. The fallbacks hold the
 // same space (a flexible empty pane / nothing for overlays), so nothing shifts.
-const lazyNamed = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })));
-const Settings = lazy(() => import('./components/Settings.jsx'));
-const SkillsView = lazy(() => import('./components/SkillsView.jsx'));
-const BrainView = lazy(() => import('./components/BrainView.jsx'));
-const AgentView = lazy(() => import('./components/AgentView.jsx'));
-const Setup = lazy(() => import('./components/Setup.jsx'));
-const Wizard = lazy(() => import('./components/Wizard.jsx'));
-const Launcher = lazy(() => import('./components/Launcher.jsx'));
-const SessionOptionsPicker = lazyNamed(() => import('./components/Launcher.jsx'), 'SessionOptionsPicker');
-const QuickSwitcher = lazy(() => import('./components/QuickSwitcher.jsx'));
-const RowLayoutDialog = lazy(() => import('./components/RowLayoutDialog.jsx'));
-const ShortcutsHelp = lazy(() => import('./components/ShortcutsHelp.jsx'));
-const ScreenModal = lazy(() => import('./components/ScreenModal.jsx'));
-const ArchiveDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'ArchiveDialog');
-const DeleteDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'DeleteDialog');
-const EditSessionDialog = lazyNamed(() => import('./components/Dialogs.jsx'), 'EditSessionDialog');
+const Settings = lazyScreen(() => import('./components/Settings.jsx'));
+const SkillsView = lazyScreen(() => import('./components/SkillsView.jsx'));
+const BrainView = lazyScreen(() => import('./components/BrainView.jsx'));
+const AgentView = lazyScreen(() => import('./components/AgentView.jsx'));
+const Setup = lazyScreen(() => import('./components/Setup.jsx'));
+const Wizard = lazyScreen(() => import('./components/Wizard.jsx'));
+const Launcher = lazyScreen(() => import('./components/Launcher.jsx'));
+const SessionOptionsPicker = lazyScreen(() => import('./components/Launcher.jsx'), 'SessionOptionsPicker');
+const QuickSwitcher = lazyScreen(() => import('./components/QuickSwitcher.jsx'));
+const RowLayoutDialog = lazyScreen(() => import('./components/RowLayoutDialog.jsx'));
+const ShortcutsHelp = lazyScreen(() => import('./components/ShortcutsHelp.jsx'));
+const ScreenModal = lazyScreen(() => import('./components/ScreenModal.jsx'));
+const ArchiveDialog = lazyScreen(() => import('./components/Dialogs.jsx'), 'ArchiveDialog');
+const DeleteDialog = lazyScreen(() => import('./components/Dialogs.jsx'), 'DeleteDialog');
+const EditSessionDialog = lazyScreen(() => import('./components/Dialogs.jsx'), 'EditSessionDialog');
 const ViewFallback = () => <div className="min-h-0 flex-1" aria-busy="true" />;
 
 // matchesHotkey (the "Cmd+Shift+V" parser) lives in lib/voice.js (VOICE2).
@@ -981,6 +981,7 @@ function Cockpit() {
             ? t('chrome.topbar.newSession')
             : previewTicket || selected?.title || 'Arigami';
 
+  const view = settingsOpen ? 'settings' : skillsOpen ? 'skills' : brainOpen ? 'brain' : agentOpen ? 'agent' : wizardOpen ? 'wizard' : setupOpen ? 'setup' : launcher ? 'launcher' : 'session';
   let main;
   if (settingsOpen) {
     main = <Settings category={settingsCat} section={settingsSection} initialAdd={settingsAdd} onCategory={(c) => { setSettingsCat(c); setSettingsSection(''); setSettingsAdd(false); }} onClose={() => setSettingsOpen(false)} />;
@@ -1163,6 +1164,7 @@ function Cockpit() {
               className={visible ? 'flex min-h-0 flex-1' : 'kept-hidden absolute inset-0 flex'}
               {...(visible ? {} : { inert: '', 'aria-hidden': 'true' })}
             >
+              <ScreenBoundary>
               <SessionView
                 session={s}
                 visible={visible}
@@ -1174,12 +1176,16 @@ function Cockpit() {
                 addTabOpen={visible && addTabOpen}
                 setAddTabOpen={setAddTabOpen}
               />
+              </ScreenBoundary>
             </div>
           );
         })}
-        <Suspense fallback={<ViewFallback />}>{main}</Suspense>
+        <ScreenBoundary view={view} online={conn === 'open'}>
+          <Suspense fallback={<ViewFallback />}>{main}</Suspense>
+        </ScreenBoundary>
       </main>
       <VoiceHUD />
+      <ScreenBoundary overlay online={conn === 'open'} onClose={() => { setQuickSwitcherOpen(false); setShortcutsOpen(false); setDialog(null); closeRowLook(); closeScreenTakeover(); }}>
       <Suspense fallback={null}>
       {quickSwitcherOpen && (
         <QuickSwitcher
@@ -1216,6 +1222,7 @@ function Cockpit() {
           context). Closing never answers the request. */}
       {storeState.screen.modal && <ScreenModal context={storeState.screen.modal} onClose={closeScreenTakeover} />}
       </Suspense>
+      </ScreenBoundary>
       <ConfirmHost />
       <Toaster />
       <VaultAutoFill />
