@@ -137,8 +137,8 @@ vulnerabilities: [SECURITY.md](SECURITY.md).
 - [docs/TELEMETRY.md](docs/TELEMETRY.md) — opt-in telemetry: what is sent, how to turn it off, self-host the collector
 - [docs/SECURITY.md](docs/SECURITY.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
-Windows: `bin\host.ps1` mirrors `bin/host` (start/launch/doctor/install as a
-Scheduled Task); `server/lib/platform.ts` normalizes the POSIX assumptions.
+Windows: `bin\host` starts and manages the host (start, launch, pair, doctor, and
+install as a Scheduled Task); `server/lib/platform.ts` normalizes the POSIX assumptions.
 macOS: `bin/host install` registers a launchd agent and `bin/install-app` builds
 a one-click `Arigami.app`.
 

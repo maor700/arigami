@@ -15,6 +15,7 @@ import { supervise } from './lib/children.js';
 import { gitAuthEnv, gitEnvFor } from './lib/git-auth.js';
 import { cfg, setEngineReadiness } from './lib/config.js';
 import { claudeBin } from './lib/claude-bin.js';
+import { installerCommand } from './lib/engine-install.js';
 import { geminiReady, findAgy, agyLoggedIn } from './lib/gemini-cli.js';
 import { syncComposioKey } from './lib/mcp-servers.js';
 import { hasCredentials, hasLocalCodexLogin } from './accounts.js';
@@ -843,8 +844,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
   // --- Global credential gates ---
   // 0) The Claude Code CLI itself must be installed — the onboarding skill runs
   //    INSIDE a claude session, so without the binary there is no session to open.
-  //    Guided manual install (not auto): npm/bun global + PATH refresh + auth are
-  //    too flaky to silently automate. In the container it's baked in → always ok.
+  //    Installed by a click on the engine card (engine-install.ts), never silently.
   const cliOk = claudeCliFound();
   const claudeOk = claudeAuthed();
   const codexCliOk = codexOnPath();
@@ -867,7 +867,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
     action: 'onboarding.claudeInstallHelp',
     detail: cliOk
       ? undefined
-      : 'Install globally: npm i -g @anthropic-ai/claude-code (or `brew install claude`), then Recheck',
+      : `Press Install on the Claude card, or run: ${installerCommand('claude')}`,
   });
   steps.push({
     id: 'claude-auth',
@@ -890,7 +890,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
     required: codexReq,
     autoFixable: false,
     dependsOn: [],
-    detail: codexCliOk ? undefined : 'Install globally: npm i -g @openai/codex, then Recheck',
+    detail: codexCliOk ? undefined : `Press Install on the Codex card, or run: ${installerCommand('codex')}`,
   });
   steps.push({
     id: 'codex-auth',
@@ -1338,7 +1338,7 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
         : other('claude')
           ? `optional — ${other('claude')} is connected`
           : !cli
-            ? 'Claude Code CLI not found on PATH — install it first (npm i -g @anthropic-ai/claude-code)'
+            ? 'Claude Code is not installed yet — press Install on the Claude card'
             : 'sign in with Claude (PKCE) or paste a token',
       data: { cli, authed: cauth },
     },
@@ -1353,7 +1353,7 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
         : other('codex')
           ? `optional — ${other('codex')} is connected`
           : !xcli
-            ? 'Codex CLI not found on PATH — install it first (npm i -g @openai/codex)'
+            ? 'Codex is not installed yet — press Install on the Codex card'
             : 'sign in with ChatGPT or paste an OpenAI API key',
       data: { cli: xcli, authed: xauth },
     },

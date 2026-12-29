@@ -77,6 +77,21 @@ export function which(
   return null;
 }
 
+/**
+ * The program that an npm `.cmd` shim starts. Windows refuses to spawn a .cmd file without a shell (EINVAL), and a
+ * shell would cut the long multi-line arguments of a session. The path itself when it is no shim of an .exe.
+ */
+export function unshim(bin: string): string {
+  if (!/\.cmd$/i.test(bin)) return bin;
+  try {
+    const target = /"%~?dp0%?\\([^"%]+\.exe)"\s+%\*/i.exec(fs.readFileSync(bin, 'utf8'))?.[1];
+    const exe = target && path.join(path.dirname(bin), ...target.split('\\'));
+    return exe && fs.existsSync(exe) ? exe : bin;
+  } catch {
+    return bin;
+  }
+}
+
 /** Extra user bin dirs to append to PATH — the ones a thin-PATH launch misses. */
 export function extraBinDirs(): string[] {
   const dirs = isWin
@@ -84,6 +99,7 @@ export function extraBinDirs(): string[] {
         path.join(HOME, '.local', 'bin'),
         path.join(HOME, '.bun', 'bin'),
         path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm'),
+        path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'Programs', 'OpenAI', 'Codex', 'bin'),
         'C:\\Program Files\\nodejs',
         'C:\\Program Files\\Git\\cmd',
         'C:\\Program Files\\GitHub CLI',

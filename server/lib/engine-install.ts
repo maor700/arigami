@@ -4,11 +4,11 @@
 //   claude — at first boot when missing (it is the default engine): claude-update.js runs the native installer.
 //   codex  — lazily, the first time a Codex account is added: `npm i -g --prefix ~/.local @openai/codex@latest`.
 // Outside a container nothing is installed behind the user's back unless ARIGAMI_<ENGINE>_AUTOINSTALL=1;
-// =0 turns it off everywhere.
+// =0 turns it off everywhere. A person's click on "Install" (installEngine) always may.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { which, extraBinDirs, HOME } from './platform.js';
+import { which, extraBinDirs, HOME, isWin } from './platform.js';
 
 export type Engine = 'claude' | 'codex';
 
@@ -21,6 +21,25 @@ export function autoInstallAllowed(engine: Engine, env: NodeJS.ProcessEnv = proc
   const knob = env[`ARIGAMI_${engine.toUpperCase()}_AUTOINSTALL`];
   if (knob === '0') return false;
   return knob === '1' || container;
+}
+
+// The vendors' own installers. They need no Node and no admin rights, and put the CLI under the user's home.
+const INSTALLERS = {
+  claude: { sh: 'https://claude.ai/install.sh', ps1: 'https://claude.ai/install.ps1', shArgs: 'bash -s latest', shShown: 'bash' },
+  codex: { sh: 'https://chatgpt.com/codex/install.sh', ps1: 'https://chatgpt.com/codex/install.ps1', shArgs: 'sh', shShown: 'sh' },
+} as const;
+
+/** argv that runs the vendor's installer. A clean Ubuntu desktop has wget and no curl. */
+export function installerArgv(engine: Engine, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  const i = INSTALLERS[engine];
+  if (platform === 'win32') return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `irm ${i.ps1} | iex`]];
+  return ['bash', ['-c', `set -o pipefail; get() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }; get ${i.sh} | ${i.shArgs}`]];
+}
+
+/** The same install as a line for a person's own terminal. */
+export function installerCommand(engine: Engine, platform: NodeJS.Platform = process.platform): string {
+  const i = INSTALLERS[engine];
+  return platform === 'win32' ? `irm ${i.ps1} | iex` : `curl -fsSL ${i.sh} | ${i.shShown}`;
 }
 
 /** Where a user-level install puts things: ~/.local (bin → ~/.local/bin). */
@@ -46,13 +65,27 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 
 export interface RunResult { code: number; output: string; timedOut?: boolean; error?: string | null }
 
-export function runNpm(args: string[], timeoutMs = 10 * 60 * 1000): Promise<RunResult> {
+function run(cmd: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
-    execFile('npm', args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, CI: '1', NO_COLOR: '1', npm_config_update_notifier: 'false' } }, (err, stdout, stderr) => {
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, CI: '1', NO_COLOR: '1', ...env } }, (err, stdout, stderr) => {
       const output = `${stdout || ''}${stderr ? `\n${stderr}` : ''}`.trim();
       resolve({ code: err ? (typeof (err as any).code === 'number' ? (err as any).code : 1) : 0, timedOut: !!(err as any)?.killed, output, error: err ? err.message : null });
     });
   });
+}
+
+export function runNpm(args: string[], timeoutMs = 10 * 60 * 1000): Promise<RunResult> {
+  return run('npm', args, { npm_config_update_notifier: 'false' }, timeoutMs);
+}
+
+export function runInstaller(engine: Engine, timeoutMs = 10 * 60 * 1000): Promise<RunResult> {
+  const [cmd, args] = installerArgv(engine);
+  return run(cmd, args, { CODEX_NON_INTERACTIVE: '1' }, timeoutMs);
+}
+
+/** The last lines an installer printed: what a person needs to read when it failed. */
+export function outputTail(output: string): string {
+  return output.split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' · ');
 }
 
 let codexInflight: Promise<string> | null = null;
@@ -70,24 +103,57 @@ export function ensureCodexCli(deps: {
   const find = deps.find || (() => findCodex());
   const found = find();
   if (found) return Promise.resolve(found);
-  if (!(deps.allowed || (() => autoInstallAllowed('codex')))()) return Promise.reject(new Error('codex is not installed on this host — install it (npm i -g @openai/codex) and try again'));
+  if (!(deps.allowed || (() => autoInstallAllowed('codex')))()) return Promise.reject(new Error('codex is not installed on this host — press Install on the Codex card and try again'));
   if (codexInflight) return codexInflight;
   const emit = deps.emit || defaultEmit;
-  const run = deps.run || ((a: string[]) => runNpm(a));
+  const install = deps.run || ((a: string[]) => (!isWin && which('npm') ? runNpm(a) : runInstaller('codex')));
   emit({ kind: 'codex-update-started', from: null, to: 'latest', reason: 'install' });
   codexInflight = (async () => {
-    const r = await run(codexNpmArgs());
+    const r = await install(codexNpmArgs());
     const bin = find();
     if (r.code === 0 && bin) {
       emit({ kind: 'codex-update-done', from: null, to: 'latest', reason: 'install' });
       return bin;
     }
-    const tail = r.output.split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' · ');
+    const tail = outputTail(r.output);
     const error = r.timedOut ? 'the codex install timed out' : `the codex install failed${tail ? `: ${tail}` : ` (exit ${r.code})`}`;
     emit({ kind: 'codex-update-failed', from: null, error, reason: 'install' });
     throw new Error(error);
   })().finally(() => { codexInflight = null; });
   return codexInflight;
+}
+
+export interface InstallView { state: 'idle' | 'running' | 'failed' | 'done'; error: string | null; command: string }
+
+let codexError: string | null = null;
+
+/** What the setup card shows while an engine's CLI is missing. */
+export async function installView(engine: Engine): Promise<InstallView> {
+  const command = installerCommand(engine);
+  if (engine === 'codex') {
+    if (codexInflight) return { state: 'running', error: null, command };
+    const bin = findCodex();
+    return bin && (!path.isAbsolute(bin) || fs.existsSync(bin)) ? { state: 'done', error: null, command } : { state: codexError ? 'failed' : 'idle', error: codexError, command };
+  }
+  const { claudeUpdater, isMissing } = await import('./claude-update.js');
+  const st = (await claudeUpdater()).status();
+  if (st.applying) return { state: 'running', error: null, command };
+  if (!isMissing((await import('./claude-bin.js')).claudeBin())) return { state: 'done', error: null, command };
+  const last = st.lastUpdate?.reason === 'install' && !st.lastUpdate.ok ? st.lastUpdate.error : null;
+  const error = st.deferred ? `not enough free memory: ${st.deferred.availableMb}MB available, ${st.deferred.minFreeMb}MB needed` : last;
+  return { state: error ? 'failed' : 'idle', error, command };
+}
+
+/** A person pressed Install. Starts it and returns at once; installView() follows it. */
+export async function installEngine(engine: Engine): Promise<InstallView> {
+  if (engine === 'codex') {
+    codexError = null;
+    ensureCodexCli({ allowed: () => true }).catch((e) => { codexError = (e as Error).message; });
+  } else {
+    const cu = await import('./claude-update.js');
+    void cu.installClaude(await cu.claudeUpdater());
+  }
+  return installView(engine);
 }
 
 function defaultEmit(event: Record<string, unknown>): void {

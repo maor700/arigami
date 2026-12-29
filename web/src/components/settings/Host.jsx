@@ -334,7 +334,8 @@ export default function Host({ section = '' }) {
   // VER1 — the version row's derived state.
   const avail = ver?.available?.version || null;
   const newer = !!avail && !!ver?.version && cmpVer(avail, ver.version) > 0;
-  const canUpdate = !!ver && !st?.docker && (newer || ver.ahead > 0);
+  const packaged = st?.channel === 'packaged'; // the desktop app: a new version is a new installer
+  const canUpdate = !!ver && !st?.docker && !packaged && (newer || ver.ahead > 0);
   const dirtyList = updateErr?.dirty?.length ? updateErr.dirty : st?.dirty || [];
   const blocked = dirtyList.length > 0 || ver?.sharedBase === false || (ver?.behind > 0 && ver?.ahead > 0);
   const readyJob = upg && upg.ok && upg.needsRestart && phase !== 'exiting' ? upg : null;
@@ -343,11 +344,11 @@ export default function Host({ section = '' }) {
   return (
     <>
       <Section id="host" title={t('host.title')} first>
-        <Field label={t('host.version')} hint={t('host.version.hint')} wrap>
+        <Field label={t('host.version')} hint={t(packaged ? 'host.ver.app.hint' : 'host.version.hint')} wrap>
           <div className="flex w-full max-w-full flex-col items-end gap-1.5">
             <span className="max-w-full break-all font-mono text-xs text-fg" dir="ltr">
               <span className="text-fgdim">{t('host.ver.current')} </span>
-              {ver ? `v${ver.version}${ver.commit ? ` · ${ver.commit}` : ''}${ver.branch ? ` · ${ver.branch}` : ''}` : '…'}
+              {ver && packaged ? `v${ver.version}` : ver ? `v${ver.version}${ver.commit ? ` · ${ver.commit}` : ''}${ver.branch ? ` · ${ver.branch}` : ''}` : '…'}
             </span>
             {ver && !st?.docker && (
               <span className="max-w-full break-all font-mono text-xs text-fg" dir="ltr">
@@ -358,7 +359,8 @@ export default function Host({ section = '' }) {
             )}
             <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-fgdim">
               {ver && !st?.docker && (
-                ver.ahead === null ? t('host.noUpstream')
+                packaged && !newer ? (avail ? t('host.upToDate') : null)
+                : ver.ahead === null && !packaged ? t('host.noUpstream')
                 : newer ? <span className="text-warn">{t('host.ver.newer', { v: avail })}</span>
                 : ver.ahead > 0 ? <span className="text-warn">{t('host.ver.aheadOnly', { n: ver.ahead })}</span>
                 : t('host.upToDate')
@@ -368,6 +370,12 @@ export default function Host({ section = '' }) {
             </span>
             {canUpdate && !upgRunning && !readyJob && (
               <button type="button" disabled={disabled || blocked || !st?.allowUpgrade} onClick={update} className={BTN}>{t('host.ver.update')}</button>
+            )}
+            {packaged && newer && (
+              <>
+                <a href={ver.available.download?.url || ver.available.release?.url} target="_blank" rel="noopener noreferrer" className={BTN}>{t('host.ver.app.download', { v: avail })}</a>
+                <span className="max-w-[17rem] text-end text-xs text-fgdim">{t(ver.available.download ? 'host.ver.app.how' : 'host.ver.app.page')}</span>
+              </>
             )}
             {upgRunning && <span className={warn}>{t('host.ver.updating', { step: upg.step || '…' })}</span>}
             {st && !st.allowUpgrade && !st.docker && <span className={warn}>{t('host.upgradeDisabled')}</span>}
@@ -521,7 +529,7 @@ export default function Host({ section = '' }) {
           </Field>
         </Section>
 
-        {!st?.docker && (
+        {!st?.docker && !packaged && (
           <Section id="upgrade-legacy" title={t('host.upgrade')}>
             <Field label={t('host.upgrade')} hint={`${t('host.upgrade.legacyHint')} ${st && !st.allowUpgrade ? t('host.upgradeDisabled') : t('host.upgrade.hint')}`} wrap>
               <div className="flex flex-col items-end gap-1.5">

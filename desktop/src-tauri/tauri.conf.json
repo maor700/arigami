@@ -25,6 +25,31 @@
     ],
     "resources": {
       "resources-staged": "resources-staged"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "curl",
+          "git"
+        ],
+        "preRemoveScript": "linux/preremove.sh"
+      },
+      "rpm": {
+        "depends": [
+          "curl",
+          "git"
+        ],
+        "preRemoveScript": "linux/preremove.sh"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
     }
   }
 }

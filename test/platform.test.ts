@@ -9,7 +9,7 @@ import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { chromeCandidates, findChromeBin } from '../server/lib/platform.ts';
+import { chromeCandidates, findChromeBin, unshim } from '../server/lib/platform.ts';
 import { tmpDir } from './_tmp.js';
 
 test('chromeCandidates: CHROME_BIN then ARIGAMI_CHROME_BIN always come first, on every platform', () => {
@@ -64,4 +64,19 @@ test('findChromeBin: falls through in order — a missing CHROME_BIN does not bl
 
 test('findChromeBin: returns null when nothing on the platform matches and PATH is empty', () => {
   expect(findChromeBin({ PATH: '' }, 'win32')).toBeNull();
+});
+
+test('unshim: an npm .cmd shim answers the .exe that it starts, everything else stays as it is', () => {
+  const dir = tmpDir('arigami-shim-');
+  const target = ['node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'];
+  const cmd = path.join(dir, 'claude.cmd');
+  const shim = (line: string) => `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n${line}\r\n`;
+  fs.writeFileSync(cmd, shim(`"%dp0%\\${target.join('\\')}"   %*`));
+  expect(unshim(cmd)).toBe(cmd); // the target is not there
+  fs.mkdirSync(path.join(dir, ...target.slice(0, -1)), { recursive: true });
+  fs.writeFileSync(path.join(dir, ...target), '');
+  expect(unshim(cmd)).toBe(path.join(dir, ...target));
+  fs.writeFileSync(cmd, shim('"%_prog%"  "%dp0%\\node_modules\\x\\cli.js" %*')); // a script that needs node
+  expect(unshim(cmd)).toBe(cmd);
+  expect(unshim('/usr/bin/claude')).toBe('/usr/bin/claude');
 });

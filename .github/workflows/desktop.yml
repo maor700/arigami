@@ -53,6 +53,10 @@ on:
           linux-x64, windows-x64, macos-arm64, macos-x64
         type: string
         default: all
+      attempt:
+        description: Leave this at 1. The retry job counts with it.
+        type: string
+        default: '1'
 
 permissions:
   contents: write # attaching the installers to the Release
@@ -86,6 +90,7 @@ jobs:
         id: plan
         env:
           TARGETS: ${{ inputs.targets || 'all' }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
         run: |
           set -eu
           ci_test=false
@@ -113,6 +118,11 @@ jobs:
             {"os":"macos-latest",   "name":"macos-arm64"},
             {"os":"macos-15-intel", "name":"macos-x64"}
           ]'
+          # GitHub sometimes has no free Apple silicon runner. A retry builds that
+          # file on the Intel Mac instead, for the other processor (`cross`).
+          if [ "$ATTEMPT" -gt 1 ]; then
+            all="$(jq 'map(if .name == "macos-arm64" then . + {os: "macos-15-intel", cross: "aarch64-apple-darwin"} else . end)' <<<"$all")"
+          fi
           want="$(printf '%s' "$TARGETS" | tr -d '[:space:]')"
           if [ -z "$want" ] || [ "$want" = all ]; then
             sel="$(jq -c . <<<"$all")"
@@ -136,6 +146,7 @@ jobs:
           [ "$tag" = "$desktop" ] || { echo "::error::tag v$tag but desktop/src-tauri/tauri.conf.json says $desktop — mint tags with 'bun run release'"; exit 1; }
 
   build:
+    name: build ${{ matrix.name }}
     needs: gate
     # One platform failing must not cancel the others: three good installers
     # are worth publishing while the fourth is looked at.
@@ -143,11 +154,15 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    env:
+      CROSS_TARGET: ${{ matrix.cross }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cross }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
@@ -237,7 +252,7 @@ jobs:
       # Stages the compiled sidecar + its resources where bundle.resources
       # expects them. tauri-build fails outright without it.
       - name: stage the sidecar (desktop/build.sh)
-        run: bash desktop/build.sh
+        run: bash desktop/build.sh ${CROSS_TARGET:+--target=bun-darwin-arm64}
 
       # The sidecar is a resource, not a Tauri externalBin, so the bundler does
       # not sign it — and notarization rejects an unsigned Mach-O inside
@@ -272,20 +287,37 @@ jobs:
         working-directory: desktop/src-tauri
         run: |
           set -eu
-          if [ -n "${TAURI_CONFIG_OVERRIDE:-}" ]; then
-            bun x "@tauri-apps/cli@^2" build --config "$TAURI_CONFIG_OVERRIDE"
-          else
-            bun x "@tauri-apps/cli@^2" build
-          fi
+          bun x "@tauri-apps/cli@^2" build \
+            ${CROSS_TARGET:+--target "$CROSS_TARGET"} \
+            ${TAURI_CONFIG_OVERRIDE:+--config "$TAURI_CONFIG_OVERRIDE"}
+
+      # macOS calls an app with a broken signature "damaged" and offers no way
+      # to open it, and a file for the other processor does not start.
+      - name: check the Mac app
+        if: runner.os == 'macOS'
+        env:
+          ARCH: ${{ matrix.name == 'macos-arm64' && 'arm64' || 'x86_64' }}
+        run: |
+          set -eu
+          app="$(find desktop/src-tauri/target -path '*/release/bundle/macos/*.app' -prune | head -1)"
+          [ -n "$app" ] || { echo "::error::no .app in the bundle"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          server="$app/Contents/Resources/resources-staged/arigami-server"
+          codesign --verify --strict --verbose=2 "$server"
+          for f in "$app"/Contents/MacOS/* "$server"; do
+            [ "$(lipo -archs "$f")" = "$ARCH" ] || { echo "::error::$f is $(lipo -archs "$f"), not $ARCH"; exit 1; }
+          done
 
       # Everything the bundler produced, flattened into one directory. `rw.*`
-      # is the scratch disk image the macOS dmg step leaves behind mid-build.
+      # is the scratch disk image the macOS dmg step leaves behind mid-build, and
+      # the AppImage step leaves its own tools (linuxdeploy-*.AppImage) there:
+      # only files with our name are installers.
       - name: collect
         run: |
           set -eu
           mkdir -p dist-installers
-          find desktop/src-tauri/target/release/bundle -type f \
-            ! -name 'rw.*' \
+          find desktop/src-tauri/target -path '*/release/bundle/*' -type f \
+            -name 'Arigami*' \
             \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
                -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
             -exec cp {} dist-installers/ \;
@@ -345,3 +377,29 @@ jobs:
               echo 'nothing produced'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # One missing runner must not cost a release its installer. A job that never
+  # got a runner ends as "cancelled", and "Re-run failed jobs" is documented
+  # for failed jobs only, so start a new run for exactly the missing targets.
+  # After the third attempt the run just stays red.
+  retry:
+    needs: [gate, build]
+    if: always() && needs.gate.result == 'success' && needs.build.result != 'success' && needs.gate.outputs.ci_test != 'true' && inputs.attempt != '3'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: build the missing files again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          set -eu
+          # Cancelled with a runner means that a person stopped it.
+          targets="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '
+            [.jobs[] | select(.name | startswith("build "))
+              | select(.conclusion == "failure" or .conclusion == "timed_out" or (.conclusion == "cancelled" and (.runner_name // "") == ""))
+              | .name | ltrimstr("build ")] | join(",")')"
+          [ -n "$targets" ] || { echo "nothing to build again"; exit 0; }
+          echo "::notice::building again: $targets"
+          gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f targets="$targets" -f attempt="$((ATTEMPT + 1))"
