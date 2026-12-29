@@ -16,6 +16,8 @@ export const strings = {
   'chat.skipped': 'דולג',
   'chat.skipThisQuestion': 'דלג על שאלה זו',
   'chat.selectSeveral': 'אפשר לבחור כמה',
+  'chat.stopped': 'התשובה נעצרה',
+  'chat.enterToChoose': 'Enter כדי לבחור עם המקלדת',
   'chat.submitAnswers': 'שליחה',
   'chat.answerEveryQuestion': 'צריך לענות או לדלג על כל שאלה כדי לשלוח',
   'chat.undo': 'ביטול',

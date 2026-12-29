@@ -24,7 +24,7 @@ import { api } from '../lib/api.js';
 import { toastError } from '../lib/toast.js';
 import { errText } from '../lib/errors.js';
 import { useStore, getState, fullCapabilities, ensureFullCapabilities, getDraft, setDraft, setLastSent, interruptSession } from '../lib/store.js';
-import { useIsDesktop } from '../lib/useMedia.js';
+import { isTouch, useIsDesktop } from '../lib/useMedia.js';
 import { engineLabel } from '../lib/engines.js';
 import { setDictationSink, appendDictation } from '../lib/voice.js';
 import { HARD_CAP, shouldStream, fileToBase64, uploadAttachment, pendingAttachment, applyUploadEvent, isAlreadyAttached } from '../lib/attachments.js';
@@ -176,6 +176,7 @@ export function ChatFooter({ session }) {
   const [ctxOpen, setCtxOpen] = useState(false);
   const [quoted, setQuoted] = useState(null); // { kind, text, ts }
   const isDesktop = useIsDesktop();
+  const touch = isTouch();
   const taRef = useRef(null);
   const fileRef = useRef(null);
   const setText = (updater) =>
@@ -517,7 +518,8 @@ export function ChatFooter({ session }) {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); accept(items[active]); return; }
       if (e.key === 'Escape') { e.preventDefault(); setDismissed(true); return; }
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // A touch keyboard has no Shift+Enter: there Enter is a new line and the arrow button sends.
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (!touch || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       send();
     }
@@ -634,6 +636,8 @@ export function ChatFooter({ session }) {
           ref={taRef}
           data-composer
           aria-label={t('rail.replyPlaceholderShort', { engine: engineLabel(session.engine) })}
+          data-composer-idle={!text && !attachments.length && !quoted ? session.id : undefined}
+          enterKeyHint={touch ? 'enter' : 'send'}
           rows={1}
           dir={fieldDir(text)}
           value={text}

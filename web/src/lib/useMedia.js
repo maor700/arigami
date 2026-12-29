@@ -17,3 +17,6 @@ export function useIsDesktop() {
   }, []);
   return desktop;
 }
+
+/** The main pointer is a finger, so the keyboard is most likely the one on the screen. */
+export const isTouch = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;

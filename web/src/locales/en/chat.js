@@ -16,6 +16,8 @@ export const strings = {
   'chat.skipped': 'skipped',
   'chat.skipThisQuestion': 'skip this question',
   'chat.selectSeveral': 'Select one or more',
+  'chat.stopped': 'Answer stopped',
+  'chat.enterToChoose': 'Press Enter to choose with the keyboard',
   'chat.submitAnswers': 'Submit',
   'chat.answerEveryQuestion': 'Answer or skip every question to submit',
   'chat.undo': 'Undo',
