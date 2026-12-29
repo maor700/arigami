@@ -715,7 +715,7 @@ function Cockpit() {
         }
         // Match the ✕ button's predicate (any session, incl. archived) so Esc
         // can always close the launcher whenever the ✕ is shown.
-        if (!ctx.dialog && ctx.launcher && ctx.sessionCount > 0) setLauncher(null);
+        if (!e.defaultPrevented && !overlayOpen() && !ctx.dialog && ctx.launcher && ctx.sessionCount > 0) setLauncher(null);
         return;
       }
       if (e.key === '/' && !isTyping(e) && !e.metaKey && !e.ctrlKey) {

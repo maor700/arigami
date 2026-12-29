@@ -10,13 +10,14 @@
 // #/settings/voice): they land on the General page with the drawer open at
 // the matching section. Nothing was deleted — the ADV/MOVE items of the audit
 // sit inside each page's <Advanced> drawer.
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { setPrefs } from '../lib/prefs.js';
 import { Wave } from './ui.jsx';
 import { Button } from './ui/button.jsx';
 import { Tip } from './ui/tooltip.jsx';
 import { Icon } from '../lib/icons.js';
 import { useT } from '../lib/i18n.js';
+import { overlayOpen } from '../lib/esc-interrupt.js';
 import { useStore } from '../lib/store.js';
 import { useIsDesktop } from '../lib/useMedia.js';
 import { faXmark, faSliders, faLink, faServer, faPuzzlePiece, faWandMagicSparkles, faShieldHalved } from '@fortawesome/free-solid-svg-icons';
@@ -55,35 +56,43 @@ export default function Settings({ category = 'appearance', section = '', initia
   const { cat, section: sec } = resolveCategory(category, section);
   const voiceEnabled = !!config?.voiceEnabled;
 
-  // Escape closes; while a voice hotkey is being recorded the next chord is
-  // captured instead (Voice.jsx owns the button, we own the listener so the
-  // capture phase beats every other global key handler).
+  // While a voice hotkey is being recorded the next chord is captured (Voice.jsx owns the button, we own the
+  // listener so the capture phase beats every other global key handler).
   useEffect(() => {
+    if (!recordingHotkey) return undefined;
     const onKey = (e) => {
-      if (recordingHotkey) {
-        e.preventDefault();
-        e.stopPropagation();
-        const parts = [];
-        if (e.metaKey) parts.push('Cmd');
-        if (e.ctrlKey) parts.push('Ctrl');
-        if (e.altKey) parts.push('Alt');
-        if (e.shiftKey) parts.push('Shift');
-        const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
-        if (!['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) parts.push(key);
-        if (parts.length > 1 || (parts.length === 1 && !['Cmd', 'Ctrl', 'Alt', 'Shift'].includes(parts[0]))) {
-          setPrefs({ voiceHotkey: parts.join('+') });
-          setRecordingHotkey(false);
-        }
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
+      e.preventDefault();
+      e.stopPropagation();
+      const parts = [];
+      if (e.metaKey) parts.push('Cmd');
+      if (e.ctrlKey) parts.push('Ctrl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      if (!['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) parts.push(key);
+      if (parts.length > 1 || (parts.length === 1 && !['Cmd', 'Ctrl', 'Alt', 'Shift'].includes(parts[0]))) {
+        setPrefs({ voiceHotkey: parts.join('+') });
+        setRecordingHotkey(false);
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [onClose, recordingHotkey]);
+  }, [recordingHotkey]);
+
+  // Escape closes the page, after a dialog or a field had the first use of it.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || overlayOpen()) return;
+      e.stopPropagation();
+      onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  // Every page starts at its top. A link to a section scrolls there after it.
+  const pane = useRef(null);
+  useLayoutEffect(() => { if (pane.current) pane.current.scrollTop = 0; }, [cat]);
 
   // Deep link to a section (#/settings/connections/claude) → scroll to it once
   // the category has rendered (sections inside the drawer open it first).
@@ -142,7 +151,7 @@ export default function Settings({ category = 'appearance', section = '', initia
             {SETTINGS_NAV.map(navItem)}
           </nav>
         )}
-        <div data-settings-pane className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+        <div ref={pane} data-settings-pane className="thin-scroll min-h-0 flex-1 overflow-y-auto">
           <div key={cat} className="mx-auto w-full max-w-[40rem] px-4 py-5 sm:px-7">{body}</div>
         </div>
       </div>
