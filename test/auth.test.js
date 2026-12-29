@@ -314,3 +314,14 @@ describe('server boot', () => {
     expect(r.stderr.toString()).toContain('loopback');
   });
 });
+
+test('a pairing code file of another user is replaced, and a code issued by a person signs in that person', () => {
+  const a = mk();
+  const first = a.pair(a.issuePairingCode(), 'first@example.com').user;
+  const second = a.pair(a.issuePairingCode(), 'second@example.com').user;
+  const file = a.pairingFile;
+  fs.writeFileSync(file, 'x');
+  fs.chmodSync(file, 0o400);
+  expect(a.pair(a.issuePairingCode(second.id)).user.id).toBe(second.id);
+  expect(a.pair(a.issuePairingCode()).user.id).toBe(first.id);
+});

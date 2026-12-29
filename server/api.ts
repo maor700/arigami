@@ -4739,7 +4739,7 @@ async function handleAuth(req: IncomingMessage, res: ServerResponse, u: URL, p: 
   }
   if (p === '/__api/auth/pairing-code' && m === 'POST') {
     // Admin re-issues a code (e.g. to pair a second device / user).
-    return json(res, { code: auth.issuePairingCode() });
+    return json(res, { code: auth.issuePairingCode((req as any).auth?.user?.id) });
   }
   if (p === '/__api/auth/config' && m === 'PATCH') {
     const b = (await readBody(req)) as any;

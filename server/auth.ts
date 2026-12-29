@@ -213,10 +213,17 @@ export function createAuth(opts: AuthOptions) {
       return fallback;
     }
   };
+  /** `docker compose exec` runs this file's CLI as root, and the host runs as the owner of the data folder. */
+  const giveToDataOwner = (...paths: string[]): void => {
+    if (process.getuid?.() !== 0) return;
+    const { uid, gid } = fs.statSync(opts.dir);
+    if (uid !== 0) for (const p of paths) fs.chownSync(p, uid, gid);
+  };
   const writeJson = (file: string, v: unknown, restrict = true): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + '\n', restrict ? { mode: 0o600 } : undefined);
+    giveToDataOwner(tmp);
     fs.renameSync(tmp, file);
   };
 
@@ -339,10 +346,15 @@ export function createAuth(opts: AuthOptions) {
       return '';
     }
   }
-  function issuePairingCode(): string {
+  // Whom a code from Settings signs in. A code from the CLI, or from before a restart, has no one here: the first admin.
+  let codeFor: { code: string; userId: string } | null = null;
+  function issuePairingCode(userId?: string): string {
     const code = generatePairingCode();
     fs.mkdirSync(runDir, { recursive: true });
+    fs.rmSync(pairingFile, { force: true }); // one that another user wrote cannot be opened for writing
     fs.writeFileSync(pairingFile, code + '\n', { mode: 0o600 });
+    giveToDataOwner(runDir, pairingFile);
+    codeFor = userId ? { code: normCode(code), userId } : null;
     return code;
   }
   function burnPairingCode(): void {
@@ -381,7 +393,7 @@ export function createAuth(opts: AuthOptions) {
     burnPairingCode(); // one-time
     // Possession of the code == possession of the server's filesystem, so it
     // always yields admin: the existing user (by email) or a new admin.
-    const user = (email && findByEmail(email)) || (!email && users.find((u) => u.role === 'admin')) || createUser(email || 'admin', 'admin');
+    const user = (email && findByEmail(email)) || (!email && ((codeFor?.code === want && getUser(codeFor.userId)) || users.find((u) => u.role === 'admin'))) || createUser(email || 'admin', 'admin');
     return { ok: true, user };
   }
 

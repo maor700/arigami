@@ -132,7 +132,7 @@ export const strings = {
   'auth.settings.you': 'מחובר/ת בתור',
   'auth.settings.logout': 'התנתקות',
   'auth.settings.pairAnother': 'חיבור מכשיר נוסף',
-  'auth.settings.pairAnotherHint': 'מנפיק קוד חד-פעמי לכניסה ממכשיר אחר או כמשתמש אחר.',
+  'auth.settings.pairAnotherHint': 'מנפיק קוד חד-פעמי למכשיר נוסף שלך. מי שמזין אותו נכנס בשמך, עם הרשאות מנהל מלאות.',
   'auth.settings.pairCodeHint': 'הזינו במכשיר השני. חד-פעמי; מחליף קוד ממתין.',
   'auth.settings.issueCode': 'הנפק קוד',
   'auth.settings.remove': 'הסרה',

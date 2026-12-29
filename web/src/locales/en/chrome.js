@@ -132,7 +132,7 @@ export const strings = {
   'auth.settings.you': 'Signed in as',
   'auth.settings.logout': 'Sign out',
   'auth.settings.pairAnother': 'Pair another device',
-  'auth.settings.pairAnotherHint': 'Issues a one-time code to sign in from another device or as another user.',
+  'auth.settings.pairAnotherHint': 'Issues a one-time code for another device of yours. Whoever enters it signs in as you, with full admin access.',
   'auth.settings.pairCodeHint': 'Enter this on the other device. Single-use; replaces any pending code.',
   'auth.settings.issueCode': 'Issue code',
   'auth.settings.remove': 'remove',
