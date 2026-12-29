@@ -865,7 +865,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
     required: codexReq,
     autoFixable: false,
     dependsOn: [],
-    detail: codexCliOk ? undefined : 'Install globally: npm i -g @openai/codex, then Recheck',
+    detail: codexCliOk ? undefined : 'Install globally: npm i -g --prefix ~/.local @openai/codex, then Recheck',
   });
   steps.push({
     id: 'codex-auth',
@@ -1328,7 +1328,7 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
         : other('codex')
           ? `optional — ${other('codex')} is connected`
           : !xcli
-            ? 'Codex CLI not found on PATH — install it first (npm i -g @openai/codex)'
+            ? 'Codex CLI not found on PATH — install it first (npm i -g --prefix ~/.local @openai/codex)'
             : 'sign in with ChatGPT or paste an OpenAI API key',
       data: { cli: xcli, authed: xauth },
     },

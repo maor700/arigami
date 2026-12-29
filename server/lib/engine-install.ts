@@ -70,7 +70,7 @@ export function ensureCodexCli(deps: {
   const find = deps.find || (() => findCodex());
   const found = find();
   if (found) return Promise.resolve(found);
-  if (!(deps.allowed || (() => autoInstallAllowed('codex')))()) return Promise.reject(new Error('codex is not installed on this host — install it (npm i -g @openai/codex) and try again'));
+  if (!(deps.allowed || (() => autoInstallAllowed('codex')))()) return Promise.reject(new Error('codex is not installed on this host — install it (npm i -g --prefix ~/.local @openai/codex) and try again'));
   if (codexInflight) return codexInflight;
   const emit = deps.emit || defaultEmit;
   const run = deps.run || ((a: string[]) => runNpm(a));

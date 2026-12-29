@@ -21,7 +21,7 @@ import { faCheck, faRotateRight } from '@fortawesome/free-solid-svg-icons';
 
 export const ENGINE_SPECS = [
   { id: 'claude', name: 'Claude', flow: 'pkce', install: 'npm i -g @anthropic-ai/claude-code' },
-  { id: 'codex', name: 'Codex', flow: 'codex', install: 'npm i -g @openai/codex' },
+  { id: 'codex', name: 'Codex', flow: 'codex', install: 'npm i -g --prefix ~/.local @openai/codex' },
   // agy has no one-line install: the card links to its own getting-started page (the address agy's help prints).
   { id: 'gemini', name: 'Gemini', flow: 'gemini', token: false, installUrl: 'https://antigravity.google/docs/getting-started.md' },
 ];
@@ -37,7 +37,7 @@ function EngineCard({ spec, cap, others, sessionId, owner, onChanged, onDone }) 
   const t = useT();
   const [phase, setPhase] = useState('idle'); // idle | waiting | error — from the OAuth step
   const ok = !!cap?.ok;
-  const cli = cap?.data?.cli !== false;
+  const cli = cap?.data?.cli !== false || !!cap?.data?.autoInstall;
   const step = ok ? 4 : phase === 'waiting' ? 2 : phase === 'error' ? 1 : 1;
     return (
     <section data-engine={spec.id} data-connected={ok ? 'true' : 'false'} className="flex min-w-0 flex-col rounded-lg border border-hair bg-panel px-4 py-4">

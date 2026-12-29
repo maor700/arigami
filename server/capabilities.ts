@@ -20,6 +20,7 @@ import * as mcpConn from './mcp-connections.js';
 import * as hostGrants from './lib/mcp-grants.js';
 import { cfg } from './lib/config.js';
 import { ARIGAMI_DIR } from './lib/instance.js';
+import { autoInstallAllowed } from './lib/engine-install.js';
 import * as ob from './onboarding.js';
 import * as vp from './voice-providers.js';
 
@@ -530,7 +531,8 @@ function staticCapabilities(p: CapabilityProbes, owner: Owner = GLOBAL_OWNER): C
       provider: 'local',
       check: () => {
         const c = p.codex();
-        if (!c.cli) return { ok: false, detail: 'Codex CLI not found on PATH — install it first (npm i -g @openai/codex)', data: { cli: false } };
+        if (!c.cli && autoInstallAllowed('codex')) return { ok: false, detail: 'sign in with ChatGPT or paste an OpenAI API key', data: { cli: false, autoInstall: true } };
+        if (!c.cli) return { ok: false, detail: 'Codex CLI not found on PATH — install it first (npm i -g --prefix ~/.local @openai/codex)', data: { cli: false } };
         return c.authed ? { ok: true, detail: 'signed in', data: { cli: true } } : { ok: false, detail: 'sign in with ChatGPT or paste an OpenAI API key', data: { cli: true } };
       },
       manual: {
