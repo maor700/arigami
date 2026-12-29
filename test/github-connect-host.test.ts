@@ -20,7 +20,14 @@ const capability = async (id: string) => ((await (await fetch(`${base}/__api/set
 beforeAll(async () => {
   dir = tmpDir('arigami-gh-');
   for (const d of ['home', 'bin']) fs.mkdirSync(path.join(dir, d));
-  fs.writeFileSync(path.join(dir, 'bin', 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'bin', 'gh'), `#!/bin/sh
+[ "$1 $2" = "auth login" ] || exit 1
+case "$*" in *--skip-ssh-key*) printf 'unknown flag: --skip-ssh-key\\n\\nUsage:  gh auth login [flags]\\n'; exit 1;; esac
+printf '? Authenticate Git with your GitHub credentials? (Y/n) \\033[6n'; read a; case "$a" in *'[1;1R'*) ;; *) sleep 30;; esac
+echo '? How would you like to proceed?  [Use arrows to move, type to filter]'; read a
+echo '! One-time code (ABCD-1234) copied to clipboard'; echo 'Press Enter to open github.com in your browser...'; read b
+sleep 30
+`, { mode: 0o755 });
   github = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: (q) => (q.headers.get('authorization')?.includes('GOOD') ? Response.json({ login: 'octo' }) : new Response('{}', { status: 401 })) });
   const port = await new Promise<number>((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); }); });
   base = `http://127.0.0.1:${port}`;
@@ -45,4 +52,15 @@ test('GitHub connected for the agents also serves the repositories', async () =>
   expect((await capability('mcp:github')).ok).toBe(true);
   expect((await capability('git')).ok).toBe(true);
   expect((await post('/__api/setup/git', { token: GOOD })).json).toMatchObject({ ok: true, login: 'octo' });
+});
+
+test('the browser sign-in passes the questions of gh and shows the code', async () => {
+  await post('/__api/setup/git', { action: 'device' });
+  let device: any;
+  for (let i = 0; i < 100 && !device?.code && !device?.error; i++) {
+    await Bun.sleep(100);
+    device = (await post('/__api/setup/git', { action: 'poll' })).json.device;
+  }
+  await post('/__api/setup/git', { action: 'cancel' });
+  expect(device).toMatchObject({ code: 'ABCD-1234', url: 'https://github.com/login/device', error: null });
 });

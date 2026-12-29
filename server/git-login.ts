@@ -23,12 +23,14 @@ interface Flow extends GhLoginView {
   child?: ChildProcess;
   buf: string;
   timer?: NodeJS.Timeout;
-  pressed?: boolean;
+  answered: Set<RegExp>;
 }
 
 let flow: Flow | null = null;
 
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+/** gh waits at each of these, and its default answer is the one that connects git. */
+const ENTER_PROMPTS = [/How would you like to proceed\?/i, /Authenticate Git with your GitHub credentials\?/i, /press enter/i];
 /** What gh says before its usage text, which it prints after any wrong flag. */
 export const failureLine = (out: string): string =>
   stripAnsi(out).split(/^Usage:/m)[0].split('\n').map((l) => l.trim()).filter(Boolean).slice(-2).join(' ');
@@ -50,7 +52,7 @@ export function startGhLogin(): GhLoginView {
   if (flow && (flow.state === 'starting' || flow.state === 'awaiting')) return view(flow);
   const gh = which('gh');
   if (!gh) return { state: 'error', code: null, url: null, error: 'gh CLI is not installed — paste a token instead' };
-  const f: Flow = { state: 'starting', code: null, url: null, error: null, buf: '' };
+  const f: Flow = { state: 'starting', code: null, url: null, error: null, buf: '', answered: new Set() };
   let child: ChildProcess;
   try {
     const [bin, ...args] = ptyArgs(BRIDGE, [gh, 'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https']);
@@ -64,17 +66,21 @@ export function startGhLogin(): GhLoginView {
   f.child = child;
   flow = f;
   const onText = (d: Buffer | string): void => {
-    f.buf = (f.buf + d.toString()).slice(-20_000);
+    const text = d.toString();
+    f.buf = (f.buf + text).slice(-20_000);
+    // gh 2.45 asks the terminal where the cursor is and reads no answer from a person until it knows.
+    for (const _ of text.matchAll(/\x1b\[6n/g)) child.stdin?.write('\x1b[1;1R');
     const clean = stripAnsi(f.buf);
-    const code = clean.match(/one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})/i);
+    const code = clean.match(/one-time code:?\s*\(?([A-Z0-9]{4}-[A-Z0-9]{4})/i);
     if (code && !f.code) f.code = code[1].toUpperCase();
     const url = clean.match(/https:\/\/github\.com\/login\/device\S*/);
-    if (url && !f.url) f.url = url[0];
+    if ((url || f.code) && !f.url) f.url = url?.[0] || 'https://github.com/login/device';
     if (f.code && f.url && f.state === 'starting') f.state = 'awaiting';
-    if (/press enter/i.test(clean) && !f.pressed) {
-      f.pressed = true;
+    for (const prompt of ENTER_PROMPTS) {
+      if (f.answered.has(prompt) || !prompt.test(clean)) continue;
+      f.answered.add(prompt);
       try {
-        child.stdin?.write('\n');
+        child.stdin?.write('\r');
       } catch {
         /* ignore */
       }

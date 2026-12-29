@@ -178,7 +178,7 @@ export default function OAuthCodeStep({ capability, manual = {}, onDone, onCance
             <div dir="ltr" className="mt-1 max-h-[4.5rem] overflow-auto break-all rounded-md border border-hair bg-muted px-2 py-1.5 font-mono text-xs select-all">{link.url}</div>
           </details>
         )}
-        {flow === 'device' && (
+        {flow === 'device' && (link.code || !err) && (
           <div className={`${CARD} px-4 py-3`}>
             <div className="text-xs text-fgdim">{t('setup.oauth.deviceCode')}</div>
             {link.code ? (
