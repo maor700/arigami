@@ -26,7 +26,7 @@ const DialogContent = React.forwardRef(function DialogContent({ className, child
         ref={ref}
         data-slot="dialog-content"
         className={cn(
-          'fixed start-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-1.5rem)] w-[min(35rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl bg-popover p-5 text-popover-foreground shadow-dialog outline-none duration-200 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 rtl:translate-x-1/2',
+          'fixed start-1/2 top-[calc(var(--app-height)/2)] z-50 grid max-h-[calc(var(--app-height)-1.5rem)] w-[min(35rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl bg-popover p-5 text-popover-foreground shadow-dialog outline-none duration-200 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 rtl:translate-x-1/2',
           className,
         )}
         {...props}

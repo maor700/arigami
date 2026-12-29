@@ -335,6 +335,11 @@ html {
     --app-height: 100dvh;
   }
 }
+/* A dialog can set a height of its own, measured on the whole screen. It must still end above the keyboard. */
+:root[data-keyboard] :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]) {
+  max-height: calc(var(--app-height) - 1.5rem);
+  overflow-y: auto;
+}
 
 body {
   font-family: var(--font-sans);

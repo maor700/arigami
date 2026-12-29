@@ -57,6 +57,7 @@ export const strings = {
   'screen.typeIntoHint': 'Cmd/Ctrl+C ו-Cmd/Ctrl+V עובדים עכשיו בין המחשב שלך למסך הזה. השדה למטה עדיין כאן להקלדה של טקסט בבת אחת (Enter גם לוחץ Enter).',
   'screen.copyFailed': 'לא הצלחתי להעתיק מהמסך המרוחק: {error}',
   'screen.pasteFailed': 'לא הצלחתי להדביק למסך המרוחק: {error}',
+  'screen.typeFailed': 'הטקסט לא הוקלד: {error}',
   'screen.typeSend': 'הקלד',
   'screen.cancelRequest': 'ביטול',
   'screen.cancelRequestHint': 'בטל את הבקשה — הסוכן ממשיך בלי שהשתלטת',

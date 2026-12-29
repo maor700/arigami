@@ -9,7 +9,8 @@
 // the flex layout already handles.
 //
 // This tracks the visual viewport into `--app-height` (see index.css for the
-// stylesheet fallback the app root uses when the var isn't set). It only
+// stylesheet fallback the app root uses when the var isn't set). Dialogs, sheets
+// and the full-screen machine are placed by the same var. It only
 // engages while the visual viewport is shorter than the layout viewport at
 // 1:1 scale — i.e. a keyboard is up — so desktop browsers and pinch-zoom are
 // left alone.
@@ -24,12 +25,14 @@ export function installViewportTracking() {
     const keyboard = window.innerHeight - vv.height;
     if (keyboard > 1 && Math.abs(vv.scale - 1) < 0.01) {
       root.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
+      root.dataset.keyboard = 'open';
       // iOS also scrolls the focused field into view *before* firing resize;
       // once the app is sized to the visual viewport that offset only hides
       // the top of the app behind the browser chrome — undo it.
       if (vv.offsetTop > 0 || window.scrollY > 0) window.scrollTo(0, 0);
     } else {
       root.style.removeProperty('--app-height');
+      delete root.dataset.keyboard;
     }
   };
   const schedule = () => {
@@ -44,5 +47,6 @@ export function installViewportTracking() {
     vv.removeEventListener('scroll', schedule);
     if (raf) cancelAnimationFrame(raf);
     root.style.removeProperty('--app-height');
+    delete root.dataset.keyboard;
   };
 }

@@ -1041,7 +1041,7 @@ export async function createArigamiServer(env = process.env) {
     {
       name: 'desktop_keyboard',
       description:
-        'Type text (printable ASCII; `text`) or press a key / combo (`key`, e.g. Return, Tab, Escape, ctrl+l, ctrl+a, alt+F4) on this session\'s own desktop, into whatever has focus. ' +
+        'Type text (any printable text; `text`) or press a key / combo (`key`, e.g. Return, Tab, Escape, ctrl+l, ctrl+a, alt+F4) on this session\'s own desktop, into whatever has focus. ' +
         'Click the target first. A sign-in field is sign_in({site, fill}) (the host types it from the vault) — but whatever the human wrote in the chat themselves (a code, a password) and asked you to enter, type it here.',
       inputSchema: obj({
         text: { type: 'string', description: 'Printable ASCII to type' },

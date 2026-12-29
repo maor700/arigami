@@ -24,7 +24,7 @@ const sheetVariants = cva(
     variants: {
       side: {
         bottom:
-          'inset-x-0 bottom-0 max-h-[85dvh] rounded-t-xl border-t border-border pb-[max(1rem,env(safe-area-inset-bottom))] data-open:slide-in-from-bottom data-closed:slide-out-to-bottom',
+          'inset-x-0 bottom-[calc(100dvh-var(--app-height))] max-h-[85dvh] rounded-t-xl border-t border-border pb-[max(1rem,env(safe-area-inset-bottom))] data-open:slide-in-from-bottom data-closed:slide-out-to-bottom',
         top: 'inset-x-0 top-0 max-h-[85dvh] rounded-b-xl border-b border-border data-open:slide-in-from-top data-closed:slide-out-to-top',
         start:
           'inset-y-0 start-0 h-full w-[min(22rem,88vw)] border-e border-border data-open:slide-in-from-left data-closed:slide-out-to-left rtl:data-open:slide-in-from-right rtl:data-closed:slide-out-to-right',

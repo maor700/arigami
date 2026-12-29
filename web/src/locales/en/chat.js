@@ -57,6 +57,7 @@ export const strings = {
   'screen.typeIntoHint': 'Cmd/Ctrl+C and Cmd/Ctrl+V now work between your computer and this screen. The field below is still here for typing text in one go (Enter also presses Enter).',
   'screen.copyFailed': 'Could not copy from the remote screen: {error}',
   'screen.pasteFailed': 'Could not paste into the remote screen: {error}',
+  'screen.typeFailed': 'Could not type the text: {error}',
   'screen.typeSend': 'Type it',
   'screen.cancelRequest': 'Cancel',
   'screen.cancelRequestHint': 'Cancel this request — the agent continues without you taking over',
