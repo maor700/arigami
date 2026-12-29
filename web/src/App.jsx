@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VaultAutoFill from './components/VaultAutoFill.jsx';
 import { api } from './lib/api.js';
+import { onLayerEntry } from './lib/backLayer.js';
 import { useStore, loadChat, setOpenSession, setAttentionHandler, interruptsOwner, interruptSession, restartSession, getState, closeScreenTakeover } from './lib/store.js';
 import { usePrefs, setPrefs, getPrefs, setTermOverride } from './lib/prefs.js';
 import { useIsDesktop } from './lib/useMedia.js';
@@ -452,7 +453,7 @@ function Cockpit() {
     // `#/session/<id>` — leave it alone so the active tab survives a refresh.
     const isTabRefinement = want.startsWith('#/session/') && cur.startsWith(`${want}/tab/`);
     if (cur !== want && !isTabRefinement) {
-      const replace = firstSync.current || lastRoute.current === '#/';
+      const replace = firstSync.current || lastRoute.current === '#/' || onLayerEntry();
       // B11: a `?session=<id>` deep link is rewritten to its canonical hash form
       // on the first sync — keeping the query would leave a stale id in the
       // address bar that wins again on the next refresh with a bare hash.

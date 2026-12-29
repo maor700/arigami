@@ -28,6 +28,7 @@ import { SCREEN_PRIORITY, typeIntoScreen } from '../lib/useScreenConnection.js';
 import { answerScreenRequest, cancelScreenRequest, loadSharedDesktop, openScreenRequest, releaseSharedDesktop, setScreenModal, useStore } from '../lib/store.js';
 import * as setupApi from '../lib/setup-api.js';
 import { api } from '../lib/api.js';
+import { useBackLayer } from '../lib/backLayer.js';
 import { useT } from '../lib/i18n.js';
 import { engineLabel } from '../lib/engines.js';
 import { EyeIcon, KeyboardIcon, MaximizeIcon, MinimizeIcon, MonitorIcon, MousePointerClickIcon, XIcon } from 'lucide-react';
@@ -122,6 +123,8 @@ export default function ScreenModal({ context, onClose }) {
   const owner = context?.sessionId && !openReq?.shared
     ? t('screen.ownerSession', { title: ownerSession?.title || context.sessionId })
     : t('screen.ownerShared');
+
+  useBackLayer(true, onClose);
 
   // Switching session / tab (a hash route change) leaves this view: a modal
   // that stays up over a different session reads as THAT session's machine.

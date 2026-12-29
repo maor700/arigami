@@ -5,6 +5,7 @@ import {
   MessageSquareIcon, MoreHorizontalIcon, RotateCwIcon, ScaleIcon, ShrinkIcon, TriangleAlertIcon, WandSparklesIcon, XIcon,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { useBackLayer } from '../lib/backLayer.js';
 import { useStore, changesExplanationsOf, ensureChangesExplanations } from '../lib/store.js';
 import { explanationsKey } from '../lib/resume.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
@@ -800,6 +801,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   // that covers the app chrome so the diff gets the whole screen.
   const fileOpen = !curFeature && !!selected && !guide;
   const fsActive = fullscreen && !desktop && fileOpen;
+  useBackLayer(fsActive && active, () => setFullscreen(false));
 
   // Modes: Work (this session's base..HEAD + working tree), Uncommitted (HEAD),
   // or PR (merge-base comparison). Work only exists for a host-managed child

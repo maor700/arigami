@@ -94,7 +94,7 @@ export function useActiveTab({ session, tabs, visible }) {
     const want =
       activeTabId === chatTabId ? base : `${base}/tab/${encodeURIComponent(activeTabId)}`;
     if (cur !== want) {
-      try { window.history.replaceState(null, '', want); } catch { /* very old engines */ }
+      try { window.history.replaceState(window.history.state, '', want); } catch { /* very old engines */ }
     }
   }, [activeTabId, session.id, chatTabId, visible]);
 

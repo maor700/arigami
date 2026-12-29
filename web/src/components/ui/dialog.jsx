@@ -1,12 +1,16 @@
 import * as React from 'react';
 import { Dialog as P } from 'radix-ui';
 import { XIcon } from 'lucide-react';
+import { useBackLayer } from '../../lib/backLayer.js';
 import { cn } from '../../lib/utils.js';
 import { part, styled } from './_styled.jsx';
 import { Button } from './button.jsx';
 import { useT } from '../../lib/i18n.js';
 
-const Dialog = P.Root;
+function Dialog(props) {
+  useBackLayer(props.open, () => props.onOpenChange?.(false));
+  return <P.Root {...props} />;
+}
 const DialogTrigger = part(P.Trigger, 'dialog-trigger');
 const DialogPortal = P.Portal;
 const DialogClose = part(P.Close, 'dialog-close');

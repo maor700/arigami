@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { AlertDialog as P } from 'radix-ui';
+import { useBackLayer } from '../../lib/backLayer.js';
 import { cn } from '../../lib/utils.js';
 import { part, styled } from './_styled.jsx';
 import { Button } from './button.jsx';
@@ -8,7 +9,10 @@ import { overlayClass, DialogHeader, DialogFooter } from './dialog.jsx';
 // A dialog that must be answered (no outside-click dismissal): confirmations,
 // destructive actions. Cancel is focused first (Radix default) — pass
 // `autoFocus` to the action to flip that for a one-key confirm flow.
-const AlertDialog = P.Root;
+function AlertDialog(props) {
+  useBackLayer(props.open, () => props.onOpenChange?.(false));
+  return <P.Root {...props} />;
+}
 const AlertDialogTrigger = part(P.Trigger, 'alert-dialog-trigger');
 const AlertDialogPortal = P.Portal;
 const AlertDialogOverlay = styled(P.Overlay, overlayClass, 'alert-dialog-overlay');

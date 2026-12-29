@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Dialog as P } from 'radix-ui';
 import { XIcon } from 'lucide-react';
 import { cva } from 'class-variance-authority';
+import { useBackLayer } from '../../lib/backLayer.js';
 import { cn } from '../../lib/utils.js';
 import { part, styled } from './_styled.jsx';
 import { Button } from './button.jsx';
@@ -12,7 +13,10 @@ import { useT } from '../../lib/i18n.js';
 // handle, max 85dvh, safe-area padding); `start`/`end` are LOGICAL sides (the
 // start side is the right edge under RTL), so a drawer slides in from where
 // the reader's text begins.
-const Sheet = P.Root;
+function Sheet(props) {
+  useBackLayer(props.open, () => props.onOpenChange?.(false));
+  return <P.Root {...props} />;
+}
 const SheetTrigger = part(P.Trigger, 'sheet-trigger');
 const SheetClose = part(P.Close, 'sheet-close');
 const SheetPortal = P.Portal;
