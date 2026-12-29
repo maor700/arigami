@@ -183,6 +183,17 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 /* coarse pointer (a finger): the 44px touch rule keys off this, not viewport width */
 @custom-variant coarse (@media (pointer: coarse));
+/* the desktop layout: `WIDE` of lib/useMedia.js, and its opposite. A phone on its side is wide, and has no room for it. */
+@custom-variant md {
+  @media (min-width: 768px) and (pointer: fine), (min-width: 768px) and (min-device-width: 501px) and (min-device-height: 501px) { @slot; }
+}
+@custom-variant max-md {
+  @media (max-width: 767.98px), (pointer: coarse) and (max-device-width: 500px), (pointer: coarse) and (max-device-height: 500px) { @slot; }
+}
+/* a phone on its side: fixed bars give their padding to the content */
+@custom-variant low (@media (pointer: coarse) and (max-height: 500px));
+/* and an open keyboard on top of that (lib/viewport.js) */
+@custom-variant short (&:where([data-short] *));
 /* Radix state attributes. The generated shadcn classes use data-open: etc.
    (defined in the `shadcn` package's tailwind.css; copied so there is no
    runtime dependency on the CLI). */

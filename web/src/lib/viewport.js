@@ -14,6 +14,9 @@
 // engages while the visual viewport is shorter than the layout viewport at
 // 1:1 scale — i.e. a keyboard is up — so desktop browsers and pinch-zoom are
 // left alone.
+// A phone on its side with an open keyboard leaves this much or less: `data-short` lets the bars give way to the text field.
+const SHORT = 300;
+
 export function installViewportTracking() {
   const vv = typeof window !== 'undefined' ? window.visualViewport : null;
   if (!vv) return () => {};
@@ -23,7 +26,9 @@ export function installViewportTracking() {
   const apply = () => {
     raf = 0;
     const keyboard = window.innerHeight - vv.height;
-    if (keyboard > 1 && Math.abs(vv.scale - 1) < 0.01) {
+    const unzoomed = Math.abs(vv.scale - 1) < 0.01;
+    root.toggleAttribute('data-short', unzoomed && vv.height < SHORT);
+    if (keyboard > 1 && unzoomed) {
       root.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
       root.dataset.keyboard = 'open';
       // iOS also scrolls the focused field into view *before* firing resize;
@@ -48,5 +53,6 @@ export function installViewportTracking() {
     if (raf) cancelAnimationFrame(raf);
     root.style.removeProperty('--app-height');
     delete root.dataset.keyboard;
+    delete root.dataset.short;
   };
 }
