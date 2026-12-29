@@ -8743,7 +8743,7 @@ export async function handle(
         return json(res, { ok: true });
       }
       try {
-        claude.sendMessage(id, String(value));
+        claude.sendMessage(id, String(value), [], { label: String(cur.buttons.find((b: any) => b.value === value)?.label || '') });
       } catch (e) {
         const error = e instanceof Error ? e : new Error(String(e));
         return json(res, { error: error.message }, 500);

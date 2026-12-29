@@ -175,7 +175,7 @@ function UserMsg({ event, sessionId, busy, readOnly }) {
     requestAnimationFrame(() => row.current?.querySelector('[data-msg-edit] button')?.focus());
   };
   const atts = Array.isArray(event.attachments) ? event.attachments : [];
-  const text = textOf(event);
+  const text = event.label || textOf(event); // a card's answer: the button's words, not the value the agent gets
   const d = dirOf(text); // the bubble's side follows the prompt's own language
   useNow(30_000); // Event is memoized, so each stamp refreshes itself
   if (editing && !readOnly) return <EditMessage sessionId={sessionId} event={event} onClose={closeEdit} />;

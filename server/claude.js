@@ -2846,11 +2846,11 @@ export function budgetRefusalFor(id) {
 // `saved`: the attachments are saveAttachments' own answer (a turn that waited in the queue).
 // `at`: an edited message goes in where the former version went in (notePoint).
 // `hidden`: the host's own turn. It is not in the chat and it never waits in the queue: false = it was not sent.
-/** @param {string} id @param {string} text @param {any[]} [attachments] @param {{system?: boolean, admitted?: boolean, saved?: boolean, hidden?: boolean, at?: object | null}} [o] */
-export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false, at = null } = {}) {
+/** @param {string} id @param {string} text @param {any[]} [attachments] @param {{system?: boolean, admitted?: boolean, saved?: boolean, hidden?: boolean, at?: object | null, label?: string}} [o] */
+export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false, at = null, label = '' } = {}) {
   const held = hidden ? null : heldMessages.get(id);
   if (held) {
-    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved, at }));
+    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved, at, label }));
     return true;
   }
   if (!system) {
@@ -2875,6 +2875,7 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
   const said = hidden ? null : appendChat(id, {
     kind: 'user',
     text,
+    ...(label && label !== text ? { label } : {}),
     ...(point ? { at: point } : {}),
     ...(saved.length
       ? {
