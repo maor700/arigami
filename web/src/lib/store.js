@@ -374,16 +374,19 @@ function appendChat(sessionId, event) {
     return;
   }
   if (event.kind === 'setup') setState({ setupTick: Date.now() });
-  const last = cur[cur.length - 1];
   let next;
+  // Messages that the human sends during the answer come after it: they do not end it.
+  const tail = cur.findLastIndex((e) => e.kind !== 'user');
+  const streaming = cur[tail]?.partial ? cur[tail] : null;
+  const inPlace = (e) => { const list = [...cur]; list[tail] = e; return list; };
   if (event.partial) {
-    // Streaming text deltas accumulate into ONE growing trailing message.
-    next = last?.partial
-      ? [...cur.slice(0, -1), { ...last, text: (last.text || '') + (event.text || '') }]
+    // Streaming text deltas accumulate into ONE growing message.
+    next = streaming
+      ? inPlace({ ...streaming, text: (streaming.text || '') + (event.text || '') })
       : [...cur, event];
-  } else if (event.kind === 'assistant-text' && last?.partial) {
+  } else if (event.kind === 'assistant-text' && streaming) {
     // The persisted full message replaces the streamed partial.
-    next = [...cur.slice(0, -1), event];
+    next = inPlace(event);
   } else {
     next = [...cur, event];
   }
