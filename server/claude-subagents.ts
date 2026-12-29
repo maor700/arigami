@@ -84,6 +84,8 @@ export function onTaskEvent(sid: string, j: any): boolean {
   switch (j.subtype) {
     case 'task_started': {
       if (!j.tool_use_id) return true;
+      // A command or a watch in the background is a task as well (task_type local_bash, …), and no helper.
+      if (!helperOf(sid, j.tool_use_id) && j.task_type !== 'local_agent' && !j.subagent_type) return true;
       t.tasks.set(String(j.task_id), String(j.tool_use_id));
       if (j.is_backgrounded) t.background.add(String(j.tool_use_id));
       if (!helperOf(sid, j.tool_use_id)) helperStarted(sid, { id: String(j.tool_use_id), title: j.description, engine: 'claude', task: j.prompt });
@@ -102,7 +104,7 @@ export function onTaskEvent(sid: string, j: any): boolean {
     }
     case 'task_notification': {
       const sub = j.tool_use_id ? String(j.tool_use_id) : t.tasks.get(String(j.task_id));
-      if (!sub) return true;
+      if (!sub || !helperOf(sid, sub)) return true;
       if (typeof j.summary === 'string' && j.summary && !t.reported.has(sub)) {
         t.reported.add(sub);
         logHelper(sid, sub, { kind: 'report', text: j.summary, isError: j.status === 'failed' });

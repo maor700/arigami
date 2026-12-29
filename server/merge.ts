@@ -65,6 +65,15 @@ export async function baseStatus(repoRoot: string, base: string, branch: string,
   return { repo: true, head, checkedOut: head === base, dirty: dirtyFiles.length > 0, dirtyFiles, branchExists, ahead, ...(why ? { unavailable: why } : {}) };
 }
 
+export async function unmergedCount(repoRoot: string, branch: string, base: string, masterBranch?: string | null): Promise<number> {
+  const known = async (b: string) => (await git(repoRoot, ['rev-parse', '--verify', '--quiet', `${b}^{commit}`])).code === 0;
+  const targets: string[] = [];
+  for (const b of [base, masterBranch]) if (b && b !== branch && (await known(b))) targets.push(b);
+  if (!targets.length) return 0;
+  const r = await git(repoRoot, ['rev-list', '--count', `refs/heads/${branch}`, '--not', ...targets]);
+  return r.code === 0 ? Number(r.out.trim()) || 0 : 0;
+}
+
 export interface MergeOpts {
   repoRoot: string;       // the checkout where `base` is checked out (master's repo)
   branch: string;
@@ -105,8 +114,8 @@ export async function mergeBranch(o: MergeOpts): Promise<MergeResult> {
     : ['merge', '--no-ff', '--no-edit', '-m', o.message, target];
   const r = await git(o.repoRoot, args);
   if (r.code !== 0) {
-    const u = await git(o.repoRoot, ['diff', '--name-only', '--diff-filter=U']);
-    const files = u.out.split('\n').map((l) => l.trim()).filter(Boolean);
+    const u = await git(o.repoRoot, ['diff', '--name-only', '-z', '--diff-filter=U']);
+    const files = u.out.split('\0').filter(Boolean);
     // undo whatever git left half-done (MERGE_HEAD or a squashed index)
     if ((await git(o.repoRoot, ['merge', '--abort'])).code !== 0) await git(o.repoRoot, ['reset', '--merge']);
     if (files.length) return { ok: false, conflict: true, files };

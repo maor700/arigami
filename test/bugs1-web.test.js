@@ -139,7 +139,7 @@ test('B2/B3/B6/B9/B12/B13/B15/B27/B36: wiring', () => {
   expect(src('components/session/tabs.js')).toContain("tab.title && tab.title !== 'Session' ? tab.title : t('rail.tabSession')");
   expect(src('locales/he/dialogs.js')).not.toContain('ניצול שנוצל');
   expect(src('locales/he/chat.js')).not.toContain('מקומט');
-  expect(src('components/Launcher.jsx')).toMatch(/value=\{cwd\}\s+dir="ltr"/);
+  expect(src('components/FolderField.jsx')).toMatch(/value=\{value\}\s+dir="ltr"/);
   expect(src('components/TabBar.jsx')).toMatch(/value=\{url\}\s+dir="ltr"/);
   expect(src('components/side/Brief.jsx')).toContain("['he', 'rail.hebrew']");
   expect(src('locales/he/rail.js')).toContain("'rail.hebrew': 'עברית'");

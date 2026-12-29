@@ -1,5 +1,6 @@
 // The iframe of an extension page, for a tab and for a card of the side: its trust tier, its bridge, and one recovery.
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../../lib/api.js';
 import { useStore } from '../../lib/store.js';
 import { findExtension } from '../../lib/ext.js';
 import { createExtBridge } from '../../lib/ext-bridge.js';
@@ -10,6 +11,14 @@ import { currentTheme, usePrefs } from '../../lib/prefs.js';
 export function useExtFrame({ extName, session, tabId, reload }) {
   const { extensions } = useStore();
   const extRecord = useMemo(() => findExtension(extensions, extName), [extensions, extName]);
+  // No record can also mean that the list did not arrive yet, so the host answers before the tab says that its extension is gone.
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    if (!extName || extRecord) return setGone(false);
+    let live = true;
+    api.get('/extensions').then((r) => live && setGone(Array.isArray(r?.extensions) && !findExtension(r.extensions, extName))).catch(() => {});
+    return () => { live = false; };
+  }, [extName, extRecord]);
   // An extension page gets the artifact sandbox (opaque origin: no
   // cookie, no /__api) plus the postMessage bridge, which is the ONLY way it can
   // reach the session, and only as far as its manifest permissions allow.
@@ -99,5 +108,5 @@ export function useExtFrame({ extName, session, tabId, reload }) {
       reload();
     }, 4000);
   };
-  return { iframeRef, sandboxed, onLoad };
+  return { iframeRef, sandboxed, onLoad, gone };
 }

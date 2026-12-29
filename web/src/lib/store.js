@@ -14,6 +14,23 @@ import { needsHuman, subscribeGrants } from './vault-grants.js';
 import { createBell } from './attention.js';
 import { needsOwner } from '../components/session-state/look.js';
 
+const DRAFTS_KEY = 'arigami.drafts';
+/** Load the page again and keep the text of the unsent messages. An attachment cannot be kept, so the person decides. */
+export async function reloadKeepingDrafts() {
+  const files = Object.values(state.drafts).some((d) => d.attachments?.length);
+  if (files && !(await confirmDialog({ title: t('chrome.reload.filesTitle'), body: t('chrome.reload.filesBody'), confirmLabel: t('chrome.reload.ok'), cancelLabel: t('chrome.reload.cancel') }))) return;
+  const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([, d]) => d.text).map(([id, d]) => [id, { text: d.text, attachments: [] }]));
+  try { sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts)); } catch { /* storage is off */ }
+  window.location.reload();
+}
+function takeSavedDrafts() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) || '{}');
+    sessionStorage.removeItem(DRAFTS_KEY);
+    return saved;
+  } catch { return {}; }
+}
+
 let state = {
   sessions: [], // includes archived (REST snapshot merges them in)
   folders: [], // rail folders (session.folderId points here)
@@ -31,7 +48,7 @@ let state = {
   chatStale: {}, // RESUME: sessionId -> seq: a loaded chat a reconnect has not gap-filled yet (filled from that seq on open)
   chatJump: null, // {sessionId, seq, ready}: the message a search hit opens; the chat takes it once the message is on screen
   openSessionId: null, // RESUME: the session on screen — a reconnect refills its chat first
-  drafts: {}, // sessionId -> unsent composer draft {text, attachments}
+  drafts: takeSavedDrafts(), // sessionId -> unsent composer draft {text, attachments}
   lastSent: {}, // sessionId -> the draft most recently sent (for Esc-restore)
   conn: 'connecting', // 'open' | 'connecting' | 'down'
   reconnecting: false, // CHATWS: 'connecting' after a link that was once up (→ "reconnecting…" pill)
@@ -359,16 +376,19 @@ function appendChat(sessionId, event) {
     return;
   }
   if (event.kind === 'setup') setState({ setupTick: Date.now() });
-  const last = cur[cur.length - 1];
   let next;
+  // Messages that the human sends during the answer come after it: they do not end it.
+  const tail = cur.findLastIndex((e) => e.kind !== 'user');
+  const streaming = cur[tail]?.partial ? cur[tail] : null;
+  const inPlace = (e) => { const list = [...cur]; list[tail] = e; return list; };
   if (event.partial) {
-    // Streaming text deltas accumulate into ONE growing trailing message.
-    next = last?.partial
-      ? [...cur.slice(0, -1), { ...last, text: (last.text || '') + (event.text || '') }]
+    // Streaming text deltas accumulate into ONE growing message.
+    next = streaming
+      ? inPlace({ ...streaming, text: (streaming.text || '') + (event.text || '') })
       : [...cur, event];
-  } else if (event.kind === 'assistant-text' && last?.partial) {
+  } else if (event.kind === 'assistant-text' && streaming) {
     // The persisted full message replaces the streamed partial.
-    next = [...cur.slice(0, -1), event];
+    next = inPlace(event);
   } else {
     next = [...cur, event];
   }

@@ -7,10 +7,13 @@
 #
 #   cp docker/.env.example .env   # Claude auth (see the file)
 #   docker compose up -d          # pulls ghcr.io/maor700/arigami:latest
-#   docker compose logs -f arigami   # prints the one-time pairing code
+#   docker compose logs arigami      # prints the one-time pairing code
 #   open http://localhost:3199/__host/
 #
 # Pin a release with ARIGAMI_TAG=0.1.0 (or sha-<7>) in .env.
+#
+# A second, separate instance on the same machine (docs/DOCKER.md "One instance per person"):
+#   docker compose -p dana --env-file dana.env up -d
 #
 # Building the image yourself (developers) — the `build` profile:
 #   docker compose --profile build build     # tags the same image name locally
@@ -24,7 +27,7 @@
 x-arigami: &arigami
   image: ghcr.io/maor700/arigami:${ARIGAMI_TAG:-latest}
   environment:
-    ARIGAMI_PORT: "3199"
+    ARIGAMI_PORT: "${ARIGAMI_HOST_PORT:-3199}"
     ARIGAMI_BIND: "0.0.0.0"
     # Clock: the container is UTC unless you say otherwise. Set TZ (e.g.
     # Asia/Jerusalem) in .env so cron routines, the daily budget reset and every
@@ -37,7 +40,7 @@ x-arigami: &arigami
   env_file:
     # Optional: `docker compose config/build` must work on a bare checkout
     # (no .env yet); a missing file is then simply skipped.
-    - path: .env
+    - path: ${ARIGAMI_ENV_FILE:-.env}
       required: false
   volumes:
     - arigami-data:/data
@@ -49,9 +52,9 @@ x-arigami: &arigami
 services:
   arigami:
     <<: *arigami
-    container_name: arigami
+    container_name: ${ARIGAMI_CONTAINER:-arigami}
     # Port 3199 on the host: a natively installed host (bin/host install) may
-    # already own localhost:3099. The container listens on 3199 INTERNALLY too
+    # already own localhost:3099. The container listens on the same port INTERNALLY too
     # (ARIGAMI_PORT) so self-built URLs (OAuth redirect_uri) point back at the
     # container, not at a native host on :3099.
     # Published on the host's LOOPBACK only (C1 fail-closed, SPEC §7.9): reach
@@ -60,7 +63,7 @@ services:
     # 0.0.0.0 so both the port map and the caddy service can reach it; auth
     # (pairing cookie) stays on — config.ts refuses 0.0.0.0 with auth off.
     ports:
-      - "127.0.0.1:3199:3199"
+      - "127.0.0.1:${ARIGAMI_HOST_PORT:-3199}:${ARIGAMI_HOST_PORT:-3199}"
     restart: unless-stopped
 
   # --- local image build — only with `docker compose --profile build build` ---
@@ -77,7 +80,7 @@ services:
         ARIGAMI_IMAGE: ghcr.io/maor700/arigami:${ARIGAMI_TAG:-latest}
         ARIGAMI_COMMIT: ${ARIGAMI_COMMIT:-}
         ARIGAMI_BRANCH: ${ARIGAMI_BRANCH:-}
-    container_name: arigami-build
+    container_name: ${ARIGAMI_CONTAINER:-arigami}-build
     entrypoint: ["/bin/true"]
     command: []
     restart: "no"
@@ -90,7 +93,7 @@ services:
     profiles: [tls]
     build: deploy/caddy
     image: arigami-caddy:local
-    container_name: arigami-caddy
+    container_name: ${ARIGAMI_CONTAINER:-arigami}-caddy
     depends_on:
       - arigami
     ports:
@@ -104,17 +107,19 @@ services:
       # profile never trips on it; the startup check below fails only this
       # service, at `--profile tls up`, with the same message.
       ARIGAMI_DOMAIN: ${ARIGAMI_DOMAIN:-}
-      ARIGAMI_UPSTREAM: arigami:3199
+      ARIGAMI_UPSTREAM: arigami:${ARIGAMI_HOST_PORT:-3199}
+      # Caddyfile = public name, Let's Encrypt. Caddyfile.lan = local network, any name, own certificate.
+      ARIGAMI_CADDYFILE: ${ARIGAMI_CADDYFILE:-Caddyfile}
       ARIGAMI_RATELIMIT_FILE: ${ARIGAMI_RATELIMIT_FILE:-ratelimit.caddy}
     command:
       - sh
       - -c
       - |
-        if [ -z "$$ARIGAMI_DOMAIN" ]; then
+        if [ -z "$$ARIGAMI_DOMAIN" ] && [ "$$ARIGAMI_CADDYFILE" != Caddyfile.lan ]; then
           echo "arigami-caddy: set ARIGAMI_DOMAIN in .env for the tls profile" >&2
           exit 1
         fi
-        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+        exec caddy run --config "/etc/caddy/$$ARIGAMI_CADDYFILE" --adapter caddyfile
     volumes:
       - caddy-data:/data      # certificates + ACME account (keep across restarts!)
       - caddy-config:/config

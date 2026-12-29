@@ -80,7 +80,8 @@ if [ "$(id -u)" = "0" ]; then
     chown -R node:node /data
     touch /data/.chowned
   fi
-  chown node:node "$WA_STATE" "$WA_STATE/auth_info" "$WA_STATE/data" 2>/dev/null || true
+  # The mkdir above runs as root, and a restored backup has no logs folder: these must stay writable for `node`.
+  chown node:node "$ARIGAMI_DIR/logs" "$ARIGAMI_DIR/chat" "$WA_STATE" "$WA_STATE/auth_info" "$WA_STATE/data" 2>/dev/null || true
   replay_apt
   # gosu resets HOME to the target user's passwd home (/home/node); force the
   # intended HOME (/data/home, on the volume) so git creds, claude config, and

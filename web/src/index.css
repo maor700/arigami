@@ -183,6 +183,17 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 /* coarse pointer (a finger): the 44px touch rule keys off this, not viewport width */
 @custom-variant coarse (@media (pointer: coarse));
+/* the desktop layout: `WIDE` of lib/useMedia.js, and its opposite. A phone on its side is wide, and has no room for it. */
+@custom-variant md {
+  @media (min-width: 768px) and (pointer: fine), (min-width: 768px) and (min-device-width: 501px) and (min-device-height: 501px) { @slot; }
+}
+@custom-variant max-md {
+  @media (max-width: 767.98px), (pointer: coarse) and (max-device-width: 500px), (pointer: coarse) and (max-device-height: 500px) { @slot; }
+}
+/* a phone on its side: fixed bars give their padding to the content */
+@custom-variant low (@media (pointer: coarse) and (max-height: 500px));
+/* and an open keyboard on top of that (lib/viewport.js) */
+@custom-variant short (&:where([data-short] *));
 /* Radix state attributes. The generated shadcn classes use data-open: etc.
    (defined in the `shadcn` package's tailwind.css; copied so there is no
    runtime dependency on the CLI). */
@@ -334,6 +345,11 @@ html {
   :root {
     --app-height: 100dvh;
   }
+}
+/* A dialog can set a height of its own, measured on the whole screen. It must still end above the keyboard. */
+:root[data-keyboard] :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]) {
+  max-height: calc(var(--app-height) - 1.5rem);
+  overflow-y: auto;
 }
 
 body {
@@ -762,6 +778,10 @@ body {
 }
 .md-light table {
   border-collapse: collapse;
+  /* its own scroll box: the page around it can run the other way, and would open it on the last column */
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   margin: 0.6em 0;
   margin-inline-end: auto; /* sits on its OWN start edge (its dir comes from its text), not the app's */
 }
@@ -1018,7 +1038,7 @@ samp {
   ) {
   font-size: var(--text-2xs);
 }
-@media (min-width: 768px) {
+@variant md {
   :is([class*="md:text-[8"], [class*="md:text-[9"], [class*="md:text-[10"], [class*="md:text-[0.5"], [class*="md:text-[0.6"]) {
     font-size: var(--text-2xs);
   }

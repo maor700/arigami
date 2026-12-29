@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { resourceRoot } from './lib/resource-root.js';
+import { resourceRoot, isCompiledBinary } from './lib/resource-root.js';
 
 const ROOT = resourceRoot();
 const TTL_MS = 60_000;
@@ -16,7 +16,24 @@ const FETCH_TTL_MS = 5 * 60_000;
 export interface AvailableInfo {
   version: string | null; // package.json version at the upstream tip
   tag: string | null; // newest v* tag reachable from upstream
-  release: { tag: string; url: string; publishedAt: string | null } | null; // GitHub Releases (refresh only)
+  release: { tag: string; url: string; publishedAt: string | null; assets?: ReleaseAsset[] } | null; // GitHub Releases (refresh only)
+  download?: ReleaseAsset | null; // desktop app only: the installer for this computer
+}
+
+export interface ReleaseAsset { name: string; url: string }
+
+/** How this desktop app was installed: the next installer must be of the same kind, or two copies end up side by side. */
+export function packageKind(platform = process.platform, env: NodeJS.ProcessEnv = process.env, execPath = process.execPath, exists = fs.existsSync): string {
+  if (platform === 'darwin') return '.dmg';
+  if (platform === 'win32') return env.LOCALAPPDATA && execPath.toLowerCase().startsWith(env.LOCALAPPDATA.toLowerCase()) ? '-setup.exe' : '.msi';
+  if (env.ARIGAMI_PACKAGE === 'appimage') return '.AppImage';
+  return exists('/var/lib/dpkg/status') ? '.deb' : '.rpm';
+}
+
+/** The release file for this computer, or null when the release has none (then the release page is the way). */
+export function pickInstaller(assets: ReleaseAsset[], kind: string, arch: string = process.arch): ReleaseAsset | null {
+  const arches = arch === 'arm64' ? /aarch64|arm64/i : /x64|x86_64|amd64/i;
+  return assets.find((a) => /^arigami/i.test(a.name) && a.name.endsWith(kind) && arches.test(a.name)) || null;
 }
 
 export interface VersionInfo {
@@ -88,10 +105,18 @@ export async function fetchLatestRelease(root: string, fetchImpl: typeof fetch =
   if (!slug || process.env.ARIGAMI_NO_RELEASE_CHECK) return null;
   try {
     const r = await fetchImpl(`https://api.github.com/repos/${slug}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'arigami' }, signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return null;
-    const j = (await r.json()) as { tag_name?: string; html_url?: string; published_at?: string };
-    return j.tag_name ? { tag: j.tag_name, url: j.html_url || `https://github.com/${slug}/releases/tag/${j.tag_name}`, publishedAt: j.published_at || null } : null;
+    if (!r.ok) return await latestReleaseFromPage(slug, fetchImpl);
+    const j = (await r.json()) as { tag_name?: string; html_url?: string; published_at?: string; assets?: { name: string; browser_download_url: string }[] };
+    return j.tag_name ? { tag: j.tag_name, url: j.html_url || `https://github.com/${slug}/releases/tag/${j.tag_name}`, publishedAt: j.published_at || null, assets: (j.assets || []).map((a) => ({ name: a.name, url: a.browser_download_url })) } : null;
   } catch { return null; }
+}
+
+/** The API allows few anonymous calls per address, and an office shares one. The release page redirects to the newest tag without that limit. */
+async function latestReleaseFromPage(slug: string, fetchImpl: typeof fetch): Promise<AvailableInfo['release']> {
+  const r = await fetchImpl(`https://github.com/${slug}/releases/latest`, { method: 'HEAD', redirect: 'manual', headers: { 'user-agent': 'arigami' }, signal: AbortSignal.timeout(5000) });
+  const url = r.headers.get('location') || '';
+  const tag = /\/releases\/tag\/(v[^/?#]+)$/.exec(url)?.[1];
+  return tag ? { tag, url, publishedAt: null } : null;
 }
 
 /** `git rev-list --left-right --count HEAD...@{u}` → "behind\tahead" (from our side: left = ours only, right = theirs only). */
@@ -117,8 +142,9 @@ export async function getVersion(opts: { refresh?: boolean; root?: string } = {}
       lastFetch = Date.now();
       // `--prune` on purpose NOT: a pruned remote-tracking ref is how a rewritten
       // upstream silently loses its merge base with the checkout (docs/GIT-REALIGN.md).
-      const [, rel] = await Promise.all([git(['fetch', '--quiet', '--tags'], root, 30_000), fetchLatestRelease(root)]);
+      const [fetched, rel] = await Promise.all([git(['fetch', '--quiet', '--tags'], root, 30_000), fetchLatestRelease(root)]);
       lastRelease = rel;
+      if (fetched === null && !rel) lastFetch = 0; // nothing answered, so the next Check tries again
     }
     const [commit, commitDate, branch, upstream, lr, headTag, upTag, upPkg, base] = await Promise.all([
       git(['rev-parse', '--short', 'HEAD'], root),
@@ -140,7 +166,10 @@ export async function getVersion(opts: { refresh?: boolean; root?: string } = {}
     cache = {
       version,
       tag: headTag,
-      available: { version: availableVersion, tag: upTag, release: lastRelease },
+      available: {
+        version: availableVersion, tag: upTag, release: lastRelease,
+        ...(isCompiledBinary() ? { download: pickInstaller(lastRelease?.assets || [], packageKind()) } : {}),
+      },
       // F8: a Docker image has no .git — the build stamps ARIGAMI_COMMIT/ARIGAMI_BRANCH.
       commit: commit || process.env.ARIGAMI_COMMIT || null,
       commitDate: commitDate || process.env.ARIGAMI_COMMIT_DATE || null,

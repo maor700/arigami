@@ -29,7 +29,6 @@ export const strings = {
 
   'wizard.claude.title': 'Connect Claude',
   'wizard.claude.body': 'Arigami runs Claude Code on this machine. Sign in with your Claude subscription (recommended) or paste a token.',
-  'wizard.claude.noCli': 'The Claude Code CLI is not installed on this host. Install it, then Recheck:',
   'wizard.claude.signIn': 'Sign in with Claude',
   'wizard.claude.pasteToken': 'Paste a token instead',
   'wizard.claude.openLink': 'Open the sign-in page',
@@ -46,7 +45,6 @@ export const strings = {
 
   'wizard.codex.title': 'Connect Codex',
   'wizard.codex.body': 'Arigami can run OpenAI Codex on this machine instead of (or next to) Claude. Sign in with ChatGPT or paste an OpenAI API key.',
-  'wizard.codex.noCli': 'The Codex CLI is not installed on this host. Install it, then Recheck:',
   'wizard.codex.connected': 'Codex is connected.',
   'wizard.codex.optional': 'Optional — Claude is connected, so Arigami can already run. You can add Codex later from Settings.',
   'wizard.codex.instead': 'Use Codex instead',
@@ -56,6 +54,8 @@ export const strings = {
   'wizard.git.title': 'Git / GitHub access',
   'wizard.git.body': 'Needed only to clone private repositories and open pull requests. Public repos work without it.',
   'wizard.git.connected': 'Git credentials are present.',
+  'wizard.git.connectedAs': 'GitHub is connected as {login}.',
+  'wizard.git.replace': 'Replace the connection',
   'wizard.git.ghWeb': 'Sign in with gh (browser)',
   'wizard.git.ghCode': 'Enter this code at',
   'wizard.git.ghWaiting': 'Waiting for GitHub…',

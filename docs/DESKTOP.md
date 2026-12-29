@@ -4,9 +4,8 @@ Status: **compiles and boots, live-verified**. `bun build --compile
 server/index.ts` produces a self-contained server binary; paired with
 `scripts/bundle-resources.ts`'s output next to it, the binary serves the
 cockpit and answers the API on a real port with no `~/.arigami`/repo
-checkout involved. Not yet tested: starting an actual Claude session from
-inside the binary (needs the `claude` CLI wired up — out of scope for this
-smoke test) and packaging into an actual Tauri app.
+checkout involved. The Tauri app around it is in every release.
+**To install the app, see the table in the [README](../README.md#install).** This document is for developers.
 
 ## What's here
 
@@ -619,7 +618,9 @@ path is still unverified, so don't take "~/Library/Logs/Arigami/" on faith;
 `desktop/build.sh`, `tauri build` — on four runners (`ubuntu-22.04` for Linux
 x64, `windows-latest`, `macos-latest` for arm64, `macos-15-intel` for Intel —
 `macos-13`, the old Intel label, is retired) and attaches the resulting
-installers to the GitHub Release for the tag. It uses the npm
+installers to the GitHub Release for the tag. When a job fails, or GitHub has no
+free runner for it, the `retry` job starts a new run for the missing files, at
+most twice, and the arm64 Mac file is then cross-built on the Intel Mac. It uses the npm
 `@tauri-apps/cli` (via `bun x`) rather than `cargo install tauri-cli`, which
 would compile the CLI from source on every runner.
 
@@ -662,9 +663,30 @@ Windows the `.pfx` is imported into the runner's user store, the sidecar
 `.exe` is signed with `signtool`, and the bundler signs the app + `.msi`/`.exe`
 via `bundle.windows.certificateThumbprint` (passed as `--config`, timestamped
 at DigiCert). Both paths are untested — nobody has the certificates yet — so
-expect the first signed run to need a look. Without the secrets both
-platforms warn on first launch (Gatekeeper: right-click → Open; SmartScreen:
-More info → Run anyway).
+expect the first signed run to need a look.
+
+Without the secrets the Mac app has an ad-hoc signature (`signingIdentity: "-"`
+in `tauri.conf.json`, and `desktop/build.sh` for the server file). It proves
+that the file is complete, not who made it, so both platforms still warn on
+first launch:
+
+- **macOS 15 and later**: open the app, close the warning, then System Settings
+  → Privacy & Security → **Open Anyway**. Right-click → Open no longer works.
+- **macOS 13 and 14**: right-click the app → Open. Older versions cannot run it.
+- **Windows** (SmartScreen): More info → Run anyway.
+
+#### Update and uninstall
+
+The app does not update itself. Settings → Host shows a newer version with a
+link to the installer of the same kind that is installed.
+
+Conversations, accounts and work folders are in `~/.arigami-desktop`
+(`%USERPROFILE%\.arigami-desktop` on Windows), and an update keeps them. An
+uninstall keeps them too, with one exception: the Windows `-setup.exe`
+uninstaller deletes the folder when "Delete the application data" is ticked and
+the person confirms one more question. The `.msi`, macOS and Linux never delete it.
+Removing the `.deb` or `.rpm` closes the app and prints where the folder is. Claude Code
+and Codex also stay (`~/.local/share/claude`, `~/.codex`), because other programs can use them.
 
 ### What was proven (Linux, full Tauri build+run, done live in this session)
 
@@ -937,8 +959,7 @@ Still not exercised on Windows: the **tray menu** (same as Linux — the
 `on_menu_event` → `confirm_and_quit` → dialog → `quit_now` path, and the
 dialog plugin's `.blocking_show()` return value, are still assumptions), and
 `wait_for_ready()`'s 45s-timeout branch with its `show_fatal_and_quit()`
-dialog. And see the orphan finding in the next section — hard-killing the app
-does leave the sidecar behind.
+dialog.
 
 ### What's still unverified — narrower now, but read before debugging
 
@@ -995,23 +1016,14 @@ does leave the sidecar behind.
      down rather than orphaning" and exited 2s later, port free.
 
   Windows is not covered by layer 2 (no reparent-to-1 convention); the job
-  object below is still the answer there.
-- **Windows quit is a real gap, now measured.** `terminate()` falls back to
-  `taskkill /PID <pid> /T /F` on Windows — a hard kill, not a graceful signal
-  `server/index.ts` has a handler for. That trade ("graceful" for "no orphan")
-  holds only when the shell itself gets to run its cleanup. It doesn't when
-  the shell is killed outright: **live-tested on Windows, `Stop-Process -Force`
-  on the app's own pid (what Task Manager's "End task" does) leaves
-  `arigami-server.exe` orphaned, still bound to the port with no parent** —
-  the identical failure the Linux run hit and fixed with `ctrlc`'s
-  `termination` feature. That fix cannot cover this case on Windows: the app
-  is `windows_subsystem = "windows"` so it has no console to receive control
-  events, and `TerminateProcess` is unhandleable by design. The fix that would
-  work is a **Job Object** with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — the
-  kernel then kills the sidecar when the shell's handle closes, however the
-  shell died. `server/lib/children.ts`'s `initJob()` already does exactly this
-  for session children via `bun:ffi`, so the pattern is established in this
-  codebase; it just isn't applied in `main.rs`. Not implemented.
+  object below is the answer there. At start the app also ends a server that
+  an earlier run left behind (`end_leftover_server()`).
+- **Windows: the server ends with the app.** `terminate()` uses
+  `taskkill /PID <pid> /T /F`, a hard kill, and it needs the shell to run its
+  cleanup. End task in Task Manager gives the shell no such chance, so
+  `end_with_us()` puts the server in a Job Object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: Windows ends the server when the last
+  handle of the app closes. Compiled for Windows, not yet run on a real one.
 - **Port collisions are handled now.** The default moved to :4099 with its
   own `~/.arigami-desktop` (decision #5), so the common collision — a
   `bin/host` on :3099 — cannot happen at all any more, and a foreign process

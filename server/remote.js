@@ -4,7 +4,7 @@
 //
 // One-way dependency: imports lib/config only. Shells out to the tailscale CLI;
 // every failure is returned as a message for the UI rather than thrown.
-import { cfg } from './lib/config.js';
+import { cfg, isLoopbackBind } from './lib/config.js';
 
 // ARIGAMI_TAILSCALE_BIN: an explicit CLI (tests point it at a stub).
 const CANDIDATES = [
@@ -81,9 +81,9 @@ export function remoteStatus() {
     loggedIn: true,
     hostname: dns,
     port: cfg.port,
-    // Works the moment Tailscale is up on both devices — no serve, no cert
-    // (the host binds all interfaces; the tailnet tunnel encrypts the hop).
-    directUrl: dns ? `http://${dns}:${cfg.port}/__host/` : null,
+    // Works the moment Tailscale is up on both devices, with no serve and no cert, but only when the host listens
+    // outside loopback. The tailnet tunnel encrypts the hop.
+    directUrl: dns && !isLoopbackBind(cfg.bind) ? `http://${dns}:${cfg.port}/__host/` : null,
     // The pretty HTTPS URL, only live once `serve` is on (needs HTTPS certs).
     serving,
     httpsUrl: dns && serving ? `https://${dns}/__host/` : null,

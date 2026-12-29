@@ -9,7 +9,7 @@ import { api } from '../lib/api.js';
 import { Icon } from './ChatIcon.jsx';
 import { useT, dirOf, dirIn } from '../lib/i18n.js';
 import BidiText, { Isolated } from './BidiText.jsx';
-import { keysBlocked, UNDO_MS } from '../openui/keys.js';
+import { holdsTyping, inIdleComposer, isPlainKey, keysBlocked, onScreen, UNDO_MS, useKeyReach } from '../openui/keys.js';
 import { faCheck, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { defineHostComponent, loose, str, any, bool, z } from '../openui/define.js';
 import { CardFrame, Btn, ErrorNote } from '../openui/primitives.jsx';
@@ -155,9 +155,11 @@ function QuestionCardView({ props: { sessionId, event, live, stale } }) {
   // Keyboard: number keys (1–9) pick in the focused question (else the first
   // unanswered one), arrows move between options, Esc/s skip. Only while
   // focus is INSIDE this card — a stray Esc that closes a menu, a palette or
-  // a dialog elsewhere never answers (or skips) the question.
+  // a dialog elsewhere never answers (or skips) the question. Enter in an empty
+  // composer moves the focus to the first option; it does not pick one.
   const activeQi = questions.findIndex((q, qi) => !hasPick(picked[qi]) && !skipped[qi]);
   const keysLive = live && !frozen && !pendingSkip && (needsSubmit || activeQi >= 0);
+  const reach = useKeyReach(cardRef, sessionId, keysLive);
   useEffect(() => {
     // Only the LIVE question grabs focus. `live` (computed in ChatPane) = the
     // session is awaiting-input AND this is the most-recent question card —
@@ -165,13 +167,20 @@ function QuestionCardView({ props: { sessionId, event, live, stale } }) {
     // handlers and fight over focus.
     if (!keysLive || activeQi < 0) return;
     const first = cardRef.current?.querySelector(`[data-qi="${activeQi}"] button[data-opt]`);
-    if (first && !cardRef.current.contains(document.activeElement)) first.focus();
+    if (first && !cardRef.current.contains(document.activeElement) && !holdsTyping()) first.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keysLive, activeQi]);
   const onKeyRef = useRef(null);
   onKeyRef.current = (e) => {
     const card = cardRef.current;
     const el = document.activeElement;
+    if (card && e.key === 'Enter' && inIdleComposer(sessionId) && isPlainKey(e)) {
+      const next = card.querySelector(`[data-qi="${activeQi}"] button[data-opt]`) || card.querySelector('[data-question-submit]:not(:disabled), button[data-opt]');
+      if (!onScreen(next)) return card.scrollIntoView({ block: 'nearest' });
+      e.preventDefault(); e.stopPropagation();
+      next.focus();
+      return;
+    }
     if (!card || !el || !card.contains(el) || keysBlocked(e, card)) return;
     const focusedQi = Number(el.closest?.('[data-qi]')?.getAttribute('data-qi'));
     const qi = Number.isInteger(focusedQi) && !skipped[focusedQi] ? focusedQi : activeQi;
@@ -325,6 +334,9 @@ function QuestionCardView({ props: { sessionId, event, live, stale } }) {
           </div>
         );
       })}
+      {keysLive && reach === 'composer' && (
+        <div data-key-hint className="mt-2 text-xs text-[var(--term-accent-dim)] coarse:hidden">{t('chat.enterToChoose')}</div>
+      )}
       {needsSubmit && !closed && !sent && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Btn

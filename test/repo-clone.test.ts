@@ -166,3 +166,73 @@ test('profile apply with no git access leaves remote repos registered-not-cloned
   );
   expect(off.out).toEqual(['not_cloned']);
 });
+
+test('a folder that git still fills is not a downloaded repo', () => {
+  const dir = tmp();
+  const bin = path.join(dir, 'bin'), go = path.join(dir, 'go');
+  const remote = bareRemote(dir, 'slow');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" clone "*) for a; do d=$a; done; mkdir -p "$d/.git"; while [ ! -e ${go} ]; do sleep 0.05; done; rm -rf "$d";; esac\nexec ${Bun.which('git')} "$@"\n`, { mode: 0o755 });
+  const r = runInChild(
+    "const fs=await import('node:fs');const ob=await import('./server/onboarding.js');" + NONE +
+      `ob.addRepo({name:'slow',source:${JSON.stringify(remote)}});ob.cloneRepo('slow');` +
+      "const d=ob.repoStatuses()[0].dir;for(let i=0;i<100&&!(d&&fs.existsSync(d+'/.git'));i++)await Bun.sleep(30);" +
+      "const step=()=>ob.wizard(probes).steps.find(s=>s.id==='repo').status;" +
+      "emit({state:ob.repoStatuses()[0].state,present:ob.repoStatuses()[0].present,step:step(),again:ob.cloneRepo('slow').state});" +
+      `fs.writeFileSync(${JSON.stringify(go)},'');await ob.jobFor('slow','clone').done;emit({state:ob.repoStatuses()[0].state,step:step()});`,
+    env(dir, { PATH: `${bin}:${process.env.PATH}` })
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toMatchObject({ state: 'cloning', present: false, again: 'running' });
+  expect(r.out[0].step).not.toBe('ok');
+  expect(r.out[1]).toEqual({ state: 'cloned', step: 'ok' });
+});
+
+test('the same name with another source: replaces one that never arrived, and refuses when the first is on disk', () => {
+  const dir = tmp();
+  const good = bareRemote(dir, 'good'), other = bareRemote(dir, 'other');
+  const r = runInChild(
+    "const ob=await import('./server/onboarding.js');" +
+      "ob.addRepo({name:'app',source:'file:///nonexistent/x.git'});ob.cloneRepo('app');await ob.jobFor('app','clone').done;" +
+      `const a=ob.addOrClone({name:'app',source:${JSON.stringify(good)}});await ob.jobFor('app','clone').done;` +
+      "emit({existing:a.existing,source:ob.repoStatuses()[0].source,state:ob.repoStatuses()[0].state});" +
+      `let e='';try{ob.addOrClone({name:'app',source:${JSON.stringify(other)}})}catch(x){e=x.message}emit({e,source:ob.repoStatuses()[0].source});`,
+    env(dir)
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toEqual({ existing: true, source: good, state: 'cloned' });
+  expect(r.out[1].e).toContain('the name "app" is already used for');
+  expect(r.out[1].source).toBe(good);
+});
+
+test('a repo whose package.json names no packages is ready without node_modules', () => {
+  const dir = tmp();
+  const at = (name: string, pkg: object) => {
+    const d = path.join(dir, 'repos', name);
+    fs.mkdirSync(path.join(d, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify(pkg));
+    return { name, source: d };
+  };
+  const repos = [at('empty', { name: 'e', scripts: { a: 'x' } }), at('needs', { devDependencies: { x: '1' } })];
+  const r = runInChild(
+    "const ob=await import('./server/onboarding.js');" +
+      `for(const e of ${JSON.stringify(repos)}){ob.addRepo(e);emit(ob.status().steps.find((c)=>c.id==='repo:'+e.name+'.deps').status);}`,
+    env(dir)
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out).toEqual(['ok', 'missing']);
+});
+
+test('the same repository by SSH and by https is one repository, and the same path on another host is not', () => {
+  const dir = tmp();
+  const add = (source: string) => `try{const a=ob.addOrClone({name:'proj',source:${JSON.stringify(source)}});emit(a.existing)}catch(e){emit(e.message)}`;
+  const r = runInChild(
+    "const ob=await import('./server/onboarding.js');const {cfg}=await import('./server/lib/config.js');const fs=await import('node:fs');" +
+      "ob.addRepo({name:'proj',source:'git@github.com:me/proj.git'});fs.mkdirSync(cfg.reposDir+'/proj/.git',{recursive:true});" +
+      ['me/proj', 'https://github.com/me/proj.git', 'ssh://git@github.com:22/me/proj', 'https://gitlab.com/me/proj.git'].map(add).join(''),
+    env(dir)
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out.slice(0, 3)).toEqual([true, true, true]);
+  expect(r.out[3]).toContain('already used for');
+});

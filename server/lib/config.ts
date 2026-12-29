@@ -619,7 +619,19 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_PUBLIC_URL) o.publicUrl = E.ARIGAMI_PUBLIC_URL.replace(/\/+$/, '');
   if (E.ARIGAMI_TRUST_PROXY != null && E.ARIGAMI_TRUST_PROXY !== '') o.trustProxy = /^(1|true|yes)$/i.test(E.ARIGAMI_TRUST_PROXY);
   if (E.ARIGAMI_AUTH && ['off', 'pairing', 'oidc'].includes(E.ARIGAMI_AUTH))
-    o.auth = { ...DEFAULTS.auth, mode: E.ARIGAMI_AUTH as AuthConfig['mode'] };
+    o.auth = { mode: E.ARIGAMI_AUTH } as AuthConfig;
+  if (E.ARIGAMI_OIDC_ISSUER && E.ARIGAMI_OIDC_CLIENT_ID) {
+    const list = (v?: string) => (v || '').split(',').map((x) => x.trim()).filter(Boolean);
+    o.auth = {
+      ...o.auth,
+      oidc: {
+        issuer: E.ARIGAMI_OIDC_ISSUER,
+        clientId: E.ARIGAMI_OIDC_CLIENT_ID,
+        ...(E.ARIGAMI_OIDC_ALLOWED_EMAILS ? { allowedEmails: list(E.ARIGAMI_OIDC_ALLOWED_EMAILS) } : {}),
+        ...(E.ARIGAMI_OIDC_ALLOWED_DOMAINS ? { allowedDomains: list(E.ARIGAMI_OIDC_ALLOWED_DOMAINS) } : {}),
+      },
+    } as AuthConfig;
+  }
   if (E.ARIGAMI_REPOS_DIR || E.POC_REPOS_DIR)
     o.reposDir = E.ARIGAMI_REPOS_DIR || E.POC_REPOS_DIR;
   if (E.ARIGAMI_DEFAULT_CWD) o.defaultCwd = E.ARIGAMI_DEFAULT_CWD;
@@ -671,8 +683,9 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_CODEX_APPROVALS) o.codexApprovals = E.ARIGAMI_CODEX_APPROVALS as Config['codexApprovals'];
   const sup: Partial<SupervisorConfig> = {};
   if (E.ARIGAMI_BRIEF) o.brief = { ...(o.brief || DEFAULTS.brief), enabled: /^(1|true|yes|on)$/i.test(E.ARIGAMI_BRIEF) };
-  if (E.ARIGAMI_SUPERVISOR != null && E.ARIGAMI_SUPERVISOR !== '')
-    sup.enabled = /^(1|true|yes|on)$/i.test(E.ARIGAMI_SUPERVISOR);
+  // The service units put the name of the process manager in the same variable (host-control.ts detectManager), which is no switch.
+  if (/^(1|true|yes|on|0|false|no|off)$/i.test(E.ARIGAMI_SUPERVISOR || ''))
+    sup.enabled = /^(1|true|yes|on)$/i.test(E.ARIGAMI_SUPERVISOR!);
   if (num(E.ARIGAMI_SUPERVISOR_TICK_SEC)) sup.tickSec = num(E.ARIGAMI_SUPERVISOR_TICK_SEC)!;
   if (num(E.ARIGAMI_SUPERVISOR_STALL_MIN)) sup.stallMin = num(E.ARIGAMI_SUPERVISOR_STALL_MIN)!;
   if (num(E.ARIGAMI_SUPERVISOR_REPORT_GRACE_MIN)) sup.reportGraceMin = num(E.ARIGAMI_SUPERVISOR_REPORT_GRACE_MIN)!;
@@ -731,6 +744,7 @@ const merged = deepMerge(
   deepMerge(DEFAULTS, loadFile()),
   envOverrides()
 ) as unknown as Config;
+if (merged.auth.oidc) merged.auth.oidc = { ...{ allowedEmails: [], allowedDomains: [], autoCreate: true }, ...merged.auth.oidc };
 
 const ticketsDir = tilde(merged.ticketsDir);
 

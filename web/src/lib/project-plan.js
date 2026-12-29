@@ -20,7 +20,9 @@ const waitsForMerge = (child, session) => {
 
 function groupOf({ node, child, session }) {
   const live = session && !session.archived ? session : null;
-  const state = node?.state ?? (child?.result?.state === 'done' || child?.archived || stateOf(live) === 'finished' ? 'done' : 'running');
+  const merged = child?.merged && !(live && (stateOf(live) === 'work' || needsOwner(live)));
+  if (!node && child?.unmerged && !merged && stateOf(live) !== 'work') return 'need';
+  const state = node?.state ?? (merged || child?.result?.state === 'done' || child?.archived || stateOf(live) === 'finished' ? 'done' : 'running');
   if (ENDED.has(state) && !waitsForMerge(child, live)) return 'finished';
   if (live && needsOwner(live)) return 'need';
   if (STUCK.has(state) && stateOf(live) !== 'work') return 'need';

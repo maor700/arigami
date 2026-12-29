@@ -73,14 +73,15 @@ function AddTabForm({ sessionId, onClose }) {
     let target = url.trim();
     if (!target) return;
     if (!/^https?:\/\//i.test(target)) target = `http://${target}`;
-    let name = title.trim();
-    if (!name) {
-      try {
-        name = new URL(target).host;
-      } catch {
-        name = 'Tab';
-      }
+    let host;
+    try {
+      host = new URL(target).host;
+      if (host.includes('%')) throw new Error('Chrome escapes a space in the host name instead of refusing it');
+    } catch {
+      setError(t('rail.badUrl'));
+      return;
     }
+    const name = title.trim() || host;
     setBusy(true);
     setError(null);
     try {
@@ -235,7 +236,7 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
     }`;
 
   return (
-    <div className="relative z-10 flex h-11 coarse:h-[calc(2.75rem+1px)] shrink-0 items-stretch border-b border-border bg-background ps-1 pe-2 md:ps-3">
+    <div className="relative z-10 flex h-11 coarse:h-[calc(2.75rem+1px)] shrink-0 items-stretch border-b border-border bg-background ps-1 pe-2 md:ps-3 short:hidden">
       <div
         ref={stripRef}
         role="tablist"

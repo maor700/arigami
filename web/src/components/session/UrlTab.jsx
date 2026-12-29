@@ -5,6 +5,8 @@ import { tabSrc } from '../../lib/hostUrl.js';
 import { extOfTab } from '../../lib/ext.js';
 import { useT } from '../../lib/i18n.js';
 import { Icon } from '../../lib/icons.js';
+import { toastError } from '../../lib/toast.js';
+import { Button } from '../ui/button.jsx';
 import { useExtFrame } from './useExtFrame.js';
 
 export default function UrlTab({ tab, active, session }) {
@@ -15,7 +17,7 @@ export default function UrlTab({ tab, active, session }) {
   // EXT — an extension tab is a url tab the host stamped with `ext`/`extTab`
   // (server/state.ts addTab).
   const extName = extOfTab(tab);
-  const { iframeRef, sandboxed: extSandboxed, onLoad } = useExtFrame({ extName, session, tabId: tab.id, reload: () => setReloadKey((k) => k + 1) });
+  const { iframeRef, sandboxed: extSandboxed, onLoad, gone } = useExtFrame({ extName, session, tabId: tab.id, reload: () => setReloadKey((k) => k + 1) });
   const sessionRef = useRef(session);
   sessionRef.current = session;
   // The host's own PR / ticket pages (server/assets/card.jsx) may hand this session's chat a prompt — the PR tab's
@@ -69,6 +71,14 @@ export default function UrlTab({ tab, active, session }) {
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 bg-bg text-center">
         <div className="text-[13px] font-bold text-fg">{t('rail.noUrlForTab')}</div>
         <div className="text-[11.5px] text-fgdim">{t('rail.noAddressToLoad')}</div>
+      </div>
+    );
+  }
+  if (gone) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-bg px-6 text-center" data-ext-gone={extName}>
+        <div className="text-sm text-fgdim">{t('ext.tabGone')}</div>
+        <Button variant="outline" size="sm" onClick={() => api.del(`/sessions/${session.id}/tabs/${tab.id}`).catch(toastError)}>{t('rail.closeTab')}</Button>
       </div>
     );
   }

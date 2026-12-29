@@ -1118,8 +1118,9 @@ function spawnProc(s, resumes) {
     reapSessionOnExit(s.id, `${engine.id} process exited`);
     // a --resume that dies almost immediately usually means the claude session
     // is gone ("No conversation found") → retry once fresh, replaying messages
-    if (p.resume && code !== 0 && (p.fork || Date.now() - p.spawnedAt < 5000) && !p.expectKill) {
-      const rebuilds = !p.resumeLost && (!!sess.claude?.startsFrom || chatRewinds(s.id).length > 0);
+    if (p.resume && code !== 0 && (p.fork || p.lost || Date.now() - p.spawnedAt < 5000) && !p.expectKill) {
+      const earlier = sinceCleared(getChat(s.id, 0)).some((e) => e.kind === 'user' && e.seq < (p.firstSeq ?? Infinity));
+      const rebuilds = !p.resumeLost && (earlier || !!sess.claude?.startsFrom || chatRewinds(s.id).length > 0);
       setClaude(s.id, { sessionId: null, startsFrom: rebuilds ? { uptoSeq: 0 } : null });
       try {
         const np = spawnProc(getSession(s.id), false);
@@ -2004,6 +2005,14 @@ export function lastTurnError(id) {
   return null;
 }
 
+export function noteInterrupted(ids) {
+  for (const id of ids) {
+    const last = getChat(id, 0).at(-1);
+    if (!last || last.kind === 'result' || last.kind === 'error') continue;
+    appendChat(id, { kind: 'error', text: 'The host restarted in the middle of this answer. Send a message to continue.' });
+  }
+}
+
 function tryAutoSwitch(id, text) {
   if (switchingSessions.has(id) || isCodexSession(id) || isGeminiSession(id)) return;
   const s = getSession(id);
@@ -2334,7 +2343,10 @@ function handleEvent(id, j) {
       break;
     }
     case 'result':
-      if (j.is_error && record(id)?.fork && LOST_RE.test((j.errors || []).join(' '))) break; // it exits now, and the close handler starts over
+      if (j.is_error && record(id)?.resume && !record(id).spoke && LOST_RE.test((j.errors || []).join(' '))) {
+        record(id).lost = true; // it exits now, and the close handler starts over
+        break;
+      }
       if (j.session_id) setClaude(id, { sessionId: j.session_id, state: 'idle' });
       else setClaude(id, { state: 'idle' });
       onTurnEnd(id, !!j.is_error, getSession(id)?.engineHelpers || []);
@@ -2846,11 +2858,11 @@ export function budgetRefusalFor(id) {
 // `saved`: the attachments are saveAttachments' own answer (a turn that waited in the queue).
 // `at`: an edited message goes in where the former version went in (notePoint).
 // `hidden`: the host's own turn. It is not in the chat and it never waits in the queue: false = it was not sent.
-/** @param {string} id @param {string} text @param {any[]} [attachments] @param {{system?: boolean, admitted?: boolean, saved?: boolean, hidden?: boolean, at?: object | null}} [o] */
-export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false, at = null } = {}) {
+/** @param {string} id @param {string} text @param {any[]} [attachments] @param {{system?: boolean, admitted?: boolean, saved?: boolean, hidden?: boolean, at?: object | null, label?: string}} [o] */
+export function sendMessage(id, text, attachments = [], { system = false, admitted = false, saved: isSaved = false, hidden = false, at = null, label = '' } = {}) {
   const held = hidden ? null : heldMessages.get(id);
   if (held) {
-    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved, at }));
+    held.push(() => sendMessage(id, text, attachments, { system, admitted, saved: isSaved, at, label }));
     return true;
   }
   if (!system) {
@@ -2875,6 +2887,7 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
   const said = hidden ? null : appendChat(id, {
     kind: 'user',
     text,
+    ...(label && label !== text ? { label } : {}),
     ...(point ? { at: point } : {}),
     ...(saved.length
       ? {

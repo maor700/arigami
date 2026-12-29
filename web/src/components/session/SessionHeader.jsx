@@ -16,6 +16,7 @@ import { RestrictedBadge } from '../permissions/ProfileBits.jsx';
 import { needsOwner, nowText, ProjectMark, sessionTitle, StateWord } from '../session-state/index.js';
 import PhoneSheet from '../side/PhoneSheet.jsx';
 import { TriggerTag } from '../ui.jsx';
+import ConnState, { isOffline } from '../ConnState.jsx';
 import { Button } from '../ui/button.jsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '../ui/dropdown-menu.jsx';
 import { Tip } from '../ui/tooltip.jsx';
@@ -144,7 +145,7 @@ export default function SessionHeader({ session, managesProject, onEdit, onArchi
           <span className="min-w-0 flex-1">
             <span dir="auto" className="ui-start block truncate text-sm font-medium text-foreground">{sessionTitle(session)}</span>
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              {!waiting && <StateWord session={session} />}<span dir="auto" className="ui-start min-w-0 truncate">{now}</span>
+              {isOffline(store) ? <ConnState /> : <>{!waiting && <StateWord session={session} />}<span dir="auto" className="ui-start min-w-0 truncate">{now}</span></>}
             </span>
           </span>
           {!managesProject && <ChevronDown className="size-4 shrink-0 text-muted-foreground" />}
@@ -173,6 +174,7 @@ export default function SessionHeader({ session, managesProject, onEdit, onArchi
         {session.metadata?.fromTriggerName && <TriggerTag name={session.metadata.fromTriggerName} className="max-w-[10rem] text-xs text-muted-foreground" />}
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        <ConnState className="px-1.5" />
         {session.claude?.state === 'restarting' ? (
           <span data-session-status="restarting" className="inline-flex items-center gap-1.5 px-1.5 text-xs text-muted-foreground"><span className="host-spinner size-3" /> {t('rail.statusRestartingDots')}</span>
         ) : <StateWord session={session} className="px-1.5" />}

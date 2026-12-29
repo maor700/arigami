@@ -263,3 +263,25 @@ test('doctor output lists the same steps in order', () => {
   expect(lines[10]).toContain('mode: full');
   expect(lines[11]).toContain('current step → pair');
 });
+
+test('a token GitHub refuses is not saved; one it knows is, with its login', async () => {
+  const api = Bun.serve({ port: 0, fetch: (q) => (q.headers.get('authorization')?.includes('GOOD') ? Response.json({ login: 'octo' }) : new Response('{}', { status: 401 })) });
+  try {
+    const dir = fresh();
+    fs.mkdirSync(path.join(dir, 'home'), { recursive: true });
+    const p = Bun.spawn(['bun', '--no-env-file', '-e',
+      "const ob=await import('./server/onboarding.js');const fs=await import('node:fs');const f=process.env.HOME+'/.git-credentials';" +
+        "const e=await ob.connectGitToken('ghp_BAD0123456789abcdefghijklmnop').then(()=>'',(x)=>x.message);const saved=fs.existsSync(f);" +
+        "const r=await ob.connectGitToken('ghp_GOOD123456789abcdefghijklmnop');console.log('OUT'+JSON.stringify({e,saved,login:r.login,now:fs.existsSync(f)}));process.exit(0);"],
+      { cwd: path.resolve(import.meta.dir, '..'), env: { ...process.env, ...env(dir), HOME: path.join(dir, 'home'), ARIGAMI_GITHUB_API: `http://127.0.0.1:${api.port}` }, stdout: 'pipe', stderr: 'pipe' });
+    const line = (await new Response(p.stdout).text()).split('\n').find((l) => l.startsWith('OUT'));
+    expect(JSON.parse(line!.slice(3))).toEqual({ e: expect.stringMatching(/^GitHub refused this token/), saved: false, login: 'octo', now: true });
+  } finally {
+    api.stop(true);
+  }
+});
+
+test('the reason of a failed GitHub sign-in is what gh said, not its usage text', () => {
+  const r = runInChild("const g=await import('./server/git-login.js');emit(g.failureLine('unknown flag: --nope\\n\\nUsage:  gh auth login [flags]\\n\\nFlags:\\n  -w, --web   Open a browser\\n'));", env(fresh()));
+  expect(r.out[0]).toBe('unknown flag: --nope');
+});

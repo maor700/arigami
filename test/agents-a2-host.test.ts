@@ -198,12 +198,29 @@ test('cron: created from an agent session defaults to the agent; explicit "" = n
   expect(s.metadata.cronTriggerId).toBe(c.json.id);
   expect(s.color).toBe((await api('GET', '/__api/agents/bot')).json.color);
   expect(s.claude?.permissionMode ?? s.permissionMode).toBe('bypassPermissions');
+  // "not autonomous" said out loud = it asks first; not said = no approval prompts (a routine has no such box)
+  const modeOf = async (id: string) => (await api('GET', `/__api/sessions/${(await api('POST', `/__api/triggers/${id}/run`, {})).json.sessionId}`)).json.claude.permissionMode;
+  const asks = await api('POST', '/__api/triggers', { type: 'cron', name: 'careful', prompt: 'x', schedule: { kind: 'interval', value: '1d' }, agent: '', autonomous: false });
+  expect(await modeOf(asks.json.id)).toBe('default');
+  expect(await modeOf(none.json.id)).toBe('bypassPermissions');
+  await api('PATCH', `/__api/triggers/${asks.json.id}`, { autonomous: true });
+  expect(await modeOf(asks.json.id)).toBe('bypassPermissions');
   // a session spawned by a cron run still cannot create cron jobs (guard kept)
   expect((await api('POST', '/__api/triggers', { type: 'cron', name: 'loop', prompt: 'x', schedule: { kind: 'interval', value: '1d' }, createdBySessionId: run.json.sessionId })).status).toBe(400);
   // disable / delete through the existing trigger routes
   expect((await api('PATCH', `/__api/triggers/${c.json.id}`, { enabled: false })).json.enabled).toBe(false);
   expect((await api('DELETE', `/__api/triggers/${c.json.id}`)).status).toBe(200);
   expect((await api('GET', '/__api/agents/bot/routine')).json.cron.map((t: any) => t.name)).toEqual(['from plain']);
+});
+
+test('two open cards for Hebrew names can both be confirmed', async () => {
+  const sid = (await api('POST', '/__api/sessions', { title: 'cards', empty: true })).json.id;
+  const names = ['שיווק', 'תמיכה'];
+  const cards = [];
+  for (const name of names) cards.push((await api('POST', `/__api/sessions/${sid}/agent-card`, { name })).json);
+  const made = [];
+  for (const [i, c] of cards.entries()) made.push(await api('POST', '/__api/agents', { name: names[i], slug: c.slug || undefined, cardId: c.cardId, sessionId: sid }));
+  expect(made.map((r) => [r.status, r.json.slug])).toEqual([[201, 'agent-1'], [201, 'agent-2']]);
 });
 
 test('save_browser_logins from an agent session → the agent profile only; shared:true and plain sessions are refused', async () => {

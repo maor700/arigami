@@ -27,7 +27,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { runInstaller, outputTail } from './engine-install.js';
+import { parseMemAvailableMb, parseVmStatMb } from './resources.js';
 
 export const LATEST_URL = 'https://downloads.claude.ai/claude-code-releases/latest';
 export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000; // once a day is plenty
@@ -62,11 +64,17 @@ export const isNewer = (latest, installed) => compareVersions(latest, installed)
 
 // ---- world -------------------------------------------------------------------------
 
-/** MemAvailable from /proc/meminfo (what `free -m` calls "available"); os.freemem() elsewhere. */
-export function memAvailableMb() {
+const MEMORY_READERS = {
+  linux: () => parseMemAvailableMb(fs.readFileSync('/proc/meminfo', 'utf8')),
+  // os.freemem() leaves out the file cache, which fills most of the memory of a healthy Mac.
+  darwin: () => parseVmStatMb(execFileSync('vm_stat', { encoding: 'utf8', timeout: 4000 })),
+};
+
+/** The memory a new process can get, in MB. */
+export function memAvailableMb(platform = process.platform) {
   try {
-    const m = /MemAvailable:\s+(\d+)\s*kB/.exec(fs.readFileSync('/proc/meminfo', 'utf8'));
-    if (m) return Math.round(Number(m[1]) / 1024);
+    const mb = MEMORY_READERS[platform]?.();
+    if (mb != null) return mb;
   } catch {}
   return Math.round(os.freemem() / 1024 / 1024);
 }
@@ -99,20 +107,17 @@ export function updateArgs(bin, canWrite = (dir) => { try { fs.accessSync(dir, f
   return canWrite(path.dirname(real)) ? ['update'] : ['install', 'latest'];
 }
 
-// The official native installer: drops the latest build into ~/.local (bin → ~/.local/bin/claude).
-export const INSTALL_SCRIPT_URL = 'https://claude.ai/install.sh';
-export const INSTALL_COMMAND = `set -o pipefail; curl -fsSL ${INSTALL_SCRIPT_URL} | bash -s latest`;
 /** claude-bin.js answers the bare name 'claude' when nothing resolves. */
 export const isMissing = (bin) => !bin || bin === 'claude';
 
 // Real runner: `claude update` (or install, see updateArgs) under the host, output captured, killed on timeout.
-// With no CLI at all (the container image ships none) it runs the native installer instead.
+// With no CLI at all it runs the native installer instead.
 function runClaudeUpdate({ timeoutMs = APPLY_TIMEOUT_MS } = {}) {
   return new Promise(async (resolve) => {
     const { claudeBin } = await import('./claude-bin.js');
     const bin = claudeBin({ force: true });
-    const [cmd, args] = isMissing(bin) ? ['bash', ['-c', INSTALL_COMMAND]] : [bin, updateArgs(bin)];
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, CI: '1' } }, (err, stdout, stderr) => {
+    if (isMissing(bin)) return resolve(await runInstaller('claude', timeoutMs));
+    execFile(bin, updateArgs(bin), { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, CI: '1' } }, (err, stdout, stderr) => {
       const output = `${stdout || ''}${stderr ? `\n${stderr}` : ''}`.trim();
       resolve({ code: err ? (err.code === undefined || typeof err.code === 'string' ? 1 : err.code) : 0, timedOut: !!err?.killed, output, error: err ? err.message : null });
     });
@@ -263,7 +268,7 @@ export function createUpdater(deps = {}) {
       if (to) st.installed = to;
       const m = /updated from\s+(\S+)\s+to(?:\s+version)?\s+(\S+)/i.exec(r.output || '');
       const ok = r.code === 0 && !r.timedOut && (!!m || (to && (!from || !isNewer(st.latest, to))));
-      const error = ok ? null : r.timedOut ? `timed out after ${Math.round((d.now() - startedAt) / 1000)}s` : r.error || (r.code !== 0 ? `exit ${r.code}` : `still ${to || from || '?'} after update`);
+      const error = ok ? null : r.timedOut ? `timed out after ${Math.round((d.now() - startedAt) / 1000)}s` : (reason === 'install' && outputTail(String(r.output || ''))) || r.error || (r.code !== 0 ? `exit ${r.code}` : `still ${to || from || '?'} after update`);
       st.lastUpdate = { from: m ? parseVersion(m[1]) || from : from, to: m ? parseVersion(m[2]) || to : to, at: d.now(), ok, error, log: lines.slice(-LOG_TAIL), durationMs: d.now() - startedAt, reason };
       persist();
       if (ok) {
@@ -352,6 +357,17 @@ export async function startClaudeUpdater({ bin } = {}) {
 // Retry delays for a failed first install (offline boot, registry hiccup): 1, 5, 15 minutes, then hourly.
 export const BOOTSTRAP_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
+/** One install attempt. On success the post-install hook runs and the normal update loop is armed. */
+export async function installClaude(u, { postInstall = runPostInstall } = {}) {
+  let r;
+  try { r = await u.apply({ reason: 'install' }); } catch (e) { return { ok: false, error: e.message }; }
+  if (r?.ok) {
+    await postInstall().catch(() => {});
+    u.start({ bootDelayMs: 0 });
+  }
+  return r;
+}
+
 /**
  * First boot with no claude: install it (apply reason 'install' — the cockpit toasts "installing…", then the
  * outcome), run ARIGAMI_CLAUDE_POSTINSTALL when set (the image registers its Playwright MCP there), then arm the
@@ -359,13 +375,8 @@ export const BOOTSTRAP_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000]
  */
 export async function bootstrapClaude(u, { sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.()), postInstall = runPostInstall, retries = BOOTSTRAP_RETRY_MS } = {}) {
   for (let attempt = 0; ; attempt++) {
-    let r;
-    try { r = await u.apply({ reason: 'install' }); } catch (e) { r = { ok: false, error: e.message }; }
-    if (r?.ok) {
-      await postInstall().catch(() => {});
-      u.start({ bootDelayMs: 0 });
-      return r;
-    }
+    const r = await installClaude(u, { postInstall });
+    if (r?.ok) return r;
     await sleep(retries[Math.min(attempt, retries.length - 1)]);
   }
 }

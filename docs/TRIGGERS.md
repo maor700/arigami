@@ -1,6 +1,6 @@
 # Arigami — Triggers & the Pending Queue
 
-Design record (grill-me session 2026-06-30). Adds a third "From trigger" launcher
+Design record (grill-me session 2026-06-30). Adds a third "Scheduled & triggers" launcher
 tab, a server-side trigger producer, and a Pending-tasks queue with autoplay.
 
 The host stays an **unopinionated platform**: a trigger is a pure *producer* (it
@@ -206,7 +206,11 @@ fires this job."
   through the same `claude.sendMessage` as every other new session, so an
   isolated cron run gets it for free. `autonomous: true` also
   appends the same `AUTONOMY_DIRECTIVE` used by autonomous Linear triggers and
-  forces `bypassPermissions`. The session is tagged
+  forces `bypassPermissions`. An explicit `autonomous: false` (the unticked box
+  in the Cron form) is stored as `asksFirst: true`, and the run starts in Ask
+  mode: it stops for approval before commands and edits. A job made without the
+  field (an agent's routine, a bundle) runs in `bypassPermissions` without the
+  directive. The session is tagged
   `metadata.{fromCronTrigger, cronTriggerId, cronTriggerName, cronDeliver}` —
   `fromCronTrigger` is both the accounting tag (see maxConcurrent below) and
   the create-guard flag (see Guard below). On a terminal
@@ -284,7 +288,7 @@ POST   /__api/triggers/:id/run    → fire now (bypasses schedule + maxConcurren
 
 ### UI
 
-A sub-tab switch (`TriggerKindSwitch`) inside the existing "From trigger" tab
+A sub-tab switch (`TriggerKindSwitch`) inside the existing "Scheduled & triggers" tab
 — "Linear filter" (unchanged) / "Cron" (`CronSubPanel`, `Launcher.jsx`):
 new-job form (name, prompt, schedule kind+value, session mode, deliver,
 autonomous) + a list (enabled dot, schedule summary, last/next run, Run now,

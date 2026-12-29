@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { AlertDialog as P } from 'radix-ui';
+import { useBackLayer } from '../../lib/backLayer.js';
 import { cn } from '../../lib/utils.js';
 import { part, styled } from './_styled.jsx';
 import { Button } from './button.jsx';
@@ -8,7 +9,10 @@ import { overlayClass, DialogHeader, DialogFooter } from './dialog.jsx';
 // A dialog that must be answered (no outside-click dismissal): confirmations,
 // destructive actions. Cancel is focused first (Radix default) — pass
 // `autoFocus` to the action to flip that for a one-key confirm flow.
-const AlertDialog = P.Root;
+function AlertDialog(props) {
+  useBackLayer(props.open, () => props.onOpenChange?.(false));
+  return <P.Root {...props} />;
+}
 const AlertDialogTrigger = part(P.Trigger, 'alert-dialog-trigger');
 const AlertDialogPortal = P.Portal;
 const AlertDialogOverlay = styled(P.Overlay, overlayClass, 'alert-dialog-overlay');
@@ -21,7 +25,7 @@ const AlertDialogContent = React.forwardRef(function AlertDialogContent({ classN
         ref={ref}
         data-slot="alert-dialog-content"
         className={cn(
-          'fixed start-1/2 top-1/2 z-50 grid w-[min(25rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-5 text-popover-foreground shadow-dialog outline-none duration-200 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 rtl:translate-x-1/2',
+          'fixed start-1/2 top-[calc(var(--app-height)/2)] z-50 grid w-[min(25rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-5 text-popover-foreground shadow-dialog outline-none duration-200 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 rtl:translate-x-1/2',
           className,
         )}
         {...props}

@@ -97,3 +97,9 @@ test('a sandbox env knob keeps the mode the config file set; without one the def
   expect(load(null, { ARIGAMI_SANDBOX_IMAGE: 'i' })).toMatchObject({ mode: 'off', image: 'i' });
   expect(load({ mode: 'docker', image: 'f' }, { ARIGAMI_SANDBOX: 'off', ARIGAMI_SANDBOX_IMAGE: 'e' })).toMatchObject({ mode: 'off', image: 'e' });
 }, 60_000);
+
+test('ARIGAMI_SUPERVISOR switches the session supervisor, and the name of a process manager does not', () => {
+  const enabled = (v) => runInChild("const {cfg}=await import('./server/lib/config.js');emit(cfg.supervisor.enabled);", { ARIGAMI_DIR: tmpDir('arigami-cfg-'), ARIGAMI_PORT: '', ARIGAMI_SUPERVISOR: v }).out[0];
+  expect(['', 'systemd', 'docker', 'launchd', 'self', '1'].map(enabled)).toEqual([true, true, true, true, true, true]);
+  expect(['0', 'false', 'off'].map(enabled)).toEqual([false, false, false]);
+});

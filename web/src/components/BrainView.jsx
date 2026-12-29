@@ -499,10 +499,10 @@ export default function BrainView({ onClose }) {
             ))}
           </TabsList>
         </Tabs>
-        <a href="#/settings/appearance/memory" data-brain-pending-link className="ms-auto shrink-0 text-xs text-fgdim underline hover:text-fg">
+        <a href="#/settings/appearance/memory" data-brain-pending-link className="ms-auto inline-flex shrink-0 items-center coarse:min-h-11 text-xs text-fgdim underline hover:text-fg">
           {pendingCount > 0 ? t('brain.pendingLink', { n: pendingCount }) : t('brain.pendingLink.none')}
         </a>
-        <a href="#/settings/automation/heartbeat" className="shrink-0 text-xs text-fgdim underline hover:text-fg">{t('brain.heartbeatSettings')}</a>
+        <a href="#/settings/automation/heartbeat" className="inline-flex shrink-0 items-center coarse:min-h-11 text-xs text-fgdim underline hover:text-fg">{t('brain.heartbeatSettings')}</a>
         <Button variant="primary" onClick={askBrain} disabled={askBusy}>
           {askBusy ? t('brain.asking') : t('brain.askBrain')}
         </Button>

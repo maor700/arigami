@@ -16,7 +16,7 @@ import { setPrefs } from '../lib/prefs.js';
 import { useStore } from '../lib/store.js';
 import { OAuthCodeStep, TokenStep, QrStep, ToggleStep, RepoStep, EngineConnect } from './setup/index.js';
 import { ENGINE_CAP_IDS } from './setup/EngineConnect.jsx';
-import { BTN, BTN2, INPUT, CARD, BODY, Pill, ErrorBox, OkLine, Spinner } from './setup/shared.jsx';
+import { BTN, BTN2, BTN2_SM, INPUT, CARD, BODY, Pill, ErrorBox, OkLine, Spinner } from './setup/shared.jsx';
 import { Badge } from './ui/badge.jsx';
 import { Button } from './ui/button.jsx';
 import { Tip } from './ui/tooltip.jsx';
@@ -88,13 +88,23 @@ function EngineStep({ steps, refresh }) {
 
 function GitStep({ step, refresh }) {
   const t = useT();
+  const [replacing, setReplacing] = useState(false);
+  const [login, setLogin] = useState('');
+  const connected = (r) => {
+    setLogin(r?.login || '');
+    setReplacing(false);
+    refresh();
+  };
   return (
     <>
       <p className={`${BODY} mb-4`}>{t('wizard.git.body')}</p>
-      {step.status === 'ok' ? (
-        <OkLine>{t('wizard.git.connected')}</OkLine>
+      {step.status === 'ok' && !replacing ? (
+        <>
+          <OkLine>{login ? t('wizard.git.connectedAs', { login }) : t('wizard.git.connected')}</OkLine>
+          <button type="button" className={`${BTN2_SM} mt-3`} onClick={() => setReplacing(true)}>{t('wizard.git.replace')}</button>
+        </>
       ) : (
-        <OAuthCodeStep capability="git" manual={{ kind: 'oauth', flow: 'device', token: true }} onDone={refresh} />
+        <OAuthCodeStep capability="git" manual={{ kind: 'oauth', flow: 'device', token: true }} onDone={connected} />
       )}
     </>
   );

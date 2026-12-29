@@ -40,7 +40,17 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.jsx';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog.jsx';
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogFooter, AlertDialogTitle, AlertDialogDescription, AlertDialogAction, AlertDialogCancel } from './ui/alert-dialog.jsx';
 import { t, useT } from '../lib/i18n.js';
+import { errText as errorText } from '../lib/errors.js';
+import { toast } from '../lib/toast.js';
+import { createSession } from '../lib/createSession.js';
+import { getTaskDraft, setTaskDraft, taskTitle } from '../lib/taskDraft.js';
+import { EngineNotice, engineProblem, useEngines } from './EngineNotice.jsx';
+import FolderField from './FolderField.jsx';
 import { fmtDateTime } from '../lib/time.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { toastError } from '../lib/toast.js';
+import { onceText, onceValue } from '../lib/hostZone.js';
+import HostZone from './HostZone.jsx';
 
 // Shared launcher look. One section-label style (12px, medium, muted — no
 // uppercase/mono/tracking), one card, one inner padding so every pane lines up.
@@ -1125,6 +1135,7 @@ export function ProvisionPlan({ provision, plan, skill, onRepo }) {
 function PlanPanel({ ticket, config, sessions, onCreate, onEmptyInstead, onLater, busy, error, mode, onMode, onViewDetails, prompt, onPrompt, options, onOptions, provision, onProvision, plan, onPlanRepo }) {
   const t = useT();
   const blocked = useBlockedEngines(options?.profile);
+  const problem = engineProblem(useEngines(), options?.engine);
   const prefs = usePrefs();
   const promptId = useId();
   const color = nextPaletteColor(sessions, config);
@@ -1197,6 +1208,7 @@ function PlanPanel({ ticket, config, sessions, onCreate, onEmptyInstead, onLater
         {ticket && (
           <>
             <EngineToggle options={options} onChange={onOptions} />
+            <EngineNotice engine={options?.engine} problem={problem} />
             <ProfilePicker value={options.profile} onChange={(profile) => onOptions({ ...options, profile, adjust: undefined })} adjust={options.adjust} onAdjust={(adjust) => onOptions({ ...options, adjust })} />
             <SessionOptionsPicker options={options} onChange={onOptions} />
             <SessionPresetBar
@@ -1223,7 +1235,7 @@ function PlanPanel({ ticket, config, sessions, onCreate, onEmptyInstead, onLater
           </>
         )}
         {ticket && <PermissionPicker value={mode} onChange={onMode} engine={options?.engine} label={t('launcher.plan.permissions')} />}
-        <Button variant="primary" size="lg" className="w-full" disabled={!ticket || busy || !!blocked[resolveEngine(options?.engine)]} onClick={onCreate}>
+        <Button variant="primary" size="lg" className="w-full" disabled={!ticket || busy || problem === 'missing' || !!blocked[resolveEngine(options?.engine)]} onClick={onCreate}>
           {busy ? t('launcher.plan.creating') : t('launcher.plan.createSession')}
         </Button>
         <Button variant="outline" className="w-full" onClick={onLater} disabled={!ticket || busy}>
@@ -1251,13 +1263,15 @@ function EmptyForm({ config, sessions, onCreated }) {
   const t = useT();
   const prefs = usePrefs();
   const nameId = useId();
-  const cwdId = useId();
   const [name, setName] = useState('');
   const [cwd, setCwd] = useState(config?.defaultCwd || '');
   const [mode, setMode] = useState(() => initialPermissionMode(prefs));
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPromptState] = useState(getTaskDraft);
+  const setPrompt = (text) => { setPromptState(text); setTaskDraft(text); };
+  const [separate, setSeparate] = useState(false); // work in a worktree of its own
   const [options, setOptions] = useState(() => defaultSessionOptions(prefs, 'empty'));
   const blocked = useBlockedEngines(options.profile);
+  const problem = engineProblem(useEngines(), options.engine);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   // F8: the defaults are fine for a first session — name, cwd, permission
@@ -1275,11 +1289,11 @@ function EmptyForm({ config, sessions, onCreated }) {
   }, [sessions]);
 
   const create = async () => {
-    if (busy) return; // guard: Enter can fire while a POST is already in flight
+    if (busy || problem === 'missing') return; // guard: Enter can fire while a POST is already in flight
     setBusy(true);
     setError(null);
     try {
-      const session = await api.post('/sessions', {
+      const session = await createSession({
         ...(name.trim() ? { title: name.trim() } : {}),
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         permissionMode: permissionModeForEngine(mode, options.engine),
@@ -1290,12 +1304,16 @@ function EmptyForm({ config, sessions, onCreated }) {
         model: options.model || undefined,
         effort: options.effort || undefined,
         ...(options.profile ? { profile: options.profile, ...(options.adjust ? { adjust: options.adjust } : {}) } : {}),
+        ...(separate ? { worktree: true } : {}),
       });
+      setName('');
+      setPrompt('');
+      setSeparate(false);
       onCreated(session);
     } catch (e) {
-      setError(String(e.message || e));
-      setBusy(false);
+      setError(errorText(e));
     }
+    setBusy(false);
   };
 
   // Defer an empty session into the Pending queue instead of starting it now.
@@ -1313,7 +1331,7 @@ function EmptyForm({ config, sessions, onCreated }) {
     try {
       await api.post('/pending', {
         kind: 'empty',
-        title: name.trim() || scratchN,
+        title: name.trim() || taskTitle(prompt) || scratchN,
         ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
         permissionMode: permissionModeForEngine(mode, options.engine),
         ...(prompt.trim() ? { prompt } : {}),
@@ -1325,8 +1343,10 @@ function EmptyForm({ config, sessions, onCreated }) {
         ...(options.profile ? { profile: options.profile, ...(options.adjust ? { adjust: options.adjust } : {}) } : {}),
       });
       setName('');
+      setPrompt('');
+      toast(t('launcher.empty.addedToPending'));
     } catch (e) {
-      setError(String(e.message || e));
+      setError(errorText(e));
     }
     setBusy(false);
   };
@@ -1346,7 +1366,9 @@ function EmptyForm({ config, sessions, onCreated }) {
           aria-label={t('launcher.empty.promptFirst')}
           className="mb-4 min-h-24 text-base"
         />
+        <FolderField value={cwd} onChange={setCwd} defaultCwd={config?.defaultCwd} sessions={sessions} separate={separate} onSeparate={setSeparate} canSeparate={!options.profile} className="mb-4" />
         <EngineToggle options={options} onChange={setOptions} className="mb-3" />
+        <EngineNotice engine={options.engine} problem={problem} />
         <ProfilePicker value={options.profile} onChange={(profile) => setOptions({ ...options, profile, adjust: undefined })} adjust={options.adjust} onAdjust={(adjust) => setOptions({ ...options, adjust })} className="mb-3" />
         <Button variant="ghost" size="sm" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced} className="mb-4 -ms-2.5 text-muted-foreground">
           <ChevronRight aria-hidden="true" className={cn('transition-transform rtl:rotate-180', advanced && 'rotate-90 rtl:rotate-90')} />
@@ -1370,17 +1392,6 @@ function EmptyForm({ config, sessions, onCreated }) {
             </div>
           </Field>
 
-          <Field label={t('launcher.empty.workingDir')} htmlFor={cwdId}>
-            <Input
-              id={cwdId}
-              value={cwd}
-              dir="ltr"
-              onChange={(e) => setCwd(e.target.value)}
-              placeholder={config?.defaultCwd || '~/Desktop/repos'}
-              className="text-start font-mono"
-            />
-          </Field>
-
           <PermissionPicker value={mode} onChange={pickPermissionMode(setMode)} engine={options.engine} label={t('launcher.empty.permMode')} />
 
           <div className="flex flex-col gap-1.5">
@@ -1399,12 +1410,12 @@ function EmptyForm({ config, sessions, onCreated }) {
         </div>
 
         {error && <div className={cn(errText, 'mb-3')}>{error}</div>}
-        <Button variant="primary" size="lg" className="w-full" disabled={busy || !!blocked[resolveEngine(options.engine)]} onClick={create}>
+        <Button variant="primary" size="lg" className="w-full" disabled={busy || problem === 'missing' || !!blocked[resolveEngine(options.engine)]} onClick={create}>
           {busy ? t('launcher.plan.creating') : t('launcher.empty.createEmpty')}
         </Button>
-        <Hint label={prompt.trim() || options.skill ? t('launcher.empty.addToPending') : t('launcher.empty.deferTitle')}>
+        <Hint label={separate ? t('launcher.folder.separateNow') : prompt.trim() || options.skill ? t('launcher.empty.addToPending') : t('launcher.empty.deferTitle')}>
           <span className="mt-2 block">
-            <Button variant="outline" className="w-full" onClick={later} disabled={busy || !!blocked[resolveEngine(options.engine)] || (!prompt.trim() && !options.skill)}>
+            <Button variant="outline" className="w-full" onClick={later} disabled={busy || separate || !!blocked[resolveEngine(options.engine)] || (!prompt.trim() && !options.skill)}>
               {t('launcher.plan.doItLater')}
             </Button>
           </span>
@@ -1597,11 +1608,14 @@ function AutonomyWarningModal({ onConfirm, onCancel }) {
 // last-run state → the Badge's status dot (colour only in the dot)
 const CRON_RUN_STATUS = { started: 'idle', done: 'ok', blocked: 'warn', error: 'err', milestone: 'idle', held: 'warn' };
 
-function scheduleSummary(schedule, t) {
+const confirmDelete = (t, name) =>
+  confirmDialog({ title: t('launcher.trigger.deleteConfirm', { name }), body: t('launcher.trigger.deleteConfirmBody'), confirmLabel: t('launcher.trigger.deleteOk'), cancelLabel: t('launcher.common.cancel'), danger: true });
+
+function scheduleSummary(schedule, t, zone) {
   if (!schedule) return '—';
-  if (schedule.kind === 'cron') return `${t('launcher.cron.kindCron')} "${schedule.value}"`;
+  if (schedule.kind === 'cron') return `${t('launcher.cron.kindCron')} \u2066${schedule.value}\u2069`; // isolated, or Hebrew turns the five fields around
   if (schedule.kind === 'interval') return `${t('launcher.cron.kindInterval')} ${schedule.value}`;
-  if (schedule.kind === 'at') return `${t('launcher.cron.kindAt')} ${fmtDateTime(schedule.value)}`;
+  if (schedule.kind === 'at') return `${t('launcher.cron.kindAt')} ${onceText(schedule.value, zone)}`;
   return schedule.value;
 }
 
@@ -1613,7 +1627,7 @@ function scheduleSummary(schedule, t) {
 // (SPEC-ARIGAMI-BRAIN.md M4.1).
 export function CronSubPanel() {
   const t = useT();
-  const { triggers, sessions } = useStore();
+  const { triggers, sessions, config } = useStore();
   const cronJobs = triggers.filter((x) => x.type === 'cron');
   const [logId, setLogId] = useState(null);
   const [name, setName] = useState('');
@@ -1667,7 +1681,7 @@ export function CronSubPanel() {
         type: 'cron',
         name: name.trim() || undefined,
         prompt,
-        schedule: { kind: scheduleKind, value: scheduleValue.trim() },
+        schedule: { kind: scheduleKind, value: scheduleKind === 'at' ? onceValue(scheduleValue) : scheduleValue.trim() },
         sessionMode: sessionMode === 'existing' ? `existing:${targetSessionId.trim()}` : 'isolated',
         deliver: { push: deliverPush, master: deliverMaster.trim() || undefined, whatsapp: deliverWhatsapp.trim() || undefined },
         autonomous,
@@ -1719,10 +1733,11 @@ export function CronSubPanel() {
           </NativeSelect>
           <Input
             dir="ltr"
+            type={scheduleKind === 'at' ? 'datetime-local' : 'text'}
             value={scheduleValue}
             onChange={(e) => setScheduleValues({ ...scheduleValues, [scheduleKind]: e.target.value })}
             placeholder={
-              scheduleKind === 'cron' ? '0 9 * * 1-5' : scheduleKind === 'interval' ? '30m' : '2026-09-01T09:00:00'
+              scheduleKind === 'cron' ? '0 9 * * 1-5' : scheduleKind === 'interval' ? '30m' : undefined
             }
             aria-label={t('launcher.cron.scheduleLabel')}
             className="min-w-40 flex-1 text-start font-mono"
@@ -1734,6 +1749,7 @@ export function CronSubPanel() {
             {scheduleKind === 'at' && t('launcher.cron.atHelp')}
           </div>
         )}
+        {scheduleKind === 'cron' && <HostZone className={hintText} />}
         {sessionMode === 'isolated' && <FolderPicker value={folderName} onChange={setFolderName} />}
         {sessionMode === 'isolated' && <EngineToggle options={{ engine, profile }} onChange={(o) => setEngine(o.engine || '')} />}
         {sessionMode === 'isolated' && <ProfilePicker value={profile} onChange={setProfile} />}
@@ -1819,8 +1835,8 @@ export function CronSubPanel() {
                 <Hint label={cj.enabled ? t('launcher.trigger.enabledTitle') : t('launcher.trigger.disabledTitle')}>
                   <span className="inline-flex"><StatusDot status={cj.enabled ? 'ok' : 'idle'} className="size-2" /></span>
                 </Hint>
-                {cj.autonomous && (
-                  <Hint label={t('launcher.trigger.autonomousBadgeTip')}>
+                {(cj.autonomous || (cj.sessionMode === 'isolated' && !cj.asksFirst)) && (
+                  <Hint label={t(cj.autonomous ? 'launcher.trigger.autonomousBadgeTip' : 'launcher.cron.noApprovalTip')}>
                     <span className="inline-flex shrink-0 cursor-help text-[var(--hb-warn)]">
                       <TriangleAlert className="size-4" aria-hidden="true" />
                     </span>
@@ -1828,7 +1844,7 @@ export function CronSubPanel() {
                 )}
                 <span className="min-w-0 flex-1">
                   <Truncate text={cj.name} className="block text-sm font-medium" />
-                  <span className="block truncate text-xs text-muted-foreground">{scheduleSummary(cj.schedule, t)}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{scheduleSummary(cj.schedule, t, config?.timezone)}</span>
                 </span>
                 {lastRunState && (
                   <Badge status={CRON_RUN_STATUS[lastRunState] || 'idle'}>{lastRunState}</Badge>
@@ -1861,7 +1877,7 @@ export function CronSubPanel() {
                     size="icon-sm"
                     aria-label={t('launcher.trigger.deleteTitle')}
                     disabled={op?.pending}
-                    onClick={() => operate(cj.id, () => api.del(`/triggers/${cj.id}`))}
+                    onClick={async () => { if (await confirmDelete(t, cj.name)) operate(cj.id, () => api.del(`/triggers/${cj.id}`)); }}
                     className="ms-auto hover:text-destructive"
                   >
                     <X />
@@ -2103,8 +2119,8 @@ function TriggerTab() {
             <Hint label={trg.enabled ? t('launcher.trigger.enabledTitle') : t('launcher.trigger.disabledTitle')}>
               <span className="inline-flex"><StatusDot status={trg.enabled ? 'ok' : 'idle'} className="size-2" /></span>
             </Hint>
-            {trg.autonomous && (
-              <Hint label={t('launcher.trigger.autonomousBadgeTip')}>
+            {!trg.asksFirst && (
+              <Hint label={t(trg.autonomous ? 'launcher.trigger.autonomousBadgeTip' : 'launcher.cron.noApprovalTip')}>
                 <span className="inline-flex shrink-0 cursor-help text-[var(--hb-warn)]">
                   <TriangleAlert className="size-4" aria-hidden="true" />
                 </span>
@@ -2136,7 +2152,7 @@ function TriggerTab() {
                 variant="ghost"
                 size="icon-sm"
                 aria-label={t('launcher.trigger.deleteTitle')}
-                onClick={() => api.del(`/triggers/${trg.id}`).catch(() => {})}
+                onClick={async () => { if (await confirmDelete(t, trg.name)) api.del(`/triggers/${trg.id}`).catch(toastError); }}
                 className="hover:text-destructive"
               >
                 <X />
@@ -2176,6 +2192,9 @@ export default function Launcher({ config, sessions, onClose, onCreated, onNeeds
     return () => { alive = false; };
   }, []);
   const [mode, setModeRaw] = useState(initialMode || 'empty');
+  // The form stays mounted after its first visit, so that a look at another tab does not empty it.
+  const [formSeen, setFormSeen] = useState(false);
+  useEffect(() => { if (mode === 'empty') setFormSeen(true); }, [mode]);
   const picked = useRef(false); // the person chose a tab themselves — never move them off it
   const setMode = (m) => { picked.current = true; setModeRaw(m); };
   useEffect(() => {
@@ -2290,8 +2309,7 @@ export default function Launcher({ config, sessions, onClose, onCreated, onNeeds
       /* status unavailable — don't block; fall through to create */
     }
     try {
-      const session = await api.post(
-        '/sessions',
+      const session = await createSession(
         buildTicketPayload(selected, config, sessions, permissionModeForEngine(permMode, sessionOpts.engine), ticketPrompt, sessionOpts, provision ? { repo: plan?.repo || planRepo, reservation: plan?.reservation } : null),
       );
       onCreated(session);
@@ -2433,8 +2451,11 @@ export default function Launcher({ config, sessions, onClose, onCreated, onNeeds
           </>
         ) : mode === 'trigger' ? (
           <TriggerTab />
-        ) : (
-          <EmptyForm config={config} sessions={sessions} onCreated={onCreated} />
+        ) : null}
+        {(mode === 'empty' || formSeen) && (
+          <div className={mode === 'empty' ? 'contents' : 'hidden'}>
+            <EmptyForm config={config} sessions={sessions} onCreated={onCreated} />
+          </div>
         )}
       </div>
       {detailsId && <TicketDetailsModal id={detailsId} onClose={() => setDetailsId(null)} />}

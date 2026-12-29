@@ -50,7 +50,7 @@ Server side: `server/codex-account.ts` via `POST /__api/accounts/login/start|cod
 ## Failure handling
 | Symptom | Do |
 |---|---|
-| `could not start codex` / ENOENT | the Codex CLI is missing — `report_setup({ok:false, detail:"install the Codex CLI: npm i -g @openai/codex"})` |
+| `could not start codex` / ENOENT | the Codex CLI is missing — `report_setup({ok:false, detail:"install the Codex CLI: npm i -g --prefix ~/.local @openai/codex"})` |
 | status `error` "timed out" | restart from step 1 once |
 | "device code / workspace admin" page | not this flow — restart from step 1; then take-over with reason `other` |
 | Stuck on auth.openai.com with an error | `shot`, read it, one `request_screen` with reason `other`, then `report_setup({ok:false, detail:"<error>"})` |

@@ -356,13 +356,12 @@ test('updateArgs: `update` where the install dir is writable, `install latest` w
 });
 
 // First boot with no CLI (the container image ships none): install, post-install hook, then the normal loop.
-import { bootstrapClaude, isMissing, INSTALL_COMMAND } from '../server/lib/claude-update.js';
+import { bootstrapClaude, installClaude, isMissing } from '../server/lib/claude-update.js';
 
 test('isMissing: the bare name claude-bin falls back to means nothing resolved', () => {
   expect(isMissing('claude')).toBe(true);
   expect(isMissing(null)).toBe(true);
   expect(isMissing('/home/u/.local/bin/claude')).toBe(false);
-  expect(INSTALL_COMMAND).toMatch(/install\.sh \| bash -s latest$/);
 });
 
 test('bootstrapClaude: retries a failed install with backoff, then runs the post-install hook and starts the loop', async () => {
@@ -377,4 +376,28 @@ test('bootstrapClaude: retries a failed install with backoff, then runs the post
   expect(r).toMatchObject({ ok: true, to: '2.1.304' });
   expect(calls).toEqual(['apply:install', 'apply:install', 'apply:install', 'post', 'start:0']);
   expect(slept).toEqual([1, 2]);
+});
+
+test('installClaude: a failed click-to-install reports what the installer printed, and does not arm the update loop', async () => {
+  const h: any = { runs: 0 };
+  const u = createUpdater({
+    installed: async () => null,
+    memAvailableMb: () => 2000,
+    run: async () => { h.runs++; return { code: 1, output: 'Setting up\nEither curl or wget is required but neither is installed', error: 'Command failed: bash -c set -o pipefail' }; },
+  });
+  const r = await installClaude(u, { postInstall: async () => { throw new Error('must not run'); } });
+  expect(r.ok).toBe(false);
+  expect(r.error).toContain('Either curl or wget is required');
+  expect(r.error).not.toContain('Command failed');
+  expect(u.status().lastUpdate).toMatchObject({ ok: false, reason: 'install' });
+  expect(h.runs).toBe(1);
+});
+
+test.skipIf(process.platform === 'win32')('memory on a Mac counts what the system can free, so a normal Mac does not block the install', () => {
+  const bin = tmpDir('arigami-cu-vmstat-');
+  const lines = ['Mach Virtual Memory Statistics: (page size of 16384 bytes)', 'Pages free: 22336.', 'Pages inactive: 180000.', 'Pages speculative: 1000.', 'Pages purgeable: 500.'];
+  fs.writeFileSync(path.join(bin, 'vm_stat'), `#!/bin/sh\necho '${lines.join('\n')}'\n`, { mode: 0o755 });
+  const r = runInChild("const cu=await import('./server/lib/claude-update.js');emit(cu.memAvailableMb('darwin'));", { ARIGAMI_DIR: tmpDir('arigami-cu-'), PATH: `${bin}:${process.env.PATH}` });
+  expect(r.ok, r.error).toBe(true);
+  expect(r.out[0]).toBe(3185);
 });

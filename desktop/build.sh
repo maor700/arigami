@@ -27,6 +27,12 @@ bun run build:web
 echo "==> compiling server (bun build --compile)"
 bun build --compile server/index.ts --outfile "$STAGE/arigami-server" "$@"
 
+# The compile step changes the Bun binary after Bun signed it, and macOS stops a program with a broken signature.
+if [ "$(uname -s)" = Darwin ]; then
+  codesign --force --sign - "$STAGE/arigami-server"
+  codesign --verify --strict "$STAGE/arigami-server"
+fi
+
 echo "==> bundling resources (bun scripts/bundle-resources.ts)"
 bun scripts/bundle-resources.ts "$STAGE/resources"
 

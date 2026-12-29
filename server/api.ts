@@ -71,7 +71,7 @@ import {
   worktreeInfo,
   provisionChildWorktree,
 } from './git.js';
-import { mergeBranch, baseStatus, mergeMessage } from './merge.js';
+import { mergeBranch, baseStatus, mergeMessage, unmergedCount } from './merge.js';
 import { notePrWrite } from './pr-status.js';
 import { noteOpened } from './session-activity.js';
 import * as approval from './lib/review-approval.js';
@@ -1237,9 +1237,8 @@ function handleAgentCard(res: ServerResponse, body: Record<string, unknown>): vo
 function openPendingAgentCard(sessionId: string, draft: agents.AgentInput, cardId = 'agc_' + nano()): { cardId: string; slug: string } | { error: string; status: number } {
   const name = String(draft.name || '').trim();
   if (!name) return { error: 'name required', status: 400 };
-  const slug = String(draft.slug || agents.slugify(name));
-  if (!agents.SLUG_RE.test(slug)) return { error: `invalid slug "${slug}" — pass an explicit lowercase slug for non-Latin names`, status: 400 };
-  if (agents.getAgent(slug)) return { error: `agent "${slug}" already exists — use update_agent`, status: 409 };
+  const slug = agents.namedSlug({ name, slug: draft.slug });
+  if (slug && agents.getAgent(slug)) return { error: `agent "${slug}" already exists — use update_agent`, status: 409 };
   claude.appendChat(sessionId, { kind: 'agent-card', cardId, action: 'create', state: 'pending', draft: { ...draft, slug, name } });
   return { cardId, slug };
 }
@@ -2327,6 +2326,18 @@ function startSetupAuto(id: string): PendingSetup | { error: string } | null {
 }
 
 /** DELETE /__api/setup/:capability — disconnect a provider through its existing implementation. */
+/** Undo setGitToken: drop the github.com line from ~/.git-credentials and the env token. With `only`, just where they hold that token. */
+function forgetGitToken(only?: string): void {
+  const file = path.join(HOME, '.git-credentials');
+  try {
+    const kept = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l && !(/@github\.com$/.test(l) && (!only || l.includes(`:${only}@`))));
+    // The gate is "file exists" — an empty file would still read as authed.
+    if (kept.length) fs.writeFileSync(file, kept.join('\n') + '\n', { mode: 0o600 });
+    else fs.unlinkSync(file);
+  } catch {}
+  for (const k of ['GH_TOKEN', 'GITHUB_TOKEN']) if (!only || process.env[k] === only) delete process.env[k];
+}
+
 async function disconnectCapability(capability: string, owner: caps.Owner = caps.GLOBAL_OWNER): Promise<Record<string, unknown>> {
   if (capability === 'identity') {
     return { ok: caps.clearIdentity(owner), identity: null, owner };
@@ -2356,7 +2367,10 @@ async function disconnectCapability(capability: string, owner: caps.Owner = caps
     // The host's own grant (lib/mcp-grants.ts): forget its tokens and client.
     // Also clear any CLI grant of the same name below, so nothing is left behind.
     const hostGrants = await import('./lib/mcp-grants.js');
+    const token = hostGrants.getGrant(name)?.header?.value.replace(/^Bearer /, '');
     hostGrants.remove(name);
+    // Connecting GitHub can also save this token for git, and a disconnect must leave no copy that still works.
+    if (slug === 'github' && owner === caps.GLOBAL_OWNER && token) forgetGitToken(token);
     const { scope, cwd } = mcpScope(owner);
     const cli = mcpConn.readMcpState();
     if ((rec?.auth || spec?.auth) !== 'bearer' && cli.grants.has(name)) await mcpAuth.logout(name, cwd);
@@ -2371,16 +2385,7 @@ async function disconnectCapability(capability: string, owner: caps.Owner = caps
     return { ok: true, remote: remote.setRemote(false) };
   }
   if (capability === 'git') {
-    // Undo setGitToken: drop the github.com line from ~/.git-credentials and the env token.
-    const file = path.join(HOME, '.git-credentials');
-    try {
-      const kept = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l && !/@github\.com$/.test(l));
-      // The gate is "file exists" — an empty file would still read as authed.
-      if (kept.length) fs.writeFileSync(file, kept.join('\n') + '\n', { mode: 0o600 });
-      else fs.unlinkSync(file);
-    } catch {}
-    delete process.env.GH_TOKEN;
-    delete process.env.GITHUB_TOKEN;
+    forgetGitToken();
     return { ok: true };
   }
   if (capability === 'whatsapp') {
@@ -2829,6 +2834,12 @@ async function applyHostMcpSetup(spec: mcpCat.McpServerSpec, body: any, owner: c
     if (action === 'poll') return { ok: grants.isLive(name), name, owner };
     const token = String(body?.token || '').trim() || (spec.tokenFrom === 'gh' ? ghAuthToken() : '');
     if (!token) throw new Error(spec.tokenFrom === 'gh' ? 'no GitHub token on this host — sign in with gh first, or paste a token' : `paste a ${spec.title} token`);
+    if (spec.slug === 'github' && body?.token) {
+      const ob = await import('./onboarding.js');
+      // One GitHub connection of the host serves the agents' tools and the repositories (list, download, push).
+      if (owner === caps.GLOBAL_OWNER && !ob.gitAccess('https://github.com/').any) await ob.connectGitToken(token);
+      else await ob.checkGitToken(token);
+    }
     grants.saveBearer(g, { name: spec.headerName || 'Authorization', value: `${spec.headerPrefix ?? 'Bearer '}${token}` });
     return done();
   }
@@ -2907,7 +2918,7 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     else throw new Error('gemini: pass {action:"start"} / {action:"code", id, code}');
   } else if (capability === 'git') {
     const gl = await import('./git-login.js');
-    if (body?.token) out = ob.setGitToken(String(body.token), body?.host ? String(body.host) : undefined);
+    if (body?.token) { const r = await ob.connectGitToken(String(body.token), body?.host ? String(body.host) : undefined); out = { ...r, detail: r.login || '' }; }
     else if (action === 'device' || action === 'start' || action === 'gh-login') return { ok: false, device: gl.startGhLogin() }; // {state, code, url, error}
     else if (action === 'poll') { const d = gl.ghLoginStatus(); return { ok: d.state === 'done' || (await caps.statusOf(cap)).ok, device: d }; }
     else if (action === 'cancel' || action === 'gh-cancel') return { ok: true, device: gl.cancelGhLogin() };
@@ -2972,7 +2983,9 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     if (enable) { try { await desktops.ensureGlobalDesktop(); } catch (e) { out = { warning: (e as Error).message }; } }
   } else if (capability === 'remote') {
     const remote: any = await import('./remote.js');
-    out = { remote: remote.setRemote(body?.enable !== false) };
+    const r = remote.setRemote(body?.enable !== false);
+    if (!r.ok) throw new Error(r.error);
+    out = { remote: r, detail: r.httpsUrl || '' };
   } else if (capability === 'telemetry') {
     const tm = await import('./telemetry.js');
     out = { telemetry: tm.setEnabled(body?.enable !== false) };
@@ -3076,17 +3089,20 @@ function voiceHomeSession(): { id: string } {
   return { id: s.id };
 }
 
-function spawnSafe(id: string): void {
+function spawnSafe(id: string, firstMessage?: string | null): boolean {
   try {
     claude.ensureRunning(id);
+    return true;
   } catch (e) {
-    if ((e as { pending?: boolean })?.pending) return; // its own repo or folder is being made: its first message starts it
+    if ((e as { pending?: boolean })?.pending) return true; // its own repo or folder is being made: its first message starts it
     const error = e instanceof Error ? e : new Error(String(e));
+    if (firstMessage) claude.appendChat(id, { kind: 'user', text: firstMessage });
     claude.appendChat(id, {
       kind: 'error',
       text: `failed to start ${state.getSession(id)?.engine || 'claude'}: ${error.message}`,
     });
     state.setClaude(id, { state: 'dead' });
+    return false;
   }
 }
 
@@ -3373,7 +3389,8 @@ export async function cleanupPlan(s: any): Promise<CleanupPlanResult> {
   // generate an rm-rf against the master's live workspace — destroying a sibling
   // session. Never derive a cleanup plan for a worker from the on-disk worktree;
   // only the explicit metadata.cleanup path (mutating workers) is removable.
-  if (s.metadata?.role === 'worker') {
+  // The same for a session with no recorded worktree: it was only opened there.
+  if (s.metadata?.role === 'worker' || !reap.madeItsWorktree(s.metadata)) {
     return { removable: false, recorded: false, cmds: [], worktree: null, branch: null };
   }
   const info = await worktreeInfo(s);
@@ -4385,7 +4402,7 @@ function readOrchestration(s: any): { plan: unknown; planError?: string } {
 
 // Bounded per-child summary for the Orchestration view — NEVER the chat (the one
 // hard rule). Just identity + status + the capped result struct.
-function childSummary(c: any) {
+function childSummary(c: any, unmerged = 0) {
   return {
     id: c.id,
     title: c.title,
@@ -4400,8 +4417,15 @@ function childSummary(c: any) {
     result: c.metadata?.result ?? null,
     review: c.metadata?.review ?? null,
     merged: c.metadata?.merged ?? null,
+    ...(unmerged ? { unmerged } : {}),
     outputs: outputsOf(c),
   };
+}
+async function unreviewedCommits(c: any, master: any): Promise<number> {
+  const md = c.metadata || {};
+  const dir = untildify((md.worktree as string | undefined) ?? null) as string | null;
+  if (c.archived || c.profile || !md.branch || !md.base || md.merged || md.review || md.result?.state !== 'done' || !dir || !fs.existsSync(dir)) return 0;
+  return unmergedCount(dir, md.branch, md.base, master.metadata?.branch).catch(() => 0);
 }
 const outputsOf = (s: any) => ((s.artifacts || []) as state.Artifact[]).map((a) => ({ id: a.id, title: a.title, path: a.path, at: a.updatedAt }));
 
@@ -4738,7 +4762,7 @@ async function handleAuth(req: IncomingMessage, res: ServerResponse, u: URL, p: 
   }
   if (p === '/__api/auth/pairing-code' && m === 'POST') {
     // Admin re-issues a code (e.g. to pair a second device / user).
-    return json(res, { code: auth.issuePairingCode() });
+    return json(res, { code: auth.issuePairingCode((req as any).auth?.user?.id) });
   }
   if (p === '/__api/auth/config' && m === 'PATCH') {
     const b = (await readBody(req)) as any;
@@ -4923,6 +4947,13 @@ export async function handle(
         return json(res, 'ok' in r ? { ...r, status: await caps.statusOf(cap, probes, owner) } : r);
       }
       if (rest === 'identity' && m === 'GET') return json(res, { identity: caps.readIdentity(qOwner), owner: qOwner });
+      const inst = /^engines\/(claude|codex)\/install$/.exec(rest);
+      if (inst && (m === 'GET' || m === 'POST')) {
+        if (m === 'POST' && !(auth.isAdmin(me) && isPerson(req))) return json(res, { error: 'admin only' }, 403);
+        const ei = await import('./lib/engine-install.js');
+        const engine = inst[1] as import('./lib/engine-install.js').Engine;
+        return json(res, m === 'POST' ? await ei.installEngine(engine) : await ei.installView(engine));
+      }
       // DELETE /__api/setup/:capability — disconnect (identity or a provider) + audit.
       if (m === 'DELETE' && rest && !rest.includes('/')) {
         if (!mayAct) return json(res, { error: 'admin only' }, 403);
@@ -5481,7 +5512,7 @@ export async function handle(
       if (!(req as any).auth)
         return json(res, {
           version: VERSION,
-          ...(process.env.ARIGAMI_INSTANCE_ID ? { instanceId: process.env.ARIGAMI_INSTANCE_ID } : {}),
+          ...(process.env.ARIGAMI_INSTANCE_ID ? { instanceId: process.env.ARIGAMI_INSTANCE_ID, pid: process.pid } : {}),
           ...auth.publicInfo(),
         });
       const { groqApiKey, composioApiKey, screen, auth: authCfg, ...pub } = cfg as any;
@@ -5491,6 +5522,8 @@ export async function handle(
         ...pub,
         effectiveDefaultEngine: defaultEngine(), // what a new session really gets: a host with only Codex connected defaults to Codex
         version: VERSION,
+        editor: process.platform === 'darwin' || !!which('code'), // false: "Open in VS Code" has nothing to open
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, // cron expressions run by this clock
         auth: { ...authCfg, oidc: authCfg?.oidc ? oidcPub : undefined },
         ...auth.publicInfo(),
         screen: { ...screenPub, hasVncPassword: !!vncPassword },
@@ -5855,8 +5888,8 @@ export async function handle(
           return json(res, { ...r, wizard: ob.wizard() });
         }
         if (step === 'git' && action === 'token') {
-          const r = ob.setGitToken(String(body?.token || ''), body?.host ? String(body.host) : undefined);
-          return json(res, { ok: r.ok, wizard: ob.wizard() });
+          const r = await ob.connectGitToken(String(body?.token || ''), body?.host ? String(body.host) : undefined);
+          return json(res, { ok: r.ok, login: r.login, wizard: ob.wizard() });
         }
         if (step === 'git' && action === 'gh-login') {
           const gl = await import('./git-login.js');
@@ -7535,7 +7568,7 @@ export async function handle(
                 branch: provisioned.branch,
                 base: provisioned.base,
                 repo: provisioned.repo,
-                ...(provisioned.reused ? {} : { cleanup: defaultCleanupCmds(provisioned.dir, provisioned.branch) }),
+                ...(provisioned.reused ? { worktreeReused: true } : { cleanup: defaultCleanupCmds(provisioned.dir, provisioned.branch) }),
               }
             : {}),
         };
@@ -7550,6 +7583,18 @@ export async function handle(
           const ob = await import('./onboarding.js');
           const hit = ob.listRepos().map((r) => ob.resolveRepo(r)).find((r) => path.resolve(ob.repoDir(r)) === want || r.name === path.basename(want));
           return json(res, caps.needsSetup(`repo:${hit ? hit.name : path.basename(want)}`, `open a session in ${body.cwd}`));
+        }
+      }
+      // A session with a profile gets a repo of its own instead (lib/restricted-repo.ts).
+      if (body.worktree === true && !body.master && !rme && !provisioned && !profiles.asProfile(body.profile)) {
+        const cwd = untildify(String(body.cwd || cfg.defaultCwd)) as string;
+        const subtask = String(body.title || body.prompt || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-|-$/g, '') || 'task';
+        try {
+          const w = await hostWorktree({ cwd }, { subtask, prefix: 'session', base: body.base ? String(body.base) : null });
+          body.cwd = w.dir;
+          body.metadata = { ...(body.metadata || {}), ...w.metadata };
+        } catch (e) {
+          return json(res, { error: (e as Error).message }, 409);
         }
       }
       // UX1: only ensureHomeSession mints an agent home — a client-supplied
@@ -7593,7 +7638,6 @@ export async function handle(
       if (body.needsScreen) {
         try { await pickDriver().ensure(s.id); } catch (e) { console.error('[desktop] needs_screen alloc failed:', (e as Error).message); }
       }
-      spawnSafe(s.id);
       // Only build a skill/ticket-fallback prompt when the caller gave us
       // something to build from — leaves the dispatch/worker path (which
       // always sends its own explicit task prompt) untouched.
@@ -7605,7 +7649,7 @@ export async function handle(
       if (provisioned) {
         prompt = `${prompt || ''}\n\n${ticketProvision.provisionPromptBlock(provisioned)}`.trim();
       }
-      if (prompt) {
+      if (spawnSafe(s.id, prompt) && prompt) {
         try {
           claude.sendMessage(s.id, prompt);
         } catch {}
@@ -7793,10 +7837,13 @@ export async function handle(
     if (parts[3] === 'tabs' && parts[4]) {
       const tabId = parts[4];
       if (m === 'PATCH') {
-        const tab = state.patchTab(id, tabId, await readBody(req));
-        return tab
-          ? json(res, tab)
-          : notFound(res, `no such tab: ${tabId}`);
+        const patch = await readBody(req);
+        try {
+          const tab = state.patchTab(id, tabId, patch);
+          return tab ? json(res, tab) : notFound(res, `no such tab: ${tabId}`);
+        } catch (e) {
+          return badRequest(res, (e as Error).message);
+        }
       }
       if (m === 'DELETE') {
         try {
@@ -8741,7 +8788,7 @@ export async function handle(
         return json(res, { ok: true });
       }
       try {
-        claude.sendMessage(id, String(value));
+        claude.sendMessage(id, String(value), [], { label: String(cur.buttons.find((b: any) => b.value === value)?.label || '') });
       } catch (e) {
         const error = e instanceof Error ? e : new Error(String(e));
         return json(res, { error: error.message }, 500);
@@ -9497,10 +9544,10 @@ export async function handle(
     // summaries. NEVER reads a worker's chat (the one hard rule).
     if (sub === 'orchestration' && m === 'GET') {
       const { plan, planError } = readOrchestration(s);
-      const children = state
+      const own = state
         .listSessions({ archived: true })
-        .filter((c: any) => c.metadata?.master === id)
-        .map(childSummary);
+        .filter((c: any) => c.metadata?.master === id);
+      const children = await Promise.all(own.map(async (c: any) => childSummary(c, await unreviewedCommits(c, s))));
       return json(res, { id, plan, ...(planError ? { planError } : {}), children, outputs: outputsOf(s) });
     }
     if (sub === 'open-editor' && m === 'POST') {
@@ -9530,6 +9577,7 @@ export async function handle(
           : isWin
             ? ['cmd', '/c', codeBin || 'code', dir]
             : ['code', dir];
+      if (process.platform !== 'darwin' && !which('code')) return json(res, { error: 'the `code` command of VS Code is not installed on the computer that runs Arigami' }, 409);
       try {
         const proc = Bun.spawn(cmd, { stdout: 'ignore', stderr: 'pipe' });
         const code = await proc.exited;

@@ -197,3 +197,28 @@ test('claimHost writes run/host.json + host.pid and a second claim of the same i
   expect(Number(r.out[0].pidfile)).toBe(r.out[0].me);
   expect(r.out[0].second.ok).toBe(false);
 });
+
+test('claimHost: a second desktop app on a different port is refused while the first one still answers', async () => {
+  const net = await import('node:net');
+  const claim = async (supervisor, answers) => {
+    const dir = tmp();
+    const srv = net.createServer();
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    if (!answers) await new Promise((r) => srv.close(r));
+    fs.mkdirSync(path.join(dir, 'run'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'run', 'host.json'), JSON.stringify({ pid: process.pid, port, hostId: 'h', dir, startedAt: 0 }));
+    const r = runInChild(
+      "const h=await import('./server/lib/hostlock.ts');try{await h.claimHost(0);emit({claimed:true})}catch(e){emit({claimed:false,msg:String(e.message)})}",
+      { ARIGAMI_DIR: dir, ARIGAMI_PORT: '', ARIGAMI_SUPERVISOR: supervisor }
+    );
+    if (answers) srv.close();
+    if (!r.ok) throw new Error(r.error);
+    return r.out[0];
+  };
+  const second = await claim('self', true);
+  expect(second.claimed).toBe(false);
+  expect(second.msg).toMatch(/SAME ARIGAMI_DIR/);
+  expect((await claim('self', false)).claimed).toBe(true);
+  expect((await claim('none', true)).claimed).toBe(true);
+});

@@ -275,3 +275,34 @@ test('a repo with no remote at all still resolves a local default branch for pr/
   expect(st.baseRef).toBe('main');
   expect(st.baseIsRemote).toBe(false);
 });
+
+test('names in Hebrew, with spaces, and of renamed files come as they are on disk', async () => {
+  const dir = path.join(repos, 'names');
+  initRepo(dir);
+  commit(dir, 'old name.md', 'one\ntwo\nthree\nfour\n', 'init');
+  sh(dir, 'checkout', '-q', '-b', 'work');
+  sh(dir, 'mv', 'old name.md', 'שם חדש.md');
+  commit(dir, 'תיקייה/קובץ.txt', 'א\n', 'add');
+  sh(dir, 'mv', 'תיקייה/קובץ.txt', 'moved a.txt');
+  write(dir, 'לא במעקב.txt', 'x\n');
+  const work = await changesFor(sessionFor(dir, 'master') as any, 'work');
+  expect(work.files.map((f: any) => f.path).sort()).toEqual(['moved a.txt', 'לא במעקב.txt', 'שם חדש.md', 'תיקייה/קובץ.txt'].sort());
+  const now = await changesFor(sessionFor(dir) as any, 'uncommitted');
+  expect(now.files.map((f: any) => [f.path, f.status]).sort()).toEqual([['moved a.txt', 'R'], ['לא במעקב.txt', '??']].sort());
+});
+
+test('a worktree is made on a machine that has no bun, and says why the packages are missing', async () => {
+  const dir = path.join(repos, 'nobun');
+  initRepo(dir);
+  write(dir, 'bun.lock', '{}');
+  commit(dir, 'package.json', '{"dependencies":{"x":"1"}}', 'init');
+  const which = Bun.which;
+  (Bun as any).which = (b: string, o?: any) => (b === 'bun' ? null : which(b, o));
+  try {
+    const r: any = await provisionChildWorktree({ parentDir: dir, subtask: 'w', reposDir: repos } as any);
+    expect(r.ok).toBe(true);
+    expect(JSON.stringify(r)).toContain('bun is not installed');
+  } finally {
+    (Bun as any).which = which;
+  }
+});

@@ -79,6 +79,7 @@ export const strings = {
   'rail.clickPreviewItem': 'לחצו לפרטים',
   'rail.dragToReorder': 'גררו כדי לסדר מחדש',
   'rail.fromX': 'מאת: {x}',
+  'rail.pendingManual': 'ידני',
   'rail.startNow': 'התחל עכשיו',
   'rail.dismiss': 'דחייה',
   'rail.couldntSetConcurrency': 'הגדרת מקביליות נכשלה: {msg}',
@@ -158,6 +159,7 @@ export const strings = {
 
   // ---- TabBar.jsx ----
   'rail.openUrlAsTab': 'פתיחת כתובת URL כלשונית',
+  'rail.badUrl': 'זו לא כתובת אתר. לדוגמה: example.com או localhost:3000',
   'rail.titleOptional': 'כותרת (אופציונלי)',
   'rail.opening': 'פותח…',
   'rail.openTab': 'פתיחת לשונית',

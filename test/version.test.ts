@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parseLeftRight, getVersion, invalidateVersion } from '../server/version.ts';
+import { parseLeftRight, getVersion, invalidateVersion, fetchLatestRelease } from '../server/version.ts';
 import { tmpDir } from './_tmp.js';
 
 test('parseLeftRight', () => {
@@ -120,4 +120,13 @@ test('getVersion: available version/tag from upstream, sharedBase false once the
   expect(apart.ahead).toBe(2);
   expect(apart.behind).toBe(1);
   invalidateVersion();
+});
+
+test('no git and no answer from the GitHub API (its limit is per address): the release page gives the newest version', async () => {
+  delete process.env.ARIGAMI_NO_RELEASE_CHECK;
+  const root = tmpDir('arigami-ver-image-');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ repository: { url: 'https://github.com/o/r.git' } }));
+  const tagUrl = 'https://github.com/o/r/releases/tag/v1.2.3';
+  const impl = (async (url: string) => (url.startsWith('https://api.github.com/') ? new Response('rate limit', { status: 403 }) : new Response(null, { status: 302, headers: { location: tagUrl } }))) as unknown as typeof fetch;
+  expect(await fetchLatestRelease(root, impl)).toEqual({ tag: 'v1.2.3', url: tagUrl, publishedAt: null });
 });

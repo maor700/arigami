@@ -92,8 +92,23 @@ export interface AllocOpts {
 /** Per-session desktops this host is running (host-health log). */
 export const aliveCount = (): number => alive.size;
 
-export function displayLocked(displayNum: number): boolean {
-  return fs.existsSync(`/tmp/.X${displayNum}-lock`) || fs.existsSync(`/tmp/.X11-unix/X${displayNum}`);
+export function displayLocked(displayNum: number, o: { tmp?: string; proc?: string } = {}): boolean {
+  const lock = path.join(o.tmp || '/tmp', `.X${displayNum}-lock`);
+  const socket = path.join(o.tmp || '/tmp', '.X11-unix', `X${displayNum}`);
+  const left = () => fs.existsSync(lock) || fs.existsSync(socket);
+  if (!left() || process.platform !== 'linux' || xServerAlive(lock, socket, o.proc || '/proc')) return left();
+  // A container keeps /tmp over a restart, so an X server that is gone would hold its display forever.
+  for (const f of [lock, socket]) try { fs.rmSync(f, { force: true }); } catch { /* another user's: it stays taken */ }
+  return left();
+}
+
+/** Someone listens on the display's socket, or the lock names a running X server. The pid alone says nothing: after a restart it is another process. */
+function xServerAlive(lock: string, socket: string, proc: string): boolean {
+  const read = (f: string): string | null => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+  const sockets = read(`${proc}/net/unix`);
+  if (sockets === null || sockets.split('\n').some((l) => l.endsWith(` ${socket}`) || l.endsWith(` @${socket}`))) return true;
+  const pid = Number((read(lock) || '').trim());
+  return pid > 0 && /^X/.test(read(`${proc}/${pid}/comm`) || '');
 }
 
 // Pure (no I/O unless a probe is passed) so it's unit-testable without

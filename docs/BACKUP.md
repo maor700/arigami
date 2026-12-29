@@ -1,8 +1,14 @@
 # Backup, restore and migration
 
-Arigami keeps **all** of its state in one directory — `$ARIGAMI_DIR`
-(default `~/.arigami`, `/data` in Docker). Moving an instance is moving that
-directory. Two shapes, both `.tgz`:
+Arigami keeps its own state in one directory — `$ARIGAMI_DIR` (default `~/.arigami`, `/data/.arigami` in Docker).
+
+**Not in it, and so in no backup of Arigami:**
+
+- your repos and the work in them that is not pushed (`reposDir`, `/data/repos` in Docker);
+- the home folder: SSH keys, git settings, and `~/.claude`, where Claude Code keeps its memory of each conversation.
+  After a restore on another machine the conversations are there to read, but Claude starts without that memory.
+
+In Docker, [back up the whole volume](#docker-the-whole-volume) to keep all of this. Arigami's own two shapes, both `.tgz`:
 
 | | **Full backup** | **Profile bundle** |
 |---|---|---|
@@ -125,19 +131,38 @@ clones are re-provisioned.
 ```sh
 # vps
 bin/host export --full backup.tgz
-# docker host: copy the file in and import from inside the container
-docker cp backup.tgz arigami:/tmp/backup.tgz
-docker exec arigami bin/host import /tmp/backup.tgz --force     # /data contents swapped, old data in /data/backups/
-docker restart arigami
+# docker host, in the folder with docker-compose.yml and backup.tgz
+docker compose stop arigami                                     # a restore needs a stopped host
+docker compose run --rm -v "$PWD/backup.tgz:/tmp/backup.tgz:ro" arigami bin/host import /tmp/backup.tgz
+docker compose up -d
 ```
 
 Or from the cockpit: Settings → Host → Import… (the container restarts via its
 entrypoint).
 
+### Docker: the whole volume
+
+Everything: Arigami's state, repos with their unsaved work, and the home folder. In the folder with `docker-compose.yml`:
+
+```sh
+docker compose stop arigami
+docker compose run --rm -T --entrypoint tar arigami czf - -C /data . > arigami-volume.tgz
+docker compose up -d
+```
+
+Restore into a new, empty volume:
+
+```sh
+docker compose run --rm -T --entrypoint tar arigami xzpf - -C /data < arigami-volume.tgz
+docker compose up -d
+```
+
+The file holds tokens and keys. Keep it private.
+
 ### Docker → native
 
 ```sh
-docker exec arigami bin/host export --full /data/tmp/backup.tgz
+docker compose exec -u node arigami bin/host export --full /data/tmp/backup.tgz
 docker cp arigami:/data/tmp/backup.tgz .
 bin/host stop && bin/host import backup.tgz && bin/host start
 ```

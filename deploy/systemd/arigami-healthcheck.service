@@ -10,4 +10,4 @@ Type=oneshot
 Environment=ARIGAMI_UNIT=arigami
 # the same env file as the host, so a custom ARIGAMI_PORT is checked on the right port
 EnvironmentFile=-__HOME__/.arigami/env
-ExecStart=__ROOT__/deploy/systemd/arigami-healthcheck
+ExecStart="__ROOT__/deploy/systemd/arigami-healthcheck"

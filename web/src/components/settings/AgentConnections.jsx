@@ -11,6 +11,7 @@
 // git, whatsapp, desktop…) are listed as shared-by-nature. The agent's Chrome
 // profile line says whether agents/<slug>/browser exists yet.
 import { useCallback, useEffect, useState } from 'react';
+import { capText } from '../../lib/capText.js';
 import { useT } from '../../lib/i18n.js';
 import { Icon } from '../../lib/icons.js';
 import { useStore } from '../../lib/store.js';
@@ -48,7 +49,7 @@ export function AgentConnections({ agent, data, busy = false, onConnect, onDisco
               {pill(c)}
               <span className="min-w-0 flex-1 basis-32">
                 <bdi className="block truncate font-medium">{capTitle(t, c.id)}</bdi>
-                {c.detail && <span dir="auto" className="ui-start block truncate text-xs text-fgdim">{c.detail}</span>}
+                {capText(c, t) && <span dir="auto" title={c.detail} className="ui-start block truncate text-xs text-fgdim">{capText(c, t)}</span>}
               </span>
               {c.ok && c.resolvedFrom === owner && (
                 <button type="button" disabled={busy} onClick={() => onDisconnect?.(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('agent.conn.disconnect')}</button>
@@ -74,7 +75,7 @@ export function AgentConnections({ agent, data, busy = false, onConnect, onDisco
               <StatusPill status={c.ok ? 'ok' : 'todo'} label={c.ok ? t('setup.connections.on') : t('setup.connections.off')} />
               <span className="min-w-0 flex-1 basis-32">
                 <bdi className="block truncate font-medium">{capTitle(t, c.id)}</bdi>
-                {c.detail && <span dir="auto" className="ui-start block truncate text-xs text-fgdim">{c.detail}</span>}
+                {capText(c, t) && <span dir="auto" title={c.detail} className="ui-start block truncate text-xs text-fgdim">{capText(c, t)}</span>}
               </span>
             </div>
           ))}

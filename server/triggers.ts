@@ -40,6 +40,7 @@ export interface LinearFilterTrigger {
   name: string;
   enabled: boolean;
   autonomous: boolean; // skip ALL questions — run unattended (bypass perms + no-pause directive)
+  asksFirst?: true; // its creator explicitly said "not autonomous": its sessions ask before they act
   injectPrompt: string; // extra instructions appended to the task prompt on start
   skill?: string; // skill dir name to run (e.g. 'onboarding'); '' = plain ticket prompt
   model?: string; // engine model value; '' = engine default
@@ -85,6 +86,7 @@ export interface CronTrigger {
   delivery?: 'auto' | 'interrupt'; // existing-session fires only: 'auto' (default) queues into a busy session like task_session; 'interrupt' aborts the running turn (claude.interrupt) and delivers immediately
   deliver: CronDeliver;
   autonomous: boolean; // isolated runs only: bypassPermissions + no-questions directive
+  asksFirst?: true; // its creator explicitly said "not autonomous": isolated runs ask before they act
   bundleKey?: string; // "<bundle>/<slug>" when registered from a Profile Bundle — re-applying the bundle updates this trigger instead of adding another (F4 #2)
   agent?: string | null; // A2: isolated runs are born from this agent (create_session({agent}) path) — the agent's routine
   folderId?: string | null;
@@ -520,7 +522,7 @@ export async function startPending(
     model: item.model ?? t?.model,
     effort: item.effort ?? t?.effort,
     engine: item.engine ?? t?.engine,
-    permissionMode: item.permissionMode,
+    permissionMode: item.permissionMode ?? (t?.asksFirst ? 'default' : undefined),
     folderId: folder?.folderId,
     folderName: folder?.folderName,
     profile: item.profile,
@@ -608,6 +610,7 @@ export async function createTrigger(input: {
     name: (input.name || '').trim() || 'Untitled trigger',
     enabled: true,
     autonomous: !!input.autonomous,
+    ...(input.autonomous === false ? { asksFirst: true as const } : {}),
     injectPrompt: typeof input.injectPrompt === 'string' ? input.injectPrompt : '',
     skill: typeof input.skill === 'string' ? input.skill : '',
     model: typeof input.model === 'string' ? input.model : '',
@@ -658,7 +661,10 @@ export function patchTrigger(id: string, patch: Record<string, unknown>): Trigge
     validateCronTarget(typeof patch.sessionMode === 'string' ? patch.sessionMode : t.sessionMode);
   if (typeof patch.name === 'string' && patch.name.trim()) t.name = patch.name.trim();
   if (typeof patch.enabled === 'boolean') t.enabled = patch.enabled;
-  if (typeof patch.autonomous === 'boolean') t.autonomous = patch.autonomous;
+  if (typeof patch.autonomous === 'boolean') {
+    t.autonomous = patch.autonomous;
+    t.asksFirst = patch.autonomous ? undefined : true;
+  }
   // Create falls back to the default on junk; PATCH ignores it so a typo never moves a live trigger to another CLI.
   const pe = triggerEngine(patch.engine);
   if (pe !== undefined) t.engine = pe;
@@ -809,7 +815,7 @@ async function fireCron(
       const { id: sessionId } = api.startEmptySession({
         title: t.name,
         prompt,
-        permissionMode: t.autonomous ? 'bypassPermissions' : undefined,
+        permissionMode: t.asksFirst ? 'default' : 'bypassPermissions',
         agent: t.agent || null, // A2: same path as create_session({agent}) — persona, memory, model, color
         engine: t.engine || undefined,
         folderId: t.folderId,
@@ -954,6 +960,7 @@ export async function createCronTrigger(input: {
       master: input.deliver?.master || undefined,
     },
     autonomous: !!input.autonomous,
+    ...(input.autonomous === false ? { asksFirst: true as const } : {}),
     ...(input.bundleKey ? { bundleKey: String(input.bundleKey) } : {}),
     ...(agent ? { agent } : {}),
     engine: triggerEngine(input.engine) ?? '',

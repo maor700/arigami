@@ -136,6 +136,9 @@ ARIGAMI_RATELIMIT_FILE=ratelimit-off.caddy
 sudo systemctl enable --now arigami-caddy && sudo systemctl restart arigami
 ```
 
+With docker compose, in `.env`: `ARIGAMI_CADDYFILE=Caddyfile.lan` and `ARIGAMI_PUBLIC_URL=https://arigami.lan`,
+without `ARIGAMI_DOMAIN`. Then `docker compose --profile tls up --build -d`.
+
 Trusting the CA:
 
 - on the Caddy machine: `caddy trust` (uses the same `XDG_DATA_HOME`, so run it
@@ -156,7 +159,7 @@ won't load. That's the "starting host proxy…" loop again, not a host bug.
 
 | path | limit |
 |---|---|
-| `/__api/auth/*` | 10 / min |
+| `/__api/auth/*`, except `/__api/auth/me` | 10 / min |
 | `/__api/webhooks/*` | 60 / min |
 | `/__artifacts/*` | 300 / min |
 

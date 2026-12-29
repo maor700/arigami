@@ -29,7 +29,6 @@ export const strings = {
 
   'wizard.claude.title': 'חיבור Claude',
   'wizard.claude.body': 'Arigami מריץ Claude Code על המכונה הזו. התחבר עם מנוי Claude (מומלץ) או הדבק טוקן.',
-  'wizard.claude.noCli': 'ה-CLI של Claude Code לא מותקן על המארח. התקן ואז ״בדוק שוב״:',
   'wizard.claude.signIn': 'התחבר עם Claude',
   'wizard.claude.pasteToken': 'הדבק טוקן במקום',
   'wizard.claude.openLink': 'פתח את דף ההתחברות',
@@ -46,7 +45,6 @@ export const strings = {
 
   'wizard.codex.title': 'חיבור Codex',
   'wizard.codex.body': 'Arigami יכול להריץ את OpenAI Codex על המכונה הזו במקום Claude או לצידו. התחבר עם ChatGPT או הדבק מפתח OpenAI API.',
-  'wizard.codex.noCli': 'ה-CLI של Codex לא מותקן על המארח. התקן ואז ״בדוק שוב״:',
   'wizard.codex.connected': 'Codex מחובר.',
   'wizard.codex.optional': 'אופציונלי — Claude מחובר, כך ש-Arigami כבר יכול לרוץ. אפשר להוסיף את Codex אחר כך מההגדרות.',
   'wizard.codex.instead': 'השתמש ב-Codex במקום',
@@ -56,6 +54,8 @@ export const strings = {
   'wizard.git.title': 'גישה ל-Git / GitHub',
   'wizard.git.body': 'נדרש רק לשכפול ריפוזיטורים פרטיים ופתיחת PR. ריפו ציבורי עובד בלי זה.',
   'wizard.git.connected': 'פרטי הגישה ל-Git קיימים.',
+  'wizard.git.connectedAs': 'יש חיבור ל-GitHub בתור {login}.',
+  'wizard.git.replace': 'החלפת החיבור',
   'wizard.git.ghWeb': 'התחבר עם gh (דפדפן)',
   'wizard.git.ghCode': 'הזן את הקוד הזה ב-',
   'wizard.git.ghWaiting': 'ממתין ל-GitHub…',

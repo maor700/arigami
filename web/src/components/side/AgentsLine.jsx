@@ -4,6 +4,7 @@ import { Bot } from 'lucide-react';
 import { useT } from '../../lib/i18n.js';
 import { revealCard } from '../../lib/side.js';
 import { useStoreValue } from '../../lib/store.js';
+import { isWide } from '../../lib/useMedia.js';
 import { countText, helpersOf } from '../../lib/subagents.js';
 import { defineHostComponent, loose, str, any } from '../../openui/define.js';
 import { ReceiptLine } from '../../openui/primitives.jsx';
@@ -17,7 +18,7 @@ function AgentsLineView({ props: { event, sessionId } }) {
   const ids = Array.isArray(event.ids) ? event.ids : NONE;
   const list = useMemo(() => helpersOf(session).filter((x) => ids.includes(x.id)), [session, ids]);
   if (!ids.length) return null;
-  const open = () => revealCard(sessionId, 'agents', { sheet: typeof window !== 'undefined' && window.matchMedia ? !window.matchMedia('(min-width: 768px)').matches : false });
+  const open = () => revealCard(sessionId, 'agents', { sheet: !isWide() });
   return (
     <ReceiptLine data-agents-line={ids.length}>
       <button type="button" onClick={open} className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-11">

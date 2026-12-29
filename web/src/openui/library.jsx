@@ -100,7 +100,7 @@ const Table = defineComponent({
     const rows = all.slice(0, TABLE_MAX_ROWS).map(list);
     const dir = dirOf(cols.join(' '));
     return (
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto" dir={dir}>
         <table className="w-full border-collapse text-[12px]" dir={dir}>
           <thead>
             <tr>{cols.map((c, i) => <th key={i} className="border-b border-[var(--term-border)] px-2 py-1 text-start font-bold text-fgdim">{c}</th>)}</tr>

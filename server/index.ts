@@ -8,13 +8,13 @@ import path from 'node:path';
 import { COMPRESS_MIN, compress, compressibleType, pickEncoding } from './lib/http-compress.js';
 import { resourceRoot } from './lib/resource-root.js';
 import { startChatIndex } from './chat-index.js';
-import { cfg, CHAT_DIR, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify } from './state.js';
+import { cfg, CHAT_DIR, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify, interruptedAtBoot } from './state.js';
 import * as api from './api.js';
 import * as bus from './bus.js';
 import { trackSocket } from './org-access.js';
 import * as vnc from './vnc.js';
 import * as screencast from './screencast.js';
-import { killAll, kickAutoPlayAll, restoreQueuedTurns, appendChat, isRunning } from './claude.js';
+import { killAll, kickAutoPlayAll, restoreQueuedTurns, appendChat, isRunning, noteInterrupted } from './claude.js';
 // Side-effect import: server/codex.ts calls registerEngine() at module load, the
 // same way claude.js does at the bottom of its own file. It has to be imported
 // from HERE and not from claude.js — codex.ts imports claude.js, so the reverse
@@ -109,6 +109,7 @@ try {
   // S1 (minimal onboarding): the default cwd is an empty workspace under the
   // data dir so "Connect Claude → Start" works with zero repos configured.
   try { fs.mkdirSync(cfg.defaultCwd, { recursive: true }); } catch {}
+  try { fs.mkdirSync(cfg.reposDir, { recursive: true }); } catch {} // the home chat of an agent opens here
 } catch {}
 
 // K8S-1 (PRD-ARIGAMI-K8S.md §2): a provisioner customises a fresh instance by
@@ -379,7 +380,12 @@ const server = http.createServer(
       return;
     }
     if (proxy?.handle) {
-      proxy.handle(req, res);
+      try {
+        proxy.handle(req, res);
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+        res.end('proxy error: ' + (e as Error).message);
+      }
       return;
     }
     res.writeHead(502, { 'content-type': 'text/plain' });
@@ -597,6 +603,7 @@ server.listen(cfg.port, cfg.bind, () => {
     .catch((e: any) => console.error('[host] trigger scheduler failed to start:', e?.message));
   // RES1: the session supervisor — one tick classifies every session and walks
   // the recovery ladder (server/supervisor.ts is the pure decision).
+  try { noteInterrupted(interruptedAtBoot); } catch (e: any) { console.error('[host] interrupted turns were not marked:', e?.message); }
   import('./supervisor-loop.js')
     .then((m: any) => m.startSupervisor())
     .catch((e: any) => console.error('[host] supervisor failed to start:', e?.message));
@@ -722,9 +729,7 @@ process.on('SIGHUP', shutdown);
 // macOS. Nothing on the shell's side can cover SIGKILL, so watch from here:
 // ppid changing (to 1, or to anything else) means the parent is gone.
 //
-// Unix only. Windows has no reparent-to-1 convention; there the answer is the
-// job object in lib/children.ts, and it is not applied to the shell yet (see
-// docs/DESKTOP.md, "Windows quit is a real gap").
+// Unix only. Windows has no reparent-to-1 convention; there the shell puts us in a job object that ends with it.
 // `bornUnder === 1` means there is no parent to lose — we were started
 // detached, or adopted before this line ran. Reparenting is the only signal
 // available here, so with nothing to reparent FROM the watch cannot tell

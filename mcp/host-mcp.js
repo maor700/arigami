@@ -307,7 +307,7 @@ export async function createArigamiServer(env = process.env) {
         deliver_push: { type: 'boolean', description: 'create: default true' },
         deliver_whatsapp: { type: 'string', description: 'create: JID — accepted but not yet sent in this version' },
         deliver_master: { type: 'string', description: 'create: session id to wake with the result' },
-        autonomous: { type: 'boolean', description: 'create: isolated runs only — bypassPermissions + no-questions directive' },
+        autonomous: { type: 'boolean', description: 'create: isolated runs only. true — bypassPermissions + no-questions directive. false — the run asks the human before each command or edit. Omitted — no approval prompts, but it may ask questions' },
         engine: { type: 'string', enum: ['claude', 'codex', 'gemini'], description: 'create: CLI the isolated runs use; omit for the agent\'s engine, else the host default' },
         agent: { type: 'string', description: 'create: agent slug the isolated runs are born from (persona, memory, connections, browser profile — same as create_session({agent})). Defaults to YOUR agent when you run as one; pass "" for a plain run. Unknown slug → error.' },
         ...SID_PROP,
@@ -1041,10 +1041,10 @@ export async function createArigamiServer(env = process.env) {
     {
       name: 'desktop_keyboard',
       description:
-        'Type text (printable ASCII; `text`) or press a key / combo (`key`, e.g. Return, Tab, Escape, ctrl+l, ctrl+a, alt+F4) on this session\'s own desktop, into whatever has focus. ' +
+        'Type text (any printable text; `text`) or press a key / combo (`key`, e.g. Return, Tab, Escape, ctrl+l, ctrl+a, alt+F4) on this session\'s own desktop, into whatever has focus. ' +
         'Click the target first. A sign-in field is sign_in({site, fill}) (the host types it from the vault) — but whatever the human wrote in the chat themselves (a code, a password) and asked you to enter, type it here.',
       inputSchema: obj({
-        text: { type: 'string', description: 'Printable ASCII to type' },
+        text: { type: 'string', description: 'Text to type' },
         key: { type: 'string', description: 'A key or combo like ctrl+l' },
         from_human: { type: 'boolean', description: 'shared desktop only: this text is what the human wrote in the chat themselves and asked you to enter' },
         ...SHARED_PROP,

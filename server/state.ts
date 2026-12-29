@@ -497,6 +497,8 @@ const db: {
 // human's sessions are still in that file, intact, for the newer build.
 let refusedTooNew = false;
 
+export const interruptedAtBoot: string[] = [];
+
 function load(): void {
   // Forward-migrate before the first read. A file already at the current
   // version is not touched; anything older is backed up next to itself first.
@@ -520,6 +522,7 @@ function load(): void {
     db.colorIndex = j.colorIndex || 0;
     for (const f of j.folders || []) db.folders.set(f.id, f);
     for (const s of j.sessions || []) {
+      if ((s.claude?.state === 'working' || s.claude?.state === 'awaiting-input') && !s.archived) interruptedAtBoot.push(s.id);
       if (s.claude) s.claude.state = 'idle';
       s.bg = [];
       delete (s as any).changesExplaining;
@@ -2000,6 +2003,14 @@ export function normalizeTabUrl(url: string | null | undefined): TabNormResult {
   return { url: u };
 }
 
+const isWebAddress = (u: string): boolean => {
+  try {
+    return /^https?:$/.test(new URL(u).protocol);
+  } catch {
+    return false;
+  }
+};
+
 /** `{type:'ext', ext, tab, params}` → the url tab that actually gets stored. */
 function resolveExtTab(ext: string, tabId: string, params?: Record<string, unknown>): { url: string; title: string; ext: string; tab: string } {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(ext)) throw new Error('tab type "ext" needs `ext` (the extension name)');
@@ -2024,6 +2035,12 @@ function resolveExtTab(ext: string, tabId: string, params?: Record<string, unkno
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null) qs.set(k, String(v));
   const q = qs.toString();
   return { url: `/__ext/${ext}/${rel}${q ? `?${q}` : ''}`, title: entry.title, ext, tab: entry.id };
+}
+
+function tabAddress(url: string | undefined): ReturnType<typeof normalizeTabUrl> {
+  const norm = normalizeTabUrl(url);
+  if (url && !isHostPath(norm.url) && !isWebAddress(norm.url)) throw new Error(`not a web address: ${url} — give a full http(s) URL`);
+  return norm;
 }
 
 export function addTab(
@@ -2094,7 +2111,7 @@ export function addTab(
         };
 
   if (type === 'url') {
-    const norm = normalizeTabUrl(url);
+    const norm = tabAddress(url);
     const urlTab = tab as TabUrl;
     urlTab.url = norm.url;
     if (norm.external) urlTab.external = true;
@@ -2134,11 +2151,11 @@ export function patchTab(
   const s = getSession(id);
   const tab = s?.tabs.find((t) => t.id === tabId);
   if (!tab) return null;
-  for (const k of ['title', 'url', 'body', 'badge', 'color', 'format']) {
+  const norm = 'url' in patch ? tabAddress((patch as any).url) : null;
+  for (const k of ['title', 'body', 'badge', 'color', 'format']) {
     if (k in patch) (tab as any)[k] = (patch as any)[k];
   }
-  if ('url' in patch) {
-    const norm = normalizeTabUrl((patch as any).url);
+  if (norm) {
     (tab as any).url = norm.url;
     if (norm.external) (tab as any).external = true;
     else delete (tab as any).external;

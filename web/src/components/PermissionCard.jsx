@@ -1,6 +1,6 @@
 // The permission-request card: the CLI is blocked on a tool call and the
-// human allows or denies it (Enter/y · Esc/n while focus is in the card; a
-// deny can be undone for a few seconds). OPENUI phase 2: a host library
+// human allows or denies it (Enter/y · Esc/n while focus is in the card, Enter ·
+// Esc from an empty composer; a deny can be undone for a few seconds). OPENUI phase 2: a host library
 // component on CardFrame/Btn; the live/stale rule (only the MOST RECENT open
 // request grabs focus and keys), the expired state and the composer hand-back
 // are exactly as they were.
@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { answerPermission } from '../lib/store.js';
 import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
-import { keysBlocked, UNDO_MS } from '../openui/keys.js';
+import { holdsTyping, inIdleComposer, isPlainKey, keysBlocked, onScreen, UNDO_MS, useKeyReach } from '../openui/keys.js';
 import { prettyInput, toolDisplayName, inputRows } from '../lib/pretty-input.js';
 import { faCheck, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { defineHostComponent, loose, str, any, bool, z } from '../openui/define.js';
@@ -54,20 +54,31 @@ function PermissionCardView({ props: { sessionId, event, live: isLive, stale } }
     return () => clearTimeout(denyTimer.current);
   }, [denying]);
   useEffect(() => () => { if (denyTimer.current) commitDenyRef.current?.(); }, []);
-  // A live request is the actionable card: focus Allow so Enter approves, and
-  // answer Enter/y · Esc/n — but only while focus is INSIDE this card, so an
-  // Esc that closes a menu, a palette or a dialog elsewhere never denies it.
+  // A live request is the actionable card: focus Allow so Enter approves, unless
+  // the human may be typing, and answer Enter/y · Esc/n while focus is INSIDE
+  // this card, so an Esc that closes a menu, a palette or a dialog elsewhere
+  // never denies it. From an empty composer only Enter and Esc reach the card.
   // `isLive` (from ChatPane) = the session is blocked on the MOST RECENT
   // request, so an old/stale card never grabs focus/keys.
   // OPENUI phase 3: a STALE request (the transcript moved past it) freezes like
   // an expired one — no live buttons on a dead card, and no keys.
   const frozen = !!answered || expired || !!stale;
   const live = !frozen && !busy && !denying && isLive;
+  const reach = useKeyReach(cardRef, sessionId, live);
   useEffect(() => {
     if (!live) return;
-    if (!cardRef.current?.contains(document.activeElement)) allowRef.current?.focus();
+    if (!cardRef.current?.contains(document.activeElement) && !holdsTyping()) allowRef.current?.focus();
     const onKey = (e) => {
       const card = cardRef.current;
+      if (inIdleComposer(sessionId) && isPlainKey(e) && (e.key === 'Enter' || e.key === 'Escape')) {
+        if (!onScreen(allowRef.current)) {
+          if (e.key === 'Enter') card?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === 'Enter') answer('allow'); else deny();
+        return;
+      }
       if (!card || !card.contains(document.activeElement) || keysBlocked(e, card)) return;
       if (e.key === 'Enter' || e.key === 'y' || e.key === 'Y') {
         // Enter on the focused Deny button is a Deny click, not an Allow.
@@ -132,7 +143,7 @@ function PermissionCardView({ props: { sessionId, event, live: isLive, stale } }
             <Btn variant="quiet" disabled={busy} onClick={deny} title={t('chat.denyHint')}>
               {t('chat.deny')}
             </Btn>
-            <span dir="ltr" className="ms-1 text-xs text-[var(--term-accent-dim)]">Enter/y · Esc/n</span>
+            {reach !== 'none' && <span dir="ltr" data-key-hint className="ms-1 text-xs text-[var(--term-accent-dim)]">{reach === 'card' ? 'Enter/y · Esc/n' : 'Enter · Esc'}</span>}
           </>
         )}
       </div>

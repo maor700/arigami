@@ -332,6 +332,15 @@ describe('live proxy', () => {
     expect(html).toContain("serviceWorker.register('/__poc-sw.js'");
   });
 
+  test('a __target that is not a web address → 400, even when the cookie names a live site', async () => {
+    const cookie = 'poc_target=' + encodeURIComponent(upstreamOrigin);
+    for (const bad of ['http://not a url', 'שלום', 'file:///etc/hosts', 'localhost:3000']) {
+      const r = await get('/?__target=' + encodeURIComponent(bad) + '&__nosw=1', { accept: 'text/html', cookie });
+      expect([bad, r.status]).toEqual([bad, 400]);
+    }
+    expect((await get('/', { 'x-poc-target': upstreamOrigin })).status).toBe(200);
+  });
+
   test('no target → 400 (index.js owns the fresh-visitor redirect)', async () => {
     const r = await get('/anything');
     expect(r.status).toBe(400);

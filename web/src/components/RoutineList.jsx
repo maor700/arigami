@@ -10,6 +10,7 @@
 // direct path (POST /__api/triggers {type:'cron', agent}); "Add via chat" opens the
 // agent's EXISTING home chat with a prefilled draft instead of spawning a fresh
 // session (and another cold start) on every click.
+import HostZone from './HostZone.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { useT } from '../lib/i18n.js';
@@ -89,6 +90,7 @@ export function AddRoutineForm({ agent, busy = false, onCreate, onCancel }) {
         </NativeSelect>
         <Input dir="ltr" data-routine-schedule value={value} onChange={(e) => setValue(e.target.value)} placeholder={t(`agent.routine.form.ph.${kind}`)} aria-label={t('agent.routine.form.schedule')} className="min-w-40 flex-1 text-start font-mono" />
       </div>
+      {kind !== 'interval' && <HostZone className="text-xs text-muted-foreground" />}
       <Input dir="auto" data-routine-name value={name} onChange={(e) => setName(e.target.value)} placeholder={t('agent.routine.form.name')} aria-label={t('agent.routine.form.name')} />
       <EngineToggle data-routine-engine options={{ engine, profile }} onChange={(o) => setEngine(o.engine || '')} />
       <ProfilePicker value={profile} onChange={setProfile} />

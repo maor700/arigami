@@ -186,7 +186,7 @@ beforeAll(() => {
      const fs = await import('node:fs');
      const wait = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 100)); };
 
-     const s = state.createSession({ title: 'ticket', cwd: ${JSON.stringify(dir)} });
+     const s = state.createSession({ title: 'ticket', cwd: ${JSON.stringify(dir)}, metadata: { worktree: ${JSON.stringify(dir)} } });
      claude.ensureRunning(s.id);
      await wait(() => fs.existsSync(${JSON.stringify(pidOut)}) && fs.readFileSync(${JSON.stringify(pidOut)}, 'utf8').trim());
      const detached = Number(fs.readFileSync(${JSON.stringify(pidOut)}, 'utf8'));
@@ -200,7 +200,7 @@ beforeAll(() => {
      const chatSeqAfter = claude.chatSeq(s.id);
 
      // a second session whose worktree has uncommitted work
-     const d = state.createSession({ title: 'wip', cwd: ${JSON.stringify(dirtyDir)} });
+     const d = state.createSession({ title: 'wip', cwd: ${JSON.stringify(dirtyDir)}, metadata: { worktree: ${JSON.stringify(dirtyDir)} } });
      const dirtyReport = await api.destroySession(d.id);
      const kept = (await import('./server/reap.js')).keptWorktrees();
 

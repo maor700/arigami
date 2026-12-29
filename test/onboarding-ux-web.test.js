@@ -86,11 +86,17 @@ test('a connected engine turns its card green and does not hide the other one', 
   expect(html).toContain('Connect Gemini');
 });
 
-test('a missing CLI shows the install line for that engine only', () => {
+test('a missing CLI shows one Install button and no sign-in steps, for that engine only', () => {
+  for (const [lang, install] of [['en', 'Install Claude Code'], ['he', 'התקנת Claude Code']]) {
+    prefs.setPrefs({ language: lang });
+    const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: false } }, codex: { ok: false, data: { cli: true } } } }));
+    const claude = html.slice(html.indexOf('data-engine="claude"'), html.indexOf('data-engine="codex"'));
+    expect(claude).toContain(install);
+    expect(claude).not.toContain('<li');
+    expect(html).not.toContain('npm i -g');
+    expect((html.match(/<li/g) || []).length).toBe(6); // Codex and Gemini keep their three steps
+  }
   prefs.setPrefs({ language: 'en' });
-  const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: false } }, codex: { ok: false, data: { cli: true } } } }));
-  expect(html).toContain('npm i -g @anthropic-ai/claude-code');
-  expect(html).not.toContain('npm i -g @openai/codex');
 });
 
 test('either engine alone satisfies the first-run gate', () => {
@@ -151,10 +157,12 @@ test('Hebrew strings point arrows the reading way: no "→" in prose (only the l
 });
 
 test('host-written strings a first-run person meets are shown in the UI language', async () => {
-  const { serverText } = await import(web('lib/server-text.js'));
+  const { serverText, chatErrorText } = await import(web('lib/server-text.js'));
   prefs.setPrefs({ language: 'he' });
   expect(serverText('claude exited 1: Not logged in · Please run /login')).toContain('מחברים');
   expect(serverText('display :109 not reachable')).toContain('שולחן העבודה');
+  expect(serverText('invalid_grant')).not.toBe('invalid_grant');
+  expect(chatErrorText('Google said invalid_grant')).toBe('Google said invalid_grant');
   expect(serverText('state mismatch — the pasted code is from a different login attempt; start over')).toContain('נסה שוב');
   expect(serverText('something unknown')).toBe('something unknown');
   prefs.setPrefs({ language: 'en' });
@@ -166,4 +174,28 @@ test('the first-run chat card for Claude offers Codex as an equal card (one comp
   const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: true } }, codex: { ok: false, data: { cli: true } } }, sessionId: 's1' }));
   expect(html.indexOf('data-engine="claude"')).toBeGreaterThan(-1);
   expect(html.indexOf('data-engine="codex"')).toBeGreaterThan(html.indexOf('data-engine="claude"'));
+});
+
+test('Codex is missing but the host installs it by itself (Docker): the card offers the sign-in, not a command', () => {
+  prefs.setPrefs({ language: 'en' });
+  const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: true } }, codex: { ok: false, data: { cli: false, autoInstall: true } } } }));
+  expect(html).not.toContain('@openai/codex');
+  expect(html.split('data-engine="codex"')[1].split('data-engine=')[0]).toContain('<button');
+});
+
+test('Codex is missing on a normal PC: the card offers to install it', () => {
+  prefs.setPrefs({ language: 'en' });
+  const html = render(h(EngineConnect, { engines: { codex: { ok: false, data: { cli: false } } } }));
+  expect(html.split('data-engine="codex"')[1].split('data-engine=')[0]).toContain('Install Codex');
+});
+
+test('the sign-in screen without an answer from the host does not say "First run"; a refused Claude code is explained', async () => {
+  prefs.setPrefs({ language: 'en' });
+  const { default: Login } = await import(web('components/Login.jsx'));
+  const html = render(h(Login, { info: null }));
+  expect(html).not.toContain('First run');
+  expect(html).toContain('Try again');
+  expect(render(h(Login, { info: { hasAdmin: false } }))).toContain('First run');
+  const { serverText } = await import(web('lib/server-text.js'));
+  expect(serverText('token exchange failed (400). {"error": "invalid_grant"}')).toContain('copy the whole new code');
 });

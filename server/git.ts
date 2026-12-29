@@ -26,6 +26,7 @@ export const setSandboxRun = (fn: SandboxRun | null): void => { sandboxRun = fn 
 interface GitResult {
   out: string;
   code: number;
+  err?: string;
 }
 
 interface FileStat {
@@ -125,13 +126,12 @@ async function git(cwd: string, args: string[]): Promise<GitResult> {
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  const [out] = await Promise.all([
+  const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  const code = await proc.exited;
-  return { out, code };
+  return { out, code, err };
 }
 
 // ---- Worktree mutation (dispatcher) ----
@@ -175,7 +175,9 @@ async function installDeps(dir: string): Promise<DepInstallResult> {
     const r = await sandboxRun(dir, ['bun', 'install', '--frozen-lockfile'], { timeoutMs: 300_000, needsNet: true });
     if (r) return r.code === 0 ? { ran: true, ok: true } : { ran: true, ok: false, error: r.err.trim() || `bun install failed (${r.code})` };
   }
-  const proc = Bun.spawn(['bun', 'install', '--frozen-lockfile'], {
+  const bun = Bun.which('bun');
+  if (!bun) return { ran: true, ok: false, error: 'bun is not installed' };
+  const proc = Bun.spawn([bun, 'install', '--frozen-lockfile'], {
     cwd: dir,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -238,7 +240,7 @@ export async function addWorktree(
     ? ['worktree', 'add', dir, branch]
     : ['worktree', 'add', '-b', branch, dir, baseRef];
   const r = await git(root, args);
-  if (r.code !== 0) return fail(r.out.trim() || `git worktree add failed (${r.code})`);
+  if (r.code !== 0) return fail(r.err?.trim().split('\n').pop() || r.out.trim() || `git worktree add failed (${r.code})`);
   if (!worktreeInstallEnabled()) return { ok: true, dir, branch, base: baseRef };
   // In order: a root postinstall may install web/ itself, and two bun installs into one node_modules collide.
   const rootInstall = await installDeps(dir);
@@ -498,6 +500,20 @@ async function prStatusOf(
   }
 }
 
+/** Without -z git quotes and octal-escapes every name that is not plain ASCII. A renamed file is "a\td\t\0old\0new\0". */
+function numstatRows(out: string): { a: string; d: string; path: string }[] {
+  const rows: { a: string; d: string; path: string }[] = [];
+  const parts = out.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    if (!parts[i].trim()) continue;
+    const [a, d, ...rest] = parts[i].split('\t');
+    const name = rest.join('\t');
+    if (name) rows.push({ a, d, path: name });
+    else rows.push({ a, d, path: parts[(i += 2)] || '' });
+  }
+  return rows;
+}
+
 // Committed range: how `base` differs from `head` (name-status + numstat).
 // Shared by 'pr' mode (base = the default branch) and 'work' mode (base =
 // metadata.base).
@@ -507,25 +523,22 @@ async function committedDiff(
   head: string
 ): Promise<ChangesFile[]> {
   const stat = new Map<string, FileStat>();
-  for (const line of (await git(cwd, ['diff', '--numstat', base, head]))
-    .out.split('\n')) {
-    if (!line.trim()) continue;
-    const [a, d, ...rest] = line.split('\t');
-    stat.set(rest.join('\t'), {
+  for (const { a, d, path: p } of numstatRows((await git(cwd, ['diff', '--numstat', '-z', base, head])).out)) {
+    stat.set(p, {
       additions: a === '-' ? null : Number(a) || 0,
       deletions: d === '-' ? null : Number(d) || 0,
     });
   }
   const files: ChangesFile[] = [];
-  for (const line of (await git(cwd, ['diff', '--name-status', base, head]))
-    .out.split('\n')) {
-    if (!line.trim()) continue;
-    const parts = line.split('\t');
-    const p = parts[parts.length - 1];
+  const names = (await git(cwd, ['diff', '--name-status', '-z', base, head])).out.split('\0');
+  for (let i = 0; i + 1 < names.length; i += 2) {
+    const status = names[i][0];
+    if (status === 'R' || status === 'C') i++; // the old name comes first
+    const p = names[i + 1];
     const n = stat.get(p);
     files.push({
       path: p,
-      status: parts[0][0],
+      status,
       staged: false,
       additions: n ? n.additions : null,
       deletions: n ? n.deletions : null,
@@ -539,12 +552,9 @@ async function committedDiff(
 // the committed range).
 async function workingTreeDiff(cwd: string): Promise<ChangesFile[]> {
   const stat = new Map<string, FileStat>();
-  for (const args of [['diff', '--numstat'], ['diff', '--cached', '--numstat']]) {
+  for (const args of [['diff', '--numstat', '-z'], ['diff', '--cached', '--numstat', '-z']]) {
     const { out } = await git(cwd, args);
-    for (const line of out.split('\n')) {
-      if (!line.trim()) continue;
-      const [a, d, ...rest] = line.split('\t');
-      const p = rest.join('\t');
+    for (const { a, d, path: p } of numstatRows(out)) {
       const prev = stat.get(p) || { additions: 0, deletions: 0 };
       prev.additions = (prev.additions ?? 0) + (a === '-' ? 0 : Number(a) || 0);
       prev.deletions = (prev.deletions ?? 0) + (d === '-' ? 0 : Number(d) || 0);
@@ -554,15 +564,18 @@ async function workingTreeDiff(cwd: string): Promise<ChangesFile[]> {
   const { out: porc } = await git(cwd, [
     'status',
     '--porcelain=v1',
+    '-z',
     '-uall',
   ]);
   const files: ChangesFile[] = [];
-  for (const line of porc.split('\n')) {
-    if (!line) continue;
-    const X = line[0];
-    const Y = line[1];
-    let p = line.slice(3);
-    if (p.includes(' -> ')) p = p.split(' -> ')[1];
+  const rows = porc.split('\0');
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row) continue;
+    const X = row[0];
+    const Y = row[1];
+    const p = row.slice(3);
+    if (X === 'R' || X === 'C' || Y === 'R' || Y === 'C') i++; // the next row is the old name
     const untracked = X === '?';
     const staged = !untracked && X !== ' ';
     const status = untracked ? '??' : staged ? X : Y;

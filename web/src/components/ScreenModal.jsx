@@ -28,6 +28,7 @@ import { SCREEN_PRIORITY, typeIntoScreen } from '../lib/useScreenConnection.js';
 import { answerScreenRequest, cancelScreenRequest, loadSharedDesktop, openScreenRequest, releaseSharedDesktop, setScreenModal, useStore } from '../lib/store.js';
 import * as setupApi from '../lib/setup-api.js';
 import { api } from '../lib/api.js';
+import { useBackLayer } from '../lib/backLayer.js';
 import { useT } from '../lib/i18n.js';
 import { engineLabel } from '../lib/engines.js';
 import { EyeIcon, KeyboardIcon, MaximizeIcon, MinimizeIcon, MonitorIcon, MousePointerClickIcon, XIcon } from 'lucide-react';
@@ -67,7 +68,7 @@ export default function ScreenModal({ context, onClose }) {
       await typeIntoScreen(screenSessionId, typed, { enter });
       setTyped('');
     } catch (e) {
-      setTypeErr(String(e?.message || e).replace(/^HTTP \d+ — /, ''));
+      setTypeErr(t('screen.typeFailed', { error: String(e?.message || e).replace(/^HTTP \d+ — /, '').replace(/^xinput: /, '') }));
     } finally {
       setTypeBusy(false);
     }
@@ -122,6 +123,8 @@ export default function ScreenModal({ context, onClose }) {
   const owner = context?.sessionId && !openReq?.shared
     ? t('screen.ownerSession', { title: ownerSession?.title || context.sessionId })
     : t('screen.ownerShared');
+
+  useBackLayer(true, onClose);
 
   // Switching session / tab (a hash route change) leaves this view: a modal
   // that stays up over a different session reads as THAT session's machine.
@@ -204,11 +207,11 @@ export default function ScreenModal({ context, onClose }) {
   // On a phone the shell is the whole screen (no backdrop margin, no rounded
   // card, one header row) so the desktop gets every pixel; pinch zooms it.
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 md:p-6" onMouseDown={onClose}>
+    <div className="fixed inset-x-0 top-0 z-50 flex h-[var(--app-height)] items-center justify-center bg-black/50 md:p-6" onMouseDown={onClose}>
       <div
         ref={shellRef}
         data-screen-modal=""
-        className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-popover pb-[env(safe-area-inset-bottom,0px)] text-popover-foreground md:h-[86vh] md:w-[1100px] md:rounded-xl md:border md:border-border md:pb-0 md:shadow-dialog"
+        className="flex h-full w-full max-w-full flex-col overflow-hidden bg-popover pb-[env(safe-area-inset-bottom,0px)] text-popover-foreground md:h-[86vh] md:w-[1100px] md:rounded-xl md:border md:border-border md:pb-0 md:shadow-dialog"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex min-h-10 items-center gap-x-2.5 gap-y-1.5 border-b border-border px-3 py-1 md:min-h-12 md:flex-wrap md:px-4 md:py-2">
@@ -327,9 +330,9 @@ export default function ScreenModal({ context, onClose }) {
               className="min-w-0 flex-1 font-mono text-xs placeholder:font-sans"
             />
             <Button variant="outline" disabled={typeBusy || !typed} onClick={() => typeIt(false)}>{t('screen.typeSend')}</Button>
-            {typeErr && <span className="text-xs text-destructive">{typeErr}</span>}
           </div>
         )}
+        {typeShown && typeErr && <div role="alert" data-screen-type-error="" dir="auto" className="border-t border-border px-3 py-1.5 text-xs text-destructive md:px-4">{typeErr}</div>}
         {setupCtx && (
           <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5">
             <span dir="auto" className="min-w-0 flex-1 text-sm text-muted-foreground">

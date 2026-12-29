@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
-import { api } from '../lib/api.js';
+import { useState } from 'react';
+import { createSession } from '../lib/createSession.js';
+import { getTaskDraft, setTaskDraft } from '../lib/taskDraft.js';
+import { getDraft, setDraft } from '../lib/store.js';
 import { Icon } from '../lib/icons.js';
-import { useT, fieldDir } from '../lib/i18n.js';
+import { useT, fieldDir, withoutIsolates } from '../lib/i18n.js';
 import { Logo } from './Logo.jsx';
 import { Button } from './ui/button.jsx';
 import { Tip } from './ui/tooltip.jsx';
-import * as setupApi from '../lib/setup-api.js';
-import { anyEngineConnected, enginesFrom } from './setup/EngineConnect.jsx';
-import { faArrowUp, faCamera, faComment, faCodeBranch } from '@fortawesome/free-solid-svg-icons';
+import { useEngines } from './EngineNotice.jsx';
+import { anyEngineConnected } from './setup/EngineConnect.jsx';
+import { faArrowUp, faCamera, faComment, faCodeBranch, faEnvelope } from '@fortawesome/free-solid-svg-icons';
 
 // F8: no sessions yet → one question ("What would you like me to do?"), three
 // suggestion chips, and a small "Advanced" link to the full launcher. The
@@ -20,24 +22,48 @@ export const FIRST_RUN_CHIPS = [
   { id: 'clone', icon: faCodeBranch, label: 'launcher.firstRun.chip.clone', prompt: 'launcher.firstRun.chip.clone.prompt' },
 ];
 
+const MAIL_CHIP = { id: 'mail', icon: faEnvelope, label: 'launcher.firstRun.chip.mail', prompt: 'launcher.firstRun.chip.mail.prompt' };
+
+function Chips({ chips, onPick }) {
+  const t = useT();
+  return (
+    <div className="mt-3 flex flex-wrap justify-center gap-2">
+      {chips.map((c) => (
+        <Button key={c.id} variant="outline" size="sm" data-testid={`first-run-chip-${c.id}`} onClick={() => onPick(withoutIsolates(t(c.prompt)))}>
+          <Icon icon={c.icon} /> {t(c.label)}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/** The same question and suggestions in the empty chat of the only session. A suggestion fills the message field. */
+export function FirstChatIdeas({ sessionId }) {
+  const t = useT();
+  const pick = (text) => {
+    const typed = getDraft(sessionId).text.trim();
+    setDraft(sessionId, { text: typed ? `${typed}\n${text}` : text });
+    window.dispatchEvent(new CustomEvent('host:draft-restored', { detail: { sessionId } }));
+    window.dispatchEvent(new CustomEvent('host:focus-input'));
+  };
+  return (
+    <div data-first-chat className="flex flex-col items-center px-4 pt-10 text-center font-sans">
+      <div className="mb-1 text-xl leading-tight font-semibold tracking-tight text-fg">{t('launcher.firstRun.heading')}</div>
+      <div className="max-w-[28.75rem] text-sm leading-relaxed text-fgdim">{t('launcher.firstRun.sub')}</div>
+      <Chips chips={[...FIRST_RUN_CHIPS.filter((c) => c.id !== 'clone'), MAIL_CHIP]} onPick={pick} />
+    </div>
+  );
+}
+
 export default function FirstRun({ config, onCreated, onOpenLauncher, onNeedsSetup }) {
   const t = useT();
-  const [val, setVal] = useState('');
+  const [val, setValState] = useState(getTaskDraft);
+  const setVal = (text) => { setValState(text); setTaskDraft(text); };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   // Is an engine (Claude, Codex or Gemini) connected? null = not known yet (never blocks; the host's own card still catches it).
-  const [connected, setConnected] = useState(null);
-  useEffect(() => {
-    let live = true;
-    const check = () => setupApi.overview().then((ov) => {
-      if (!live) return;
-      setConnected(anyEngineConnected(enginesFrom(ov)));
-    }).catch(() => {});
-    check();
-    const id = setInterval(check, 4000); // a sign-in finished in another tab/window lifts the gate by itself
-    return () => { live = false; clearInterval(id); };
-  }, []);
-  const needsEngine = connected === false;
+  const engines = useEngines();
+  const needsEngine = !!engines && !anyEngineConnected(engines);
 
   const submit = async () => {
     if (busy) return; // guard: Enter can fire while a POST is already in flight
@@ -50,11 +76,12 @@ export default function FirstRun({ config, onCreated, onOpenLauncher, onNeedsSet
     setBusy(true);
     setError(null);
     try {
-      const session = await api.post('/sessions', {
+      const session = await createSession({
         prompt,
         cwd: config?.defaultCwd || undefined,
         permissionMode: 'bypassPermissions',
       });
+      setTaskDraft('');
       onCreated(session);
     } catch (e) {
       setError(t('launcher.firstRun.createError', { msg: String(e.message || e) }));
@@ -94,19 +121,7 @@ export default function FirstRun({ config, onCreated, onOpenLauncher, onNeedsSet
           </Button>
         </Tip>
       </div>
-      <div className="mt-3 flex flex-wrap justify-center gap-2">
-        {FIRST_RUN_CHIPS.map((c) => (
-          <Button
-            key={c.id}
-            variant="outline"
-            size="sm"
-            data-testid={`first-run-chip-${c.id}`}
-            onClick={() => { setVal(t(c.prompt)); setError(null); }}
-          >
-            <Icon icon={c.icon} /> {t(c.label)}
-          </Button>
-        ))}
-      </div>
+      <Chips chips={FIRST_RUN_CHIPS} onPick={(text) => { setVal(text); setError(null); }} />
       {error && <div role="alert" className="mt-3 text-xs text-err">{error}</div>}
       <button
         type="button"

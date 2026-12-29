@@ -38,7 +38,7 @@ use sha2::Sha256;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -150,6 +150,40 @@ fn port_occupied(port: u16) -> bool {
 /// Where the chosen port is remembered, inside this instance's own dir.
 fn port_memo_path(app: &AppHandle) -> PathBuf {
     arigami_dir(app).join("run").join("desktop-port")
+}
+
+/// End a server that an earlier run of this app left behind (the app crashed, or the task manager ended it).
+/// It still holds the port and this directory, so a new server would share the data with it.
+///
+/// On Unix that server watches its parent and ends by itself, so waiting is enough.
+fn end_leftover_server(app: &AppHandle) {
+    let info = std::fs::read_to_string(arigami_dir(app).join("run").join("host.json")).unwrap_or_default();
+    let Some((pid, port)) = leftover_server(&info) else { return };
+    #[cfg(windows)]
+    terminate(pid);
+    #[cfg(unix)]
+    let _ = pid;
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 8 } else { 4 });
+    while port_occupied(port) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// (pid, port) of the server that run/host.json names, when a desktop app started it and it still answers.
+/// The file can be old and the port can belong to another person's server, so the server must confirm the pid.
+fn leftover_server(host_json: &str) -> Option<(u32, u16)> {
+    let info: serde_json::Value = serde_json::from_str(host_json).ok()?;
+    let pid = u32::try_from(info.get("pid")?.as_u64()?).ok()?;
+    let port = u16::try_from(info.get("port")?.as_u64()?).ok()?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let (code, body) = http_get(stream, "127.0.0.1", port, "/__api/config")?;
+    // The server sends the answer in chunks and http_get keeps the chunk sizes, so take only the JSON object.
+    let json = body.get(body.find('{')?..=body.rfind('}')?)?;
+    let config: serde_json::Value = serde_json::from_str(json).ok()?;
+    let theirs = config.get("instanceId")?.as_str()?;
+    let confirmed = config.get("pid")?.as_u64()? == u64::from(pid);
+    (code == 200 && confirmed && !theirs.is_empty() && theirs != instance_id()).then_some((pid, port))
 }
 
 /// Resolve the port ONCE, at startup, while the AppHandle is available.
@@ -463,11 +497,97 @@ fn open_log_file(app: &AppHandle) -> Stdio {
     }
 }
 
+/// Variables the AppImage launcher sets to a fixed value, with no path inside the image to recognise them by.
+const APPIMAGE_FIXED_VARS: [&str; 7] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GDK_BACKEND", "GTK_THEME", "PYTHONDONTWRITEBYTECODE"];
+
+/// The variables to change so that a program of this computer runs with this computer's libraries: (name, None = remove).
+/// The AppImage launcher points LD_LIBRARY_PATH, PYTHONHOME and others into the image. With those, curl, git and python3 fail to start.
+fn appimage_env_fixes(appdir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
+    let root = appdir.trim_end_matches('/');
+    if root.is_empty() {
+        return Vec::new();
+    }
+    let inside = |p: &str| p == root || p.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+    vars.filter_map(|(name, value)| {
+        if APPIMAGE_FIXED_VARS.contains(&name.as_str()) {
+            return Some((name, None));
+        }
+        if !value.split(':').any(|p| inside(p)) {
+            return None;
+        }
+        // An empty entry means "the current directory" in a search path, so it goes too.
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+        Some((name, if kept.is_empty() { None } else { Some(kept.join(":")) }))
+    })
+    .collect()
+}
+
+/// Give a child process the environment of the desktop session, not the one of the AppImage.
+fn clean_env(cmd: &mut Command) {
+    let Ok(appdir) = std::env::var("APPDIR") else { return };
+    let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+    for (name, value) in appimage_env_fixes(&appdir, vars) {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
+/// Open a web address in the default browser of this computer.
+fn open_in_browser(u: &url::Url) {
+    if !matches!(u.scheme(), "http" | "https" | "mailto") {
+        return;
+    }
+    let commands = open::commands(u.as_str());
+    std::thread::spawn(move || {
+        for mut cmd in commands {
+            clean_env(&mut cmd);
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if cmd.status().map(|s| s.success()).unwrap_or(false) {
+                return;
+            }
+        }
+        eprintln!("[arigami-desktop] could not open the browser");
+    });
+}
+
+/// Windows: the kernel ends the sidecar when this process ends, also after End task or a crash.
+/// The job handle stays open for the whole life of the process, because closing it is what ends the members.
+#[cfg(windows)]
+fn end_with_us(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::*;
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&info) as u32;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size) == 0 {
+            return 0;
+        }
+        job as usize
+    });
+    let ok = job != 0 && unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE) } != 0;
+    if !ok {
+        eprintln!("[arigami-desktop] the local server is not in a job object: {}", std::io::Error::last_os_error());
+    }
+}
+
 fn spawn_server(app: &AppHandle) -> std::io::Result<Child> {
     let bin = resolve_server_binary(app).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "could not resolve resource_dir()")
     })?;
     let mut cmd = Command::new(&bin);
+    clean_env(&mut cmd);
+    if std::env::var_os("APPIMAGE").is_some() {
+        cmd.env("ARIGAMI_PACKAGE", "appimage");
+    }
     // Decision #3: commit to relaunching after exit(0) (restart/upgrade).
     let dir = arigami_dir(app);
     // The sidecar creates this itself on boot, but doing it here means a
@@ -517,7 +637,10 @@ fn spawn_server(app: &AppHandle) -> std::io::Result<Child> {
     // Keep the console-subsystem sidecar from opening a window of its own.
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn()
+    let child = cmd.spawn()?;
+    #[cfg(windows)]
+    end_with_us(&child);
+    Ok(child)
 }
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
@@ -768,6 +891,7 @@ fn verify_arigami(origin: &str) -> Result<(), String> {
             "6",
             &format!("{origin}/__api/config"),
         ]);
+        clean_env(&mut c);
         #[cfg(windows)]
         c.creation_flags(CREATE_NO_WINDOW);
         let out = c
@@ -1135,6 +1259,34 @@ fn nav(app: &AppHandle, label: &str, target: String, local_page: bool) {
     });
 }
 
+/// window.open() and target=_blank. Without this the webview drops them on Linux and macOS, and a click does nothing.
+/// Another site opens in the browser, where the person is already signed in. A page of this machine opens in a
+/// window of the app, because only the app has the machine's cookie. That window's label is in no capability, so it has no IPC.
+fn open_new_window_request(app: &AppHandle, from: Option<url::Url>, target: url::Url) {
+    if from.map(|f| f.origin() == target.origin()) != Some(true) {
+        open_in_browser(&target);
+        return;
+    }
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let n = app2.state::<Arc<Shell>>().win_seq.fetch_add(1, Ordering::SeqCst);
+        let app3 = app2.clone();
+        let origin = target.clone();
+        let res = WebviewWindowBuilder::new(&app2, format!("page-{n}"), WebviewUrl::External(target))
+            .title("Arigami")
+            .inner_size(1100.0, 760.0)
+            .on_navigation(|u| !is_app_url(u))
+            .on_new_window(move |u, _| {
+                open_new_window_request(&app3, Some(origin.clone()), u);
+                NewWindowResponse::Deny
+            })
+            .build();
+        if let Err(e) = res {
+            eprintln!("[arigami-desktop] could not open a page window: {e}");
+        }
+    });
+}
+
 /// Point one window at one machine: show our own page while connecting, probe
 /// (the local sidecar is started/stopped by the supervisor as a side effect
 /// of local_wanted), then navigate — or park on an error the page can render
@@ -1265,6 +1417,9 @@ fn create_machine_window(
     let app_ev = app.clone();
     let label_ev = label.clone();
     let quitting = shell.quitting.clone();
+    let app_nw = app.clone();
+    let shell_nw = shell.clone();
+    let label_nw = label.clone();
     let is_main = label == MAIN_WINDOW;
 
     let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
@@ -1296,6 +1451,11 @@ fn create_machine_window(
             } else {
                 true
             }
+        })
+        .on_new_window(move |u, _| {
+            let origin = shell_nw.machine_of(&label_nw).and_then(|m| url::Url::parse(&m.origin).ok());
+            open_new_window_request(&app_nw, origin, u);
+            NewWindowResponse::Deny
         })
         .on_page_load(move |webview, payload| {
             // Belt and braces: if the sentinel ever gets past on_navigation,
@@ -1883,6 +2043,7 @@ fn main() {
             let handle = app.handle().clone();
             // Before anything reads arigami_port(): local_machine() bakes the
             // port into the origin, and that origin is the window's identity.
+            end_leftover_server(&handle);
             init_port(&handle);
 
             let cfg_path = handle
@@ -2017,6 +2178,43 @@ mod tests {
         assert!(port_occupied(port), "a bound port must read as occupied");
         drop(l);
         assert!(!port_occupied(port), "a released port must read as free");
+    }
+
+    #[test]
+    fn appimage_paths_are_removed_and_the_persons_own_values_stay() {
+        let vars = [
+            ("LD_LIBRARY_PATH", "/tmp/.mount_a/usr/lib/:/tmp/.mount_a/usr/lib64/:/opt/own/lib:"),
+            ("PYTHONHOME", "/tmp/.mount_a/usr/"),
+            ("PATH", "/tmp/.mount_a/usr/bin:/home/dana/.local/bin:/usr/bin"),
+            ("GDK_BACKEND", "x11"),
+            ("APPDIR", "/tmp/.mount_a"),
+            ("HOME", "/home/dana"),
+            ("OTHER", "/tmp/.mount_abc/usr:/x"),
+        ];
+        let fixes: HashMap<String, Option<String>> =
+            appimage_env_fixes("/tmp/.mount_a", vars.iter().map(|(k, v)| (k.to_string(), v.to_string()))).into_iter().collect();
+        assert_eq!(fixes["LD_LIBRARY_PATH"].as_deref(), Some("/opt/own/lib"));
+        assert_eq!(fixes["PYTHONHOME"], None);
+        assert_eq!(fixes["PATH"].as_deref(), Some("/home/dana/.local/bin:/usr/bin"));
+        assert_eq!(fixes["GDK_BACKEND"], None);
+        assert_eq!(fixes["APPDIR"], None);
+        assert!(!fixes.contains_key("HOME"));
+        assert!(!fixes.contains_key("OTHER"), "a path that only starts with the same letters is not inside the image");
+    }
+
+    #[test]
+    fn leftover_server_is_only_one_that_a_desktop_app_started() {
+        let host_json = |origin: &str| format!("{{\"pid\":4242,\"port\":{}}}", origin.rsplit(':').next().unwrap());
+        let theirs = serve_once("200 OK", "39\r\n{\"version\":\"1\",\"instanceId\":\"an-earlier-run\",\"pid\":4242}\r\n0\r\n\r\n");
+        assert_eq!(leftover_server(&host_json(&theirs)).map(|(pid, _)| pid), Some(4242));
+
+        let another = serve_once("200 OK", "{\"version\":\"1\",\"instanceId\":\"another-person\",\"pid\":77}");
+        assert_eq!(leftover_server(&host_json(&another)), None, "the file is old and its pid can belong to any program now");
+
+        let by_hand = serve_once("200 OK", "{\"version\":\"1\",\"instanceId\":null}");
+        assert_eq!(leftover_server(&host_json(&by_hand)), None, "a server started by hand is not ours to end");
+        assert_eq!(leftover_server("{\"pid\":4242,\"port\":1}"), None, "nothing answers");
+        assert_eq!(leftover_server(""), None);
     }
 
     #[test]

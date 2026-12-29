@@ -1,11 +1,12 @@
 // Settings › Connections — the one hub (SET), restructured by AUDIT2 from 233
 // default-visible items to ~14. On the page: Google identity · Claude accounts
-// · ONE "connected" list (native MCP + Composio + the WhatsApp bridge +
-// Tailscale, no provider split — the route shows on hover / in the detail) ·
+// · ONE "connected" list (native MCP + Composio + the WhatsApp bridge,
+// no provider split — the route shows on hover / in the detail) ·
 // "Add connection" (AddConnection.jsx, the searchable picker that replaced the
-// native-MCP cards and the Composio grid) · push notifications.
+// native-MCP cards and the Composio grid) · phone and remote access
+// (RemoteAccess.jsx) · push notifications.
 // In the Advanced drawer: the A2 "belongs to" owner filter, the Claude
-// active/pool explainer, webhooks (Channels.jsx › Webhooks, admin), HTTPS serve,
+// active/pool explainer, webhooks (Channels.jsx › Webhooks, admin),
 // the git/desktop/repo status rows and the connections audit log.
 // Deep links: #/settings/connections/<id>; `mcp` and `integrations` (Launcher,
 // old bookmarks) open the picker. Capability status: GET /setup/capabilities
@@ -16,7 +17,7 @@ import { useT } from '../../lib/i18n.js';
 import { useStore, loadConfig } from '../../lib/store.js';
 import { toastError } from '../../lib/toast.js';
 import { confirmDialog } from '../../lib/confirm.js';
-import { subscribePush, unsubscribePush, isPushSubscribed } from '../../lib/push.js';
+import { subscribePush, unsubscribePush, isPushSubscribed, pushBlocker } from '../../lib/push.js';
 import * as setupApi from '../../lib/setup-api.js';
 import { providerLabel, providerForEngine } from '../../lib/providers.js';
 import { capTitle, capFamily, manualFor } from '../setup/registry.js';
@@ -28,6 +29,7 @@ import AddConnection, { composioCap } from './AddConnection.jsx';
 import { Webhooks } from './Channels.jsx';
 import AgentConnectionsPanel from './AgentConnections.jsx';
 import Passwords from './Passwords.jsx';
+import RemoteAccess from './RemoteAccess.jsx';
 import { VoicePhoneSection, voicePresent, useVoiceBudget } from './VoicePhone.jsx';
 import { AgentAvatar } from '../AgentCard.jsx';
 import { Tip } from '../ui/tooltip.jsx';
@@ -36,7 +38,7 @@ import { Section, SettingCard, StatusPill, Field, Toggle, CopyRow, ErrorLine, BT
 // Families rendered by a section of their own — everything else falls into the
 // "infrastructure status" list in the drawer (git, desktop, repo:*).
 const OWN_SECTION = new Set(['identity', 'claude', 'codex', 'gemini', 'whatsapp', 'remote', 'push', 'telemetry', 'composio', 'mcp', 'voice', 'telephony']);
-export const CONNECTIONS_ADVANCED_IDS = ['owner', 'claude-more', 'channels', 'remote-advanced', 'status', 'audit'];
+export const CONNECTIONS_ADVANCED_IDS = ['owner', 'claude-more', 'channels', 'status', 'audit'];
 const PICKER_SECTIONS = new Set(['mcp', 'integrations', 'add']);
 
 // `wa` = GET /whatsapp/status; its `ownJids` (the paired account) is the suggested notify target.
@@ -54,7 +56,7 @@ function Notifications({ wa }) {
     setLoading(true);
     try { if (v) await subscribePush(); else await unsubscribePush(); setOn(v); } catch (e) { toastError(String(e?.message || e)); } finally { setLoading(false); }
   };
-  const supported = typeof window !== 'undefined' && 'PushManager' in window;
+  const blocker = pushBlocker();
   const own = [wa?.ownJids?.phone, wa?.ownJids?.lid].filter(Boolean);
   const saveJid = async () => {
     setSaving(true);
@@ -62,8 +64,13 @@ function Notifications({ wa }) {
   };
   return (
     <Section id="notifications" title={t('settings.pushTitle')}>
-      <Field label={t('settings.pushEnable')} hint={supported ? t('settings.pushHint') : t('settings.push.unsupported')}>
-        <Toggle on={on} onChange={toggle} disabled={loading || !supported} />
+      <Field label={t('settings.pushEnable')} hint={!blocker ? t('settings.pushHint') : (
+        <span data-push-blocker={blocker}>
+          {t(`settings.push.${blocker}`)}
+          {blocker === 'insecure' && <> <a href="#/settings/connections/remote" className="underline underline-offset-4">{t('remote.title')}</a></>}
+        </span>
+      )}>
+        <Toggle on={on} onChange={toggle} disabled={loading || !!blocker} />
       </Field>
       <Field label={t('settings.notify.whatsapp')} hint={t('settings.notify.whatsapp.hint')} wrap>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -114,7 +121,6 @@ function ConnectedRow({ row, busy, onDisconnect }) {
         </span>
         {row.detail && <span dir="ltr" className="block truncate font-mono text-xs text-fgdim">{row.detail}</span>}
       </span>
-      {row.copy && <CopyRow url={row.copy} compact />}
       {row.actions}
       {onDisconnect && <button type="button" disabled={busy} onClick={onDisconnect} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('setup.connections.disconnect')}</button>}
     </div>
@@ -192,8 +198,6 @@ export default function Connections({ initialAdd = false, section = '' }) {
   const [composio, setComposio] = useState(null); // GET /composio/toolkits → {toolkits, hasKey} | {error, hasKey}
   const [wa, setWa] = useState(null); // GET /whatsapp/status
   const [remote, setRemote] = useState(null); // GET /remote
-  const [remoteBusy, setRemoteBusy] = useState(false);
-  const [remoteErr, setRemoteErr] = useState('');
   const [dialog, setDialog] = useState(null); // capability object → ConnectDialog
   const [picker, setPicker] = useState(PICKER_SECTIONS.has(section));
   const [busy, setBusy] = useState(false);
@@ -218,11 +222,6 @@ export default function Connections({ initialAdd = false, section = '' }) {
       else await setupApi.disconnect(c.id);
       load();
     } catch (e) { toastError(String(e?.message || e)); } finally { setBusy(false); }
-  };
-  const toggleHttps = async (on) => {
-    setRemoteBusy(true); setRemoteErr('');
-    try { const r = await api.post('/remote', { enable: on }); setRemote(r); setRemoteErr(r?.error || ''); } catch (e) { setRemoteErr(String(e?.message || e)); }
-    setRemoteBusy(false);
   };
 
   const identity = ov?.identity || null;
@@ -260,21 +259,6 @@ export default function Connections({ initialAdd = false, section = '' }) {
     rows.push({ id: `composio:${tk.slug}`, title: tk.name, logo: tk.logo, provider: 'composio', detail: `composio:${tk.slug}`, cap: composioCap(tk) });
   }
   if (wa?.status === 'connected') rows.push({ id: 'whatsapp', title: 'WhatsApp', provider: 'local', detail: [t('settings.channels.whatsapp.linked'), wa.user].filter(Boolean).join(' · '), cap: whatsappCap });
-  // Tailscale is always one row: the private URL when it is up, the way to get there when not.
-  const rs = remote;
-  rows.push({
-    id: 'remote',
-    title: 'Tailscale',
-    provider: 'local',
-    noDisconnect: true,
-    pill: !rs ? <StatusPill status="pending" label={t('chrome.remote.checking')} /> : !rs.available ? <StatusPill status="off" label={t('chrome.remote.notInstalled').split('.')[0]} />
-      : !rs.loggedIn ? <StatusPill status="todo" label={t('setup.state.todo')} /> : <StatusPill status="ok" label={rs.serving ? 'HTTPS' : t('setup.state.ok')} />,
-    detail: rs?.loggedIn ? (rs.serving && rs.httpsUrl ? rs.httpsUrl : rs.directUrl) : rs && !rs.available ? '' : rs?.reason || '',
-    copy: rs?.loggedIn ? (rs.serving && rs.httpsUrl ? rs.httpsUrl : rs.directUrl) : '',
-    actions: rs && (!rs.available
-      ? <a href="https://tailscale.com/download" target="_blank" rel="noreferrer" className={BTN_SM}>{t('chrome.remote.get')}</a>
-      : !rs.loggedIn ? <button type="button" onClick={load} className={BTN_SM}>{t('chrome.remote.recheck')}</button> : null),
-  });
 
   if (ownerAgent) {
     // An agent's view: its own connections (settings/AgentConnections.jsx) — host-level sections are the host's.
@@ -314,7 +298,7 @@ export default function Connections({ initialAdd = false, section = '' }) {
               key={r.id}
               row={r}
               busy={busy}
-              onDisconnect={r.noDisconnect ? null : () => disconnect(r.cap)}
+              onDisconnect={() => disconnect(r.cap)}
             />
           ))}
         </div>
@@ -326,6 +310,8 @@ export default function Connections({ initialAdd = false, section = '' }) {
       <VoicePhoneSection caps={voiceCaps} budget={voiceBudget} admin={admin} busy={busy} onConnect={(c) => setDialog(c)} onDisconnect={disconnect} onChanged={() => { setVoiceTick((n) => n + 1); load(); }} />
 
       {admin && <Passwords />}
+
+      <RemoteAccess status={remote} inContainer={!!ov && !allCaps.some((c) => c.id === 'remote')} onStatus={setRemote} onRefresh={load} />
 
       <Notifications wa={wa} />
 
@@ -342,21 +328,6 @@ export default function Connections({ initialAdd = false, section = '' }) {
         {admin && (
           <Section id="channels" title={t('settings.connections.channels')}>
             <Webhooks />
-          </Section>
-        )}
-
-        {rs?.loggedIn && (
-          <Section id="remote-advanced" title={t('chrome.remote.section')}>
-            <Field label={t('chrome.remote.https')} hint={rs.serving ? t('chrome.remote.https.on') : t('chrome.remote.https.off')}>
-              <Toggle on={!!rs.serving} disabled={remoteBusy} onChange={toggleHttps} />
-            </Field>
-            {rs.directUrl && <CopyRow url={rs.directUrl} />}
-            {rs.serving && rs.httpsUrl && <CopyRow url={rs.httpsUrl} />}
-            {remoteErr && (
-              <ErrorLine>
-                {remoteErr} <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noreferrer" className="underline">{t('chrome.remote.adminConsole')}</a>
-              </ErrorLine>
-            )}
           </Section>
         )}
 

@@ -26,6 +26,9 @@ export function chatModeOf(session, isDesktop = true) {
 const toolName = (e) => String(e.name ?? e.tool ?? e.toolName ?? '');
 const isErr = (e) => !!(e.isError ?? e.is_error ?? e.subtype === 'error');
 
+/** The line that the engines write when the human stops the answer. */
+export const isStopped = (e) => e?.kind === 'system' && e.text === '⏹ interrupted';
+
 // Events that fold behind the counter in Simple mode. Anything not listed here
 // (user, assistant prose, question/permission/screen/setup/merge/agent cards,
 // screenshots, artifacts, errors) renders as in the terminal view.
@@ -33,11 +36,10 @@ export function hiddenInSimple(e) {
   if (!e || typeof e !== 'object') return false;
   switch (e.kind) {
     case 'system':
-      return !e.provision; // a ticket session's workspace report is news for the human — keep it
+      return !e.provision && !isStopped(e); // a ticket session's workspace report and a stopped answer are news for the human — keep them
     case 'thinking':
     case 'tool-result':
     case 'action-auto':
-    case 'delegated':
     case 'agent-adopt':
       return true;
     case 'tool-use':

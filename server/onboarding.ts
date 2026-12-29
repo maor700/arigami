@@ -15,6 +15,7 @@ import { supervise } from './lib/children.js';
 import { gitAuthEnv, gitEnvFor } from './lib/git-auth.js';
 import { cfg, setEngineReadiness } from './lib/config.js';
 import { claudeBin } from './lib/claude-bin.js';
+import { installerCommand } from './lib/engine-install.js';
 import { geminiReady, findAgy, agyLoggedIn } from './lib/gemini-cli.js';
 import { syncComposioKey } from './lib/mcp-servers.js';
 import { hasCredentials, hasLocalCodexLogin } from './accounts.js';
@@ -149,6 +150,7 @@ const isLocalPath = (source: string): boolean =>
 // a copied local source keeps its .git too, but tolerate a non-git folder by
 // also accepting a non-empty dir.
 export function repoPresent(r: RepoEntry): boolean {
+  if (jobFor(r.name, 'clone')?.state === 'running') return false; // git makes the folder first and fills it after
   const dir = repoDir(r);
   if (fs.existsSync(path.join(dir, '.git'))) return true;
   if (isLocalPath(r.source)) {
@@ -246,6 +248,7 @@ function onPath(bin: string): boolean {
 // it a git repo, what toolchain, and which env files could be copied in. Powers
 // the "From local folder" picker (prefill install cmd + offer env files).
 export function detectLocalSource(p: string): {
+  path?: string;
   exists: boolean;
   isGit: boolean;
   toolchain: Toolchain;
@@ -270,6 +273,7 @@ export function detectLocalSource(p: string): {
     /* unreadable */
   }
   return {
+    path: path.resolve(dir),
     exists,
     isGit: fs.existsSync(path.join(dir, '.git')),
     toolchain: detectToolchain(dir),
@@ -587,6 +591,16 @@ export function repoStatus(stored: RepoEntry): RepoStatus {
 
 export const repoStatuses = (): RepoStatus[] => listRepos().map(repoStatus);
 
+const sameSource = (a: string, b: string): boolean => {
+  const key = (s: string) => {
+    if (isLocalPath(s)) return path.resolve(tilde(s));
+    const address = gitUrl(s).replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase();
+    // The same repository by SSH (git@host:me/proj, ssh://git@host:22/me/proj) and by https.
+    return address.replace(/^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\//, '$1/').replace(/^[^@/]+@([^/:]+):\/?/, '$1/').replace(/^https?:\/\/(?:[^@/]+@)?/, '');
+  };
+  return key(a) === key(b);
+};
+
 /**
  * "Add" for a name that may already be registered: never an error. New ⇒ registered; registered but not on disk ⇒
  * the clone is (re)started; already on disk ⇒ nothing to do (`existing` + state 'cloned').
@@ -599,9 +613,16 @@ export function addOrClone(entry: RepoEntry): RepoStatus & { existing: boolean; 
     return { ...repoStatus(entry), existing: false };
   }
   let st = repoStatus(existing);
+  let repo = existing;
+  if (!sameSource(existing.source, entry.source)) {
+    if (st.present || st.state === 'cloning') throw new Error(`the name "${entry.name}" is already used for ${existing.source} — choose another name`);
+    saveRepo(entry.name, { source: entry.source, branch: entry.branch }); // it never arrived from the old source
+    repo = getRepo(entry.name)!;
+    st = repoStatus(repo);
+  }
   if (st.present) return { ...st, existing: true };
   const clone = st.state === 'cloning' ? { started: false, state: 'running' as JobState } : cloneRepo(entry.name);
-  st = repoStatus(existing);
+  st = repoStatus(repo);
   return { ...st, existing: true, clone };
 }
 
@@ -798,6 +819,16 @@ function envFilePresent(r: RepoEntry): boolean {
   return fs.existsSync(path.join(dir, glob));
 }
 
+/** A package.json that names no packages: the installer makes no node_modules for it. */
+const nothingToInstall = (dir: string): boolean => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return !pkg.workspaces && ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].every((k) => !Object.keys(pkg[k] || {}).length);
+  } catch {
+    return false;
+  }
+};
+
 const depsPresent = (r: RepoEntry): boolean => {
   // No install step (no lockfile / no package.json / non-code repo) → nothing to
   // install, so the step is trivially satisfied (never a stuck "missing").
@@ -807,7 +838,7 @@ const depsPresent = (r: RepoEntry): boolean => {
   // JS toolchains have a reliable marker (node_modules). For others we can't
   // cheaply probe in P1, so don't block on them once cloned.
   if (['bun', 'pnpm', 'yarn', 'npm'].includes(pm || ''))
-    return fs.existsSync(path.join(dir, 'node_modules'));
+    return fs.existsSync(path.join(dir, 'node_modules')) || nothingToInstall(dir);
   return true;
 };
 
@@ -818,8 +849,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
   // --- Global credential gates ---
   // 0) The Claude Code CLI itself must be installed — the onboarding skill runs
   //    INSIDE a claude session, so without the binary there is no session to open.
-  //    Guided manual install (not auto): npm/bun global + PATH refresh + auth are
-  //    too flaky to silently automate. In the container it's baked in → always ok.
+  //    Installed by a click on the engine card (engine-install.ts), never silently.
   const cliOk = claudeCliFound();
   const claudeOk = claudeAuthed();
   const codexCliOk = codexOnPath();
@@ -842,7 +872,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
     action: 'onboarding.claudeInstallHelp',
     detail: cliOk
       ? undefined
-      : 'Install globally: npm i -g @anthropic-ai/claude-code (or `brew install claude`), then Recheck',
+      : `Press Install on the Claude card, or run: ${installerCommand('claude')}`,
   });
   steps.push({
     id: 'claude-auth',
@@ -865,7 +895,7 @@ export function status(): { environment: EnvInfo; steps: Step[] } {
     required: codexReq,
     autoFixable: false,
     dependsOn: [],
-    detail: codexCliOk ? undefined : 'Install globally: npm i -g @openai/codex, then Recheck',
+    detail: codexCliOk ? undefined : `Press Install on the Codex card, or run: ${installerCommand('codex')}`,
   });
   steps.push({
     id: 'codex-auth',
@@ -1313,7 +1343,7 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
         : other('claude')
           ? `optional — ${other('claude')} is connected`
           : !cli
-            ? 'Claude Code CLI not found on PATH — install it first (npm i -g @anthropic-ai/claude-code)'
+            ? 'Claude Code is not installed yet — press Install on the Claude card'
             : 'sign in with Claude (PKCE) or paste a token',
       data: { cli, authed: cauth },
     },
@@ -1328,7 +1358,7 @@ function computeSteps(file: OnboardingFile, p: WizardProbes): WizardStep[] {
         : other('codex')
           ? `optional — ${other('codex')} is connected`
           : !xcli
-            ? 'Codex CLI not found on PATH — install it first (npm i -g @openai/codex)'
+            ? 'Codex is not installed yet — press Install on the Codex card'
             : 'sign in with ChatGPT or paste an OpenAI API key',
       data: { cli: xcli, authed: xauth },
     },
@@ -1632,9 +1662,10 @@ export async function runHealth(deps: HealthDeps = {}): Promise<HealthResult> {
 // --- fixers used by the wizard's POST actions ----------------------------------------
 
 /** Git PAT → ~/.git-credentials (same shape as the container entrypoint) + GH_TOKEN for gh. */
+const GIT_TOKEN_RE = /^[A-Za-z0-9_\-.]{20,}$/;
 export function setGitToken(token: string, host = 'github.com'): { ok: true; file: string } {
   const t = String(token || '').trim();
-  if (!/^[A-Za-z0-9_\-.]{20,}$/.test(t)) throw new Error('that does not look like a GitHub token');
+  if (!GIT_TOKEN_RE.test(t)) throw new Error('that does not look like a GitHub token');
   if (!/^[a-z0-9.-]+$/i.test(host)) throw new Error('invalid host');
   const file = path.join(HOME, '.git-credentials');
   const line = `https://x-access-token:${t}@${host}`;
@@ -1652,6 +1683,20 @@ export function setGitToken(token: string, host = 'github.com'): { ok: true; fil
   }
   process.env.GH_TOKEN = t;
   return { ok: true, file };
+}
+
+/** Refuses a token GitHub does not know. With no answer from GitHub the token is taken as it is: git may still reach it. */
+export async function checkGitToken(token: string): Promise<{ login: string | null }> {
+  const { checkToken } = await import('./lib/github-repos.js');
+  const r = await checkToken(token);
+  if (!r.ok && r.code === 'bad_token') throw new Error('GitHub refused this token — check that you copied all of it and that it has not expired');
+  return { login: r.ok ? r.login : null };
+}
+
+export async function connectGitToken(token: string, host = 'github.com'): Promise<{ ok: true; file: string; login: string | null }> {
+  const t = String(token || '').trim();
+  const known = host === 'github.com' && GIT_TOKEN_RE.test(t) ? await checkGitToken(t) : { login: null };
+  return { ...setGitToken(t, host), ...known };
 }
 
 /** Composio key → config.json (same place the Integrations view's CLI-login writes). */
@@ -1681,7 +1726,8 @@ export function setComposioKey(key: string): { ok: true } {
  */
 export async function setClaudeToken(token: string, label?: string): Promise<{ ok: true; kind: 'oauth' | 'api-key' }> {
   const t = String(token || '').trim();
-  if (!t || /\s/.test(t) || t.length < 20) throw new Error('paste the whole token (no spaces)');
+  if (/\s/.test(t)) throw new Error('the token has a space in it — paste the token alone');
+  if (t.length < 20) throw new Error('that token is too short — paste all of it');
   const isApiKey = /^sk-ant-api/.test(t);
   // F3 #2: prove the credential works BEFORE it is stored — a mistyped/revoked
   // token used to be saved and the step marked "connected" regardless.

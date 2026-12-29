@@ -62,3 +62,12 @@ test('progress leaves a cancelled task out, and outputs are the newest first', (
   const o = outputsOf({ outputs: [{ id: 'x', at: '2026-01-02' }], children: [{ id: 's1', outputs: [{ id: 'y', at: '2026-01-03' }, { id: 'z', at: '2026-01-01' }] }, { id: 's2' }] });
   expect(o.map((x) => [x.id, x.from])).toEqual([['y', 's1'], ['x', null], ['z', 's1']]);
 });
+
+test('without a plan: merged work is finished, and work that is on its branch only waits for the owner', () => {
+  const at = (over, state, reason) => groups({ plan: null, children: [child('s1', { branch: 'child/a', ...over })] }, [live('s1', state, {}, reason)]).s1;
+  expect(at({ merged: { sha: 'x' }, review: { state: 'approved' } }, 'quiet')).toBe('finished');
+  expect(at({ merged: { sha: 'x' } }, 'work')).toBe('work');
+  expect(at({ result: { state: 'done' }, unmerged: 2 }, 'finished')).toBe('need');
+  expect(at({ result: { state: 'done' }, unmerged: 2 }, 'work')).not.toBe('need');
+  expect(at({ result: { state: 'done' } }, 'finished')).toBe('finished');
+});

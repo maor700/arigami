@@ -314,3 +314,28 @@ describe('server boot', () => {
     expect(r.stderr.toString()).toContain('loopback');
   });
 });
+
+test('a pairing code file of another user is replaced, and a code issued by a person signs in that person', () => {
+  const a = mk();
+  const first = a.pair(a.issuePairingCode(), 'first@example.com').user;
+  const second = a.pair(a.issuePairingCode(), 'second@example.com').user;
+  const file = a.pairingFile;
+  fs.writeFileSync(file, 'x');
+  fs.chmodSync(file, 0o400);
+  expect(a.pair(a.issuePairingCode(second.id)).user.id).toBe(second.id);
+  expect(a.pair(a.issuePairingCode()).user.id).toBe(first.id);
+});
+
+test('a code from Settings keeps its person over a restart, and is refused after that person was removed', () => {
+  const dir = tmpDir('arigami-auth-');
+  const start = () => createAuth({ dir, auth: { mode: 'pairing' }, log: () => {} });
+  let a = start();
+  a.pair(a.issuePairingCode(), 'first@example.com');
+  const second = a.pair(a.issuePairingCode(), 'second@example.com').user;
+  const before = a.issuePairingCode(second.id);
+  a = start();
+  expect(a.pair(before).user.id).toBe(second.id);
+  const orphan = a.issuePairingCode(second.id);
+  a.removeUser(second.id);
+  expect(a.pair(orphan)).toMatchObject({ ok: false, status: 401 });
+});
