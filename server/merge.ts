@@ -105,8 +105,8 @@ export async function mergeBranch(o: MergeOpts): Promise<MergeResult> {
     : ['merge', '--no-ff', '--no-edit', '-m', o.message, target];
   const r = await git(o.repoRoot, args);
   if (r.code !== 0) {
-    const u = await git(o.repoRoot, ['diff', '--name-only', '--diff-filter=U']);
-    const files = u.out.split('\n').map((l) => l.trim()).filter(Boolean);
+    const u = await git(o.repoRoot, ['diff', '--name-only', '-z', '--diff-filter=U']);
+    const files = u.out.split('\0').filter(Boolean);
     // undo whatever git left half-done (MERGE_HEAD or a squashed index)
     if ((await git(o.repoRoot, ['merge', '--abort'])).code !== 0) await git(o.repoRoot, ['reset', '--merge']);
     if (files.length) return { ok: false, conflict: true, files };
