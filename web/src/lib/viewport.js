@@ -1,3 +1,5 @@
+import { isTouch } from './useMedia.js';
+
 // Mobile on-screen keyboard vs. the app's height.
 //
 // The cockpit is a fixed-height flex column with the composer pinned at the
@@ -27,7 +29,7 @@ export function installViewportTracking() {
     raf = 0;
     const keyboard = window.innerHeight - vv.height;
     const unzoomed = Math.abs(vv.scale - 1) < 0.01;
-    root.toggleAttribute('data-short', unzoomed && vv.height < SHORT);
+    root.toggleAttribute('data-short', isTouch() && unzoomed && vv.height < SHORT);
     if (keyboard > 1 && unzoomed) {
       root.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
       root.dataset.keyboard = 'open';

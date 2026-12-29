@@ -10,14 +10,14 @@ afterEach(() => {
   globalThis.requestAnimationFrame = real.raf;
 });
 
-function visible(height, { layout = height, scale = 1 } = {}) {
+function visible(height, { layout = height, scale = 1, touch = true } = {}) {
   const attributes = new Set();
   const root = {
     dataset: {},
     style: { setProperty() {}, removeProperty() {} },
     toggleAttribute: (name, on) => (on ? attributes.add(name) : attributes.delete(name)),
   };
-  globalThis.window = { innerHeight: layout, scrollY: 0, scrollTo() {}, visualViewport: { height, scale, offsetTop: 0, addEventListener() {}, removeEventListener() {} } };
+  globalThis.window = { matchMedia: () => ({ matches: touch }), innerHeight: layout, scrollY: 0, scrollTo() {}, visualViewport: { height, scale, offsetTop: 0, addEventListener() {}, removeEventListener() {} } };
   globalThis.document = { documentElement: root };
   installViewportTracking();
   return attributes.has('data-short');
@@ -36,4 +36,8 @@ test('an open keyboard on a phone on its side marks the page as short, on iOS an
 test('a phone held upright with an open keyboard, or a zoomed page, is not short', () => {
   expect(visible(508, { layout: 844 })).toBe(false);
   expect(visible(200, { layout: 390, scale: 2 })).toBe(false);
+});
+
+test('a low window on a desktop is not short', () => {
+  expect(visible(280, { touch: false })).toBe(false);
 });

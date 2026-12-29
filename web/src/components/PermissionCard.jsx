@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { answerPermission } from '../lib/store.js';
 import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
-import { holdsTyping, inIdleComposer, isPlainKey, keysBlocked, UNDO_MS, useKeyReach } from '../openui/keys.js';
+import { holdsTyping, inIdleComposer, isPlainKey, keysBlocked, onScreen, UNDO_MS, useKeyReach } from '../openui/keys.js';
 import { prettyInput, toolDisplayName, inputRows } from '../lib/pretty-input.js';
 import { faCheck, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { defineHostComponent, loose, str, any, bool, z } from '../openui/define.js';
@@ -71,6 +71,10 @@ function PermissionCardView({ props: { sessionId, event, live: isLive, stale } }
     const onKey = (e) => {
       const card = cardRef.current;
       if (inIdleComposer(sessionId) && isPlainKey(e) && (e.key === 'Enter' || e.key === 'Escape')) {
+        if (!onScreen(allowRef.current)) {
+          if (e.key === 'Enter') card?.scrollIntoView({ block: 'nearest' });
+          return;
+        }
         e.preventDefault(); e.stopPropagation();
         if (e.key === 'Enter') answer('allow'); else deny();
         return;

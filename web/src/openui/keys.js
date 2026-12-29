@@ -23,6 +23,14 @@ export function holdsTyping(el = document.activeElement) {
 export function inIdleComposer(sessionId) {
   return !!sessionId && !isTouch() && document.activeElement?.getAttribute?.('data-composer-idle') === sessionId;
 }
+/** Whether a person can see `el` now: it is in the visible part of the chat and no panel covers it. */
+export function onScreen(el) {
+  if (!el) return false;
+  if (!document.elementFromPoint) return true;
+  const r = el.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return !!hit && el.contains(hit);
+}
 export const isPlainKey = (e) => !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat && !e.isComposing;
 
 /** Which keys work on a live card now: 'card' (all), 'composer' (Enter and Esc) or 'none'. */
@@ -33,8 +41,9 @@ export function useKeyReach(cardRef, sessionId, live) {
     const read = () => setReach(cardRef.current?.contains(document.activeElement) ? 'card' : inIdleComposer(sessionId) ? 'composer' : 'none');
     const later = () => setTimeout(read, 0);
     read();
-    for (const type of ['focusin', 'focusout', 'input']) document.addEventListener(type, later);
-    return () => { for (const type of ['focusin', 'focusout', 'input']) document.removeEventListener(type, later); };
+    const types = ['focusin', 'focusout', 'input', 'keyup']; // keyup: a sent message empties the composer without an input event
+    for (const type of types) document.addEventListener(type, later);
+    return () => { for (const type of types) document.removeEventListener(type, later); };
   }, [live, sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
   return reach;
 }

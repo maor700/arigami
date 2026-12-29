@@ -9,7 +9,7 @@ import { api } from '../lib/api.js';
 import { Icon } from './ChatIcon.jsx';
 import { useT, dirOf, dirIn } from '../lib/i18n.js';
 import BidiText, { Isolated } from './BidiText.jsx';
-import { holdsTyping, inIdleComposer, isPlainKey, keysBlocked, UNDO_MS, useKeyReach } from '../openui/keys.js';
+import { holdsTyping, inIdleComposer, isPlainKey, keysBlocked, onScreen, UNDO_MS, useKeyReach } from '../openui/keys.js';
 import { faCheck, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { defineHostComponent, loose, str, any, bool, z } from '../openui/define.js';
 import { CardFrame, Btn, ErrorNote } from '../openui/primitives.jsx';
@@ -175,8 +175,10 @@ function QuestionCardView({ props: { sessionId, event, live, stale } }) {
     const card = cardRef.current;
     const el = document.activeElement;
     if (card && e.key === 'Enter' && inIdleComposer(sessionId) && isPlainKey(e)) {
+      const next = card.querySelector(`[data-qi="${activeQi}"] button[data-opt]`) || card.querySelector('[data-question-submit]:not(:disabled), button[data-opt]');
+      if (!onScreen(next)) return card.scrollIntoView({ block: 'nearest' });
       e.preventDefault(); e.stopPropagation();
-      (card.querySelector(`[data-qi="${activeQi}"] button[data-opt]`) || card.querySelector('[data-question-submit]:not(:disabled), button[data-opt]'))?.focus();
+      next.focus();
       return;
     }
     if (!card || !el || !card.contains(el) || keysBlocked(e, card)) return;

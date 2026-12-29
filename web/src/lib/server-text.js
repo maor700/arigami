@@ -25,6 +25,14 @@ const RULES = [
   [/paste the address your browser landed on/i, 'server.pasteAddress'],
 ];
 
+// A chat error comes from an engine or a tool, so only the lines about the session itself may be replaced there.
+const IN_CHAT = new Set(['server.engineNotSignedIn', 'server.desktopDown', 'server.desktopOff', 'server.interrupted']);
+export function chatErrorText(s) {
+  const text = String(s ?? '');
+  const rule = RULES.find(([re, key]) => IN_CHAT.has(key) && re.test(text));
+  return rule ? t(rule[1]) : text;
+}
+
 /** The localized line for a known host message, else the message itself. */
 export function serverText(s) {
   const text = String(s ?? '');

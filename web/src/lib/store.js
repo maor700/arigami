@@ -15,8 +15,10 @@ import { createBell } from './attention.js';
 import { needsOwner } from '../components/session-state/look.js';
 
 const DRAFTS_KEY = 'arigami.drafts';
-/** Load the page again and keep the text of the unsent messages. */
-export function reloadKeepingDrafts() {
+/** Load the page again and keep the text of the unsent messages. An attachment cannot be kept, so the person decides. */
+export async function reloadKeepingDrafts() {
+  const files = Object.values(state.drafts).some((d) => d.attachments?.length);
+  if (files && !(await confirmDialog({ title: t('chrome.reload.filesTitle'), body: t('chrome.reload.filesBody'), confirmLabel: t('chrome.reload.ok'), cancelLabel: t('chrome.reload.cancel') }))) return;
   const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([, d]) => d.text).map(([id, d]) => [id, { text: d.text, attachments: [] }]));
   try { sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts)); } catch { /* storage is off */ }
   window.location.reload();

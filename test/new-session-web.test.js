@@ -132,7 +132,9 @@ if (inFreshProcess(import.meta.url, 'new session')) {
     test('of the only session has suggestions, and one of them fills the message field', async () => {
       await open(session('a'));
       expect(p.$$('[data-first-chat] button').length).toBe(3);
+      await p.type(p.$('textarea[data-composer]'), 'my own words');
       await p.click(p.$('[data-testid="first-run-chip-mail"]'));
+      expect(p.$('textarea[data-composer]').value).toStartWith('my own words\n');
       expect(p.$('textarea[data-composer]').value).toContain('Gmail');
       expect(p.writes().filter((c) => /message/.test(c.path))).toEqual([]);
     });

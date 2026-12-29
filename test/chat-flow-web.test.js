@@ -1,6 +1,6 @@
 // The chat on the whole cockpit: a card does not take the keyboard from someone who types, the chat stays on its end, a
 // message during an answer does not cut it, and a stopped answer says so.
-import { test, expect, describe, beforeAll } from 'bun:test';
+import { test, expect, describe, beforeAll, beforeEach } from 'bun:test';
 import { cockpit, inFreshProcess } from './_cockpit-dom.js';
 
 if (inFreshProcess(import.meta.url, 'chat flow')) {
@@ -37,6 +37,28 @@ if (inFreshProcess(import.meta.url, 'chat flow')) {
   const question = () => row('tool-use', { name: 'AskUserQuestion', toolUseId: `tu${seq}`, input: { questions: [{ question: 'Delete it?', options: [{ label: 'Yes, delete' }, { label: 'No' }] }] } });
 
   describe('a card that arrives while someone writes', () => {
+    // happy-dom has no layout: `front` says what a person sees at each point.
+    let front;
+    beforeEach(() => {
+      front = () => document.querySelector('[data-permission-card] button, [data-question-card] button[data-opt], button[data-opt]');
+      document.elementFromPoint = () => front();
+    });
+
+    test('a card that a panel covers, or that is out of view, gets no key from the composer', async () => {
+      for (const card of [permission, question]) {
+        await open(row('user', { text: 'go' }));
+        composer().focus();
+        await state('awaiting-input');
+        await chat(card());
+        front = () => document.body;
+        await key('Enter');
+        expect((await key('Escape')).defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(composer());
+        expect(answers()).toEqual([]);
+        expect(p.$('[data-undo]')).toBeNull();
+      }
+    });
+
     for (const [name, card] of [['permission', permission], ['question', question]]) {
       test(`${name}: the focus stays in the composer and no key answers`, async () => {
         await open(row('user', { text: 'go' }));
@@ -160,9 +182,19 @@ if (inFreshProcess(import.meta.url, 'chat flow')) {
 
     test('a row that the reader opens stays where it is', async () => {
       await at();
-      await p.click(pane().firstElementChild);
+      const row = pane().firstElementChild.appendChild(document.createElement('button'));
+      row.setAttribute('aria-expanded', 'false');
+      await p.click(row);
       await grow(3000, { scrollEvent: false });
       expect(pane().scrollTop).toBe(500);
+      row.remove();
+    });
+
+    test('a click on anything else keeps the end in view', async () => {
+      await at();
+      await p.click(pane().firstElementChild);
+      await grow(3000, { scrollEvent: false });
+      expect(pane().scrollTop).toBe(3000);
     });
   });
 

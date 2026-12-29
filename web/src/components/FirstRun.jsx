@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { createSession } from '../lib/createSession.js';
 import { getTaskDraft, setTaskDraft } from '../lib/taskDraft.js';
-import { setDraft } from '../lib/store.js';
+import { getDraft, setDraft } from '../lib/store.js';
 import { Icon } from '../lib/icons.js';
 import { useT, fieldDir, withoutIsolates } from '../lib/i18n.js';
 import { Logo } from './Logo.jsx';
@@ -41,7 +41,8 @@ function Chips({ chips, onPick }) {
 export function FirstChatIdeas({ sessionId }) {
   const t = useT();
   const pick = (text) => {
-    setDraft(sessionId, { text });
+    const typed = getDraft(sessionId).text.trim();
+    setDraft(sessionId, { text: typed ? `${typed}\n${text}` : text });
     window.dispatchEvent(new CustomEvent('host:draft-restored', { detail: { sessionId } }));
     window.dispatchEvent(new CustomEvent('host:focus-input'));
   };

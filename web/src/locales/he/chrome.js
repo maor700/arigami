@@ -9,6 +9,10 @@ export const strings = {
   'chrome.screenError.crashHint': 'שאר Arigami ממשיך לעבוד.',
   'chrome.screenError.retry': 'לנסות שוב',
   'chrome.screenError.close': 'סגירה',
+  'chrome.reload.filesTitle': 'לטעון את הדף מחדש?',
+  'chrome.reload.filesBody': 'יש קובץ מצורף להודעה שעוד לא נשלחה. הטקסט יישמר, אבל את הקובץ צריך לצרף שוב.',
+  'chrome.reload.ok': 'טעינה מחדש',
+  'chrome.reload.cancel': 'לא עכשיו',
   'chrome.conn.noAnswer': 'אין חיבור ל-Arigami, וייתכן שהפעולה לא בוצעה. אפשר לנסות שוב עוד רגע.',
 
   // App — top bar

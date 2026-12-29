@@ -157,10 +157,12 @@ test('Hebrew strings point arrows the reading way: no "→" in prose (only the l
 });
 
 test('host-written strings a first-run person meets are shown in the UI language', async () => {
-  const { serverText } = await import(web('lib/server-text.js'));
+  const { serverText, chatErrorText } = await import(web('lib/server-text.js'));
   prefs.setPrefs({ language: 'he' });
   expect(serverText('claude exited 1: Not logged in · Please run /login')).toContain('מחברים');
   expect(serverText('display :109 not reachable')).toContain('שולחן העבודה');
+  expect(serverText('invalid_grant')).not.toBe('invalid_grant');
+  expect(chatErrorText('Google said invalid_grant')).toBe('Google said invalid_grant');
   expect(serverText('state mismatch — the pasted code is from a different login attempt; start over')).toContain('נסה שוב');
   expect(serverText('something unknown')).toBe('something unknown');
   prefs.setPrefs({ language: 'en' });

@@ -10,11 +10,18 @@ const isLoadError = (e) => !!e?.screenLoad;
 
 /** lazy() for a screen whose load can be tried again. */
 export function lazyScreen(load, name = 'default') {
-  let Loaded;
+  let Loaded, current = load, tries = 0;
   const arm = () => {
-    Loaded = lazy(() => load().then((m) => ({ default: m[name] }), (cause) => {
+    Loaded = lazy(() => current().then((m) => ({ default: m[name] }), (cause) => {
       failed.add(arm);
-      throw Object.assign(new Error(cause?.message || String(cause)), { screenLoad: true, cause, load });
+      const message = cause?.message || String(cause);
+      // The browser keeps a failed import for the address, so only another address makes a new request.
+      const [url] = /https?:\/\/\S+\.js/.exec(message) || [];
+      const again = async () => {
+        const m = await (url ? import(/* @vite-ignore */ `${url}?retry=${++tries}`) : load());
+        current = async () => m;
+      };
+      throw Object.assign(new Error(message), { screenLoad: true, cause, load: again });
     }));
   };
   arm();
@@ -50,7 +57,7 @@ export default class ScreenBoundary extends Component {
     } catch {
       // The host answers and the file still does not load: it belongs to a version that is gone.
       const up = byPerson && await fetch('/__health', { cache: 'no-store' }).then((r) => r.ok, () => false);
-      if (up) return reloadKeepingDrafts();
+      if (up) await reloadKeepingDrafts();
       if (byPerson) this.setState({ busy: false });
       return;
     }

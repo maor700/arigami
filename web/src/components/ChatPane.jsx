@@ -16,7 +16,7 @@ import { hiddenInSimple, isAction, isStopped, groupHasSubstance } from '../lib/c
 import { agoTime } from '../lib/time.js';
 import { lastSeq } from '../lib/resume.js';
 import { useT, dirOf } from '../lib/i18n.js';
-import { serverText } from '../lib/server-text.js';
+import { chatErrorText } from '../lib/server-text.js';
 import BidiText from './BidiText.jsx';
 import { prettyInput } from '../lib/pretty-input.js';
 import {
@@ -478,7 +478,7 @@ function ErrorLine({ event }) {
   return (
     <div dir="auto" role="alert" className="my-2 flex items-start gap-2 rounded-md border border-[var(--hb-err-line)] bg-[var(--term-accent-bg)] px-3 py-2 text-[13px] whitespace-pre-wrap text-[var(--term-fg)]">
       <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-err" aria-hidden="true" />
-      <span className="min-w-0">{serverText(textOf(event))}</span>
+      <span className="min-w-0">{chatErrorText(textOf(event))}</span>
     </div>
   );
 }
@@ -803,7 +803,7 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
 
   // Opening a row (a tool call, a diff) makes the chat longer too, but the human wants to read that row, not the end.
   const openedRef = useRef(0);
-  const onClickCapture = (e) => { if (!e.target.closest?.('[data-waiting]')) openedRef.current = Date.now(); };
+  const onClickCapture = (e) => { if (e.target.closest?.('[aria-expanded]')) openedRef.current = Date.now(); };
   // The pane shrinks when the mobile keyboard opens (and on any window
   // resize), and the rows grow (a row on its first paint, an answer, a card);
   // if the user was at the bottom, keep them there.
