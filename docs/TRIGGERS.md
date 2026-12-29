@@ -206,7 +206,11 @@ fires this job."
   through the same `claude.sendMessage` as every other new session, so an
   isolated cron run gets it for free. `autonomous: true` also
   appends the same `AUTONOMY_DIRECTIVE` used by autonomous Linear triggers and
-  forces `bypassPermissions`. The session is tagged
+  forces `bypassPermissions`. An explicit `autonomous: false` (the unticked box
+  in the Cron form) is stored as `asksFirst: true`, and the run starts in Ask
+  mode: it stops for approval before commands and edits. A job made without the
+  field (an agent's routine, a bundle) runs in `bypassPermissions` without the
+  directive. The session is tagged
   `metadata.{fromCronTrigger, cronTriggerId, cronTriggerName, cronDeliver}` —
   `fromCronTrigger` is both the accounting tag (see maxConcurrent below) and
   the create-guard flag (see Guard below). On a terminal

@@ -10,6 +10,7 @@ export const strings = {
   'launcher.cron.atHelp': "תאריך ושעה בתקן ISO; ללא אזור זמן חל זמן השרת. תאריך בעבר ירוץ בבדיקה הבאה.",
   'launcher.cron.repairRetry': "מושהה לאחר כשל במסירה. תקן את היעד ולחץ על הרצה כעת כדי לנסות שוב.",
   'launcher.cron.missingTarget': "סשן היעד חסר — בחר חלופה",
+  'launcher.cron.noApprovalTip': 'מריצה פקודות ועורכת קבצים בלי לבקש אישור',
   'launcher.cron.pending': "שולח…",
 
   // ticket state / priority filters

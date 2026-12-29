@@ -198,6 +198,13 @@ test('cron: created from an agent session defaults to the agent; explicit "" = n
   expect(s.metadata.cronTriggerId).toBe(c.json.id);
   expect(s.color).toBe((await api('GET', '/__api/agents/bot')).json.color);
   expect(s.claude?.permissionMode ?? s.permissionMode).toBe('bypassPermissions');
+  // "not autonomous" said out loud = it asks first; not said = no approval prompts (a routine has no such box)
+  const modeOf = async (id: string) => (await api('GET', `/__api/sessions/${(await api('POST', `/__api/triggers/${id}/run`, {})).json.sessionId}`)).json.claude.permissionMode;
+  const asks = await api('POST', '/__api/triggers', { type: 'cron', name: 'careful', prompt: 'x', schedule: { kind: 'interval', value: '1d' }, agent: '', autonomous: false });
+  expect(await modeOf(asks.json.id)).toBe('default');
+  expect(await modeOf(none.json.id)).toBe('bypassPermissions');
+  await api('PATCH', `/__api/triggers/${asks.json.id}`, { autonomous: true });
+  expect(await modeOf(asks.json.id)).toBe('bypassPermissions');
   // a session spawned by a cron run still cannot create cron jobs (guard kept)
   expect((await api('POST', '/__api/triggers', { type: 'cron', name: 'loop', prompt: 'x', schedule: { kind: 'interval', value: '1d' }, createdBySessionId: run.json.sessionId })).status).toBe(400);
   // disable / delete through the existing trigger routes

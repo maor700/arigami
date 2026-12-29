@@ -307,7 +307,7 @@ export async function createArigamiServer(env = process.env) {
         deliver_push: { type: 'boolean', description: 'create: default true' },
         deliver_whatsapp: { type: 'string', description: 'create: JID — accepted but not yet sent in this version' },
         deliver_master: { type: 'string', description: 'create: session id to wake with the result' },
-        autonomous: { type: 'boolean', description: 'create: isolated runs only — bypassPermissions + no-questions directive' },
+        autonomous: { type: 'boolean', description: 'create: isolated runs only. true — bypassPermissions + no-questions directive. false — the run asks the human before each command or edit. Omitted — no approval prompts, but it may ask questions' },
         engine: { type: 'string', enum: ['claude', 'codex', 'gemini'], description: 'create: CLI the isolated runs use; omit for the agent\'s engine, else the host default' },
         agent: { type: 'string', description: 'create: agent slug the isolated runs are born from (persona, memory, connections, browser profile — same as create_session({agent})). Defaults to YOUR agent when you run as one; pass "" for a plain run. Unknown slug → error.' },
         ...SID_PROP,

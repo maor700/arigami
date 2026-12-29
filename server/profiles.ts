@@ -112,6 +112,7 @@ export interface BundleCron {
   schedule: { kind: 'cron' | 'interval' | 'at'; value: string };
   enabled?: boolean;
   autonomous?: boolean;
+  asksFirst?: boolean;
   sessionMode?: string;
   folderName?: string;
   deliver?: { push?: boolean; whatsapp?: string; master?: string };
@@ -885,7 +886,7 @@ export async function applyBundle(b: Bundle, opts: ApplyOptions = {}): Promise<A
           sessionMode: c.sessionMode,
           folderName: c.folderName,
           deliver: c.deliver,
-          autonomous: !!c.autonomous && b.trusted,
+          autonomous: c.asksFirst ? false : c.autonomous ? b.trusted : undefined,
           bundleKey: key,
           agent: agentFor(c),
         });

@@ -10,6 +10,7 @@ export const strings = {
   'launcher.cron.atHelp': "ISO date and time; without an offset, server time applies. Past dates run at the next poll.",
   'launcher.cron.repairRetry': "Paused after failed delivery. Repair the target and use Run now to retry.",
   'launcher.cron.missingTarget': "Target session missing — select a replacement",
+  'launcher.cron.noApprovalTip': 'Runs commands and edits files without asking for approval',
   'launcher.cron.pending': "Sending…",
 
   // ticket state / priority filters

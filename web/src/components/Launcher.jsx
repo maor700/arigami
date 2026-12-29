@@ -1819,8 +1819,8 @@ export function CronSubPanel() {
                 <Hint label={cj.enabled ? t('launcher.trigger.enabledTitle') : t('launcher.trigger.disabledTitle')}>
                   <span className="inline-flex"><StatusDot status={cj.enabled ? 'ok' : 'idle'} className="size-2" /></span>
                 </Hint>
-                {cj.autonomous && (
-                  <Hint label={t('launcher.trigger.autonomousBadgeTip')}>
+                {(cj.autonomous || (cj.sessionMode === 'isolated' && !cj.asksFirst)) && (
+                  <Hint label={t(cj.autonomous ? 'launcher.trigger.autonomousBadgeTip' : 'launcher.cron.noApprovalTip')}>
                     <span className="inline-flex shrink-0 cursor-help text-[var(--hb-warn)]">
                       <TriangleAlert className="size-4" aria-hidden="true" />
                     </span>
