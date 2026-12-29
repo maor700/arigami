@@ -14,6 +14,7 @@ import { SectionHeading } from './SectionHeading.jsx';
 // A queued, not-yet-a-session item. Click → ticket preview (no session yet);
 // ▶ starts it (via startPending); ✕ dismisses (kept in the trigger's seen set).
 // Draggable — the queue order IS the autoplay execution order.
+const UNDO_MS = 8000;
 function PendingRow({ item, onPreview, onDragStart, onDragEnd, onDragOver, onDrop, over }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -33,6 +34,7 @@ function PendingRow({ item, onPreview, onDragStart, onDragEnd, onDragOver, onDro
       // Dismiss is destructive (the ticket is also marked 'seen' so it won't
       // reappear) and the ✕ sits right beside ▶ — offer a one-click undo.
       toast(t('rail.dismissedX', { x: item.ticket || t('rail.emptySessionName') }), {
+        ttl: UNDO_MS,
         action: {
           label: t('rail.undo'),
           onClick: () => {

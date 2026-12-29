@@ -41,6 +41,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogFooter, AlertDialogTitle, AlertDialogDescription, AlertDialogAction, AlertDialogCancel } from './ui/alert-dialog.jsx';
 import { t, useT } from '../lib/i18n.js';
 import { fmtDateTime } from '../lib/time.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { toastError } from '../lib/toast.js';
+import { onceText, onceValue } from '../lib/hostZone.js';
+import HostZone from './HostZone.jsx';
 
 // Shared launcher look. One section-label style (12px, medium, muted — no
 // uppercase/mono/tracking), one card, one inner padding so every pane lines up.
@@ -1597,11 +1601,14 @@ function AutonomyWarningModal({ onConfirm, onCancel }) {
 // last-run state → the Badge's status dot (colour only in the dot)
 const CRON_RUN_STATUS = { started: 'idle', done: 'ok', blocked: 'warn', error: 'err', milestone: 'idle', held: 'warn' };
 
-function scheduleSummary(schedule, t) {
+const confirmDelete = (t, name) =>
+  confirmDialog({ title: t('launcher.trigger.deleteConfirm', { name }), body: t('launcher.trigger.deleteConfirmBody'), confirmLabel: t('launcher.trigger.deleteOk'), cancelLabel: t('launcher.common.cancel'), danger: true });
+
+function scheduleSummary(schedule, t, zone) {
   if (!schedule) return '—';
-  if (schedule.kind === 'cron') return `${t('launcher.cron.kindCron')} "${schedule.value}"`;
+  if (schedule.kind === 'cron') return `${t('launcher.cron.kindCron')} \u2066${schedule.value}\u2069`; // isolated, or Hebrew turns the five fields around
   if (schedule.kind === 'interval') return `${t('launcher.cron.kindInterval')} ${schedule.value}`;
-  if (schedule.kind === 'at') return `${t('launcher.cron.kindAt')} ${fmtDateTime(schedule.value)}`;
+  if (schedule.kind === 'at') return `${t('launcher.cron.kindAt')} ${onceText(schedule.value, zone)}`;
   return schedule.value;
 }
 
@@ -1613,7 +1620,7 @@ function scheduleSummary(schedule, t) {
 // (SPEC-ARIGAMI-BRAIN.md M4.1).
 export function CronSubPanel() {
   const t = useT();
-  const { triggers, sessions } = useStore();
+  const { triggers, sessions, config } = useStore();
   const cronJobs = triggers.filter((x) => x.type === 'cron');
   const [logId, setLogId] = useState(null);
   const [name, setName] = useState('');
@@ -1667,7 +1674,7 @@ export function CronSubPanel() {
         type: 'cron',
         name: name.trim() || undefined,
         prompt,
-        schedule: { kind: scheduleKind, value: scheduleValue.trim() },
+        schedule: { kind: scheduleKind, value: scheduleKind === 'at' ? onceValue(scheduleValue) : scheduleValue.trim() },
         sessionMode: sessionMode === 'existing' ? `existing:${targetSessionId.trim()}` : 'isolated',
         deliver: { push: deliverPush, master: deliverMaster.trim() || undefined, whatsapp: deliverWhatsapp.trim() || undefined },
         autonomous,
@@ -1719,10 +1726,11 @@ export function CronSubPanel() {
           </NativeSelect>
           <Input
             dir="ltr"
+            type={scheduleKind === 'at' ? 'datetime-local' : 'text'}
             value={scheduleValue}
             onChange={(e) => setScheduleValues({ ...scheduleValues, [scheduleKind]: e.target.value })}
             placeholder={
-              scheduleKind === 'cron' ? '0 9 * * 1-5' : scheduleKind === 'interval' ? '30m' : '2026-09-01T09:00:00'
+              scheduleKind === 'cron' ? '0 9 * * 1-5' : scheduleKind === 'interval' ? '30m' : undefined
             }
             aria-label={t('launcher.cron.scheduleLabel')}
             className="min-w-40 flex-1 text-start font-mono"
@@ -1734,6 +1742,7 @@ export function CronSubPanel() {
             {scheduleKind === 'at' && t('launcher.cron.atHelp')}
           </div>
         )}
+        {scheduleKind === 'cron' && <HostZone className={hintText} />}
         {sessionMode === 'isolated' && <FolderPicker value={folderName} onChange={setFolderName} />}
         {sessionMode === 'isolated' && <EngineToggle options={{ engine, profile }} onChange={(o) => setEngine(o.engine || '')} />}
         {sessionMode === 'isolated' && <ProfilePicker value={profile} onChange={setProfile} />}
@@ -1828,7 +1837,7 @@ export function CronSubPanel() {
                 )}
                 <span className="min-w-0 flex-1">
                   <Truncate text={cj.name} className="block text-sm font-medium" />
-                  <span className="block truncate text-xs text-muted-foreground">{scheduleSummary(cj.schedule, t)}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{scheduleSummary(cj.schedule, t, config?.timezone)}</span>
                 </span>
                 {lastRunState && (
                   <Badge status={CRON_RUN_STATUS[lastRunState] || 'idle'}>{lastRunState}</Badge>
@@ -1861,7 +1870,7 @@ export function CronSubPanel() {
                     size="icon-sm"
                     aria-label={t('launcher.trigger.deleteTitle')}
                     disabled={op?.pending}
-                    onClick={() => operate(cj.id, () => api.del(`/triggers/${cj.id}`))}
+                    onClick={async () => { if (await confirmDelete(t, cj.name)) operate(cj.id, () => api.del(`/triggers/${cj.id}`)); }}
                     className="ms-auto hover:text-destructive"
                   >
                     <X />
@@ -2136,7 +2145,7 @@ function TriggerTab() {
                 variant="ghost"
                 size="icon-sm"
                 aria-label={t('launcher.trigger.deleteTitle')}
-                onClick={() => api.del(`/triggers/${trg.id}`).catch(() => {})}
+                onClick={async () => { if (await confirmDelete(t, trg.name)) api.del(`/triggers/${trg.id}`).catch(toastError); }}
                 className="hover:text-destructive"
               >
                 <X />

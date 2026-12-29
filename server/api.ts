@@ -5491,6 +5491,7 @@ export async function handle(
         ...pub,
         effectiveDefaultEngine: defaultEngine(), // what a new session really gets: a host with only Codex connected defaults to Codex
         version: VERSION,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, // cron expressions run by this clock
         auth: { ...authCfg, oidc: authCfg?.oidc ? oidcPub : undefined },
         ...auth.publicInfo(),
         screen: { ...screenPub, hasVncPassword: !!vncPassword },

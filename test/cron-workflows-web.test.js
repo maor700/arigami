@@ -3,6 +3,7 @@ import { test, expect, beforeAll, afterAll, afterEach } from 'bun:test';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { onceText, onceValue } from '../web/src/lib/hostZone.js';
 import { isolate } from './_isolate.js';
 isolate();
 const rootPath = path.resolve(import.meta.dir, '..');
@@ -22,7 +23,7 @@ if (process.env.CRON_WORKFLOWS_WEB_CHILD !== '1') {
     expect(result.status).toBe(0);
   }, 35_000);
 } else {
-let React, act, createRoot, CronSubPanel, TriggerLogModal, store, originalStore, root, container, w;
+let resolveConfirm, React, act, createRoot, CronSubPanel, TriggerLogModal, store, originalStore, root, container, w;
 let response, calls = [], poll;
 const job = { id: 'trig_test', type: 'cron', name: 'Regression job', enabled: true,
   schedule: { kind: 'cron', value: '5/15 * * * *' }, sessionMode: 'isolated',
@@ -58,6 +59,7 @@ beforeAll(async () => {
   ({ createRoot } = await import(path.join(rootPath, 'web/node_modules/react-dom/client.js')));
   ({ CronSubPanel, TriggerLogModal } = await import('../web/src/components/Launcher.jsx'));
   store = await import('../web/src/lib/store.js');
+  ({ resolveConfirm } = await import('../web/src/lib/confirm.js'));
   originalStore = { triggers: store.getState().triggers, sessions: store.getState().sessions };
 });
 afterEach(async () => {
@@ -89,7 +91,7 @@ test('schedule kinds retain separate inputs and existing mode offers session tit
   const kind = container.querySelector('select');
   expect(container.querySelector('input[placeholder="0 9 * * 1-5"]').value).toBe('0 9 * * *');
   await select(kind, 'at');
-  expect(container.querySelector('input[placeholder="2026-09-01T09:00:00"]').value).toBe('');
+  expect(container.querySelector('input[type="datetime-local"]').value).toBe('');
   await select(kind, 'interval');
   expect(container.querySelector('input[placeholder="30m"]').value).toBe('30m');
   await select(kind, 'cron');
@@ -129,6 +131,33 @@ test('log failures show retry, recovered details, stale timestamp, and terminal 
   expect(calls.length).toBe(count);
 });
 
+test('a refused delete keeps the task', async () => {
+  await mount(CronSubPanel);
+  await act(async () => container.querySelector('button[aria-label="Delete trigger"]').click());
+  await act(async () => resolveConfirm(false));
+  expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+});
+
+test('a cron expression says which clock it runs by, when the host has another one', async () => {
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const other = here === 'Asia/Tokyo' ? 'America/Lima' : 'Asia/Tokyo';
+  store.getState().config = { timezone: other };
+  await mount(CronSubPanel);
+  expect(container.querySelector('[data-host-zone]').textContent).toContain(other);
+  await act(async () => root.unmount());
+  store.getState().config = { timezone: here };
+  await mount(CronSubPanel);
+  expect(container.querySelector('[data-host-zone]')).toBeNull();
+  store.getState().config = null;
+});
+
+test('a one-time schedule is sent with an offset, and one without an offset is not converted', () => {
+  expect(onceValue('2026-12-30T09:00')).toBe(new Date(2026, 11, 30, 9).toISOString());
+  const other = Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Tokyo' ? 'America/Lima' : 'Asia/Tokyo';
+  expect(onceText('2026-12-30T09:00', other)).toBe(`2026-12-30 09:00 (${other})`);
+  expect(onceText('2026-12-30T09:00:00.000Z', other)).not.toContain(other);
+});
+
 for (const action of ['run', 'toggle', 'delete']) test(`failed ${action} is visible and retry reissues the operation`, async () => {
   response = { status: 500, body: { error: 'operation unavailable' } };
   await mount(CronSubPanel);
@@ -138,6 +167,10 @@ for (const action of ['run', 'toggle', 'delete']) test(`failed ${action} is visi
     : buttons.find((b) => b.getAttribute('aria-label') === 'Delete trigger');
   expect(button).toBeTruthy();
   await act(async () => button.click());
+  if (action === 'delete') {
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false); // it asks first
+    await act(async () => resolveConfirm(true));
+  }
   expect(container.querySelector('[role="alert"]').textContent).toContain('operation unavailable');
   const previous = calls.at(-1);
   response = { status: 200, body: { ok: true } };
