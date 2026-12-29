@@ -686,6 +686,8 @@ Conversations, accounts and work folders are in `~/.arigami-desktop`
 uninstall keeps them too, with one exception: the Windows `-setup.exe`
 uninstaller deletes the folder when "Delete the application data" is ticked and
 the person confirms one more question. The `.msi`, macOS and Linux never delete it.
+Removing the `.deb` or `.rpm` closes the app and prints where the folder is. Claude Code
+and Codex also stay (`~/.local/share/claude`, `~/.codex`), because other programs can use them.
 
 ### What was proven (Linux, full Tauri build+run, done live in this session)
 

@@ -31,13 +31,15 @@
         "depends": [
           "curl",
           "git"
-        ]
+        ],
+        "preRemoveScript": "linux/preremove.sh"
       },
       "rpm": {
         "depends": [
           "curl",
           "git"
-        ]
+        ],
+        "preRemoveScript": "linux/preremove.sh"
       }
     },
     "macOS": {
