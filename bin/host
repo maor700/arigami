@@ -169,7 +169,9 @@ start() {
   mkdir -p "$LOGDIR" "$DIR"
   command -v bun >/dev/null 2>&1 || { rl "bun is not installed: https://bun.sh/docs/installation"; return 1; }
   load_env
-  nohup bun "$ROOT/server/index.ts" >>"$LOG" 2>>"$ERRLOG" </dev/null &
+  # The server handles SIGHUP itself, so nohup alone does not keep it when the terminal closes.
+  detach=""; command -v setsid >/dev/null 2>&1 && detach=setsid
+  $detach nohup bun "$ROOT/server/index.ts" >>"$LOG" 2>>"$ERRLOG" </dev/null &
   pid=$!
   echo "$pid" >"$PIDFILE"
   i=0

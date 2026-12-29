@@ -88,3 +88,13 @@ test('macOS: the launchd agent starts `bin/host run`, which loads $ARIGAMI_DIR/e
   expect(plist).toContain(`<key>ARIGAMI_DIR</key><string>${p.dir}</string>`);
   expect(plist).not.toContain('not-a-real-token');
 });
+
+test('start puts the host in its own session, so a closed terminal does not stop it', () => {
+  const p = pc();
+  fs.rmSync(path.join(p.home, '.bun/bin/bun'));
+  fs.writeFileSync(path.join(p.home, '.bun/bin/bun'), '#!/bin/bash\necho "$$ $(ps -o sid= -p $$)" >"$HOME/ids"\n', { mode: 0o755 });
+  p.run(['start']);
+  const [pid, sid] = fs.readFileSync(path.join(p.home, 'ids'), 'utf8').trim().split(/\s+/);
+  expect(sid).toBe(pid);
+  expect(fs.readFileSync(path.join(p.dir, 'host.pid'), 'utf8').trim()).toBe(pid);
+});
