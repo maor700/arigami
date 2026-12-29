@@ -39,6 +39,10 @@
           "git"
         ]
       }
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
     }
   }
 }
