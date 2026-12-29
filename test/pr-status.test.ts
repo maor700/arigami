@@ -331,7 +331,7 @@ test('many calls in one turn give six reads and the one at its end, and the next
     emit({ together, turn, end, next: reads() });
   `);
   expect(o).toEqual({ together: [1, 1], turn: 6, end: 7, next: 8 });
-});
+}, 20_000); // its own waits take about 5 s, the default limit
 
 // ---- the pull request that is found by the branch --------------------------------------------------------------------------
 
