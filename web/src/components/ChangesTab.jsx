@@ -26,7 +26,7 @@ import {
   Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription,
 } from './ui/index.js';
 import { useIsDesktop } from '../lib/useMedia.js';
-import { useT } from '../lib/i18n.js';
+import { useT, withoutIsolates } from '../lib/i18n.js';
 import BidiText from './BidiText.jsx';
 import { fmtDateTime } from '../lib/time.js';
 
@@ -464,6 +464,9 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   const [fileComposer, setFileComposer] = useState(false);
   const [listOpen, setListOpen] = useState(false); // mobile: file/feature list sheet
   const [fullscreen, setFullscreen] = useState(false); // mobile: file diff as a full-screen overlay
+  const reviewAt = session.metadata?.review?.at || '';
+  const [commitAskedFor, setCommitAskedFor] = useState(null);
+  const commitAsked = commitAskedFor === reviewAt;
   const [changesMode, setChangesMode] = useState(() => defaultChangesMode(session)); // 'work' | 'uncommitted' | 'pr'
   // A review session queued from a PR learns it is one a moment after it starts (its first
   // act is to stamp metadata.pr): follow that ONCE, unless the human already picked a mode.
@@ -939,6 +942,11 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   const mergeReady = !!reviewStatus?.offer?.show && !session.metadata?.merged;
   const mergeStrip = session.metadata?.review?.state === 'approved' && !session.metadata?.merged && !!(reviewStatus?.offer?.show || reviewStatus?.offer?.reason);
   const md = session.metadata || {};
+  const uncommitted = changesMode === 'uncommitted' ? files.length : files.filter((f) => f.uncommitted).length;
+  const commitStep = !!approvalInfo?.approved && approvalInfo.mode === 'local' && !md.branch && uncommitted > 0;
+  const askCommit = () => api.post(`/sessions/${session.id}/message`, { text: withoutIsolates(t('chat.commitPrompt')) })
+    .then(() => { setCommitAskedFor(reviewAt); toastSuccess(t('chat.commitAsked')); })
+    .catch((e) => toastError(String(e?.message || e).replace(/^HTTP \d+ — /, '')));
   const pillShown = !!(md.merged || ((md.review?.state === 'approved' || md.review?.state === 'changes-requested') && md.branch));
   const hasMeta = desktop ? !!(data?.branch || files.length > 0 || expl || outdated || pillShown) : !!(outdated || pillShown);
 
@@ -1131,6 +1139,12 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
       {mergeStrip && (
         <div className="shrink-0 border-b border-border bg-card/60 px-3 py-1" data-merge-strip="">
           <MergePanel session={session} dense status={reviewStatus} onRefresh={refreshReviewStatus} />
+        </div>
+      )}
+      {commitStep && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card/60 px-3 py-1.5 text-sm text-foreground" data-commit-step="">
+          <span className="min-w-0 flex-1 basis-52">{t('chat.commitStep')}</span>
+          <Button variant="outline" size="sm" disabled={commitAsked} onClick={askCommit}>{commitAsked ? t('chat.commitAsked') : t('chat.commitAsk')}</Button>
         </div>
       )}
       {noWorktree ? (
