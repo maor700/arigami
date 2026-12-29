@@ -2971,7 +2971,9 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     if (enable) { try { await desktops.ensureGlobalDesktop(); } catch (e) { out = { warning: (e as Error).message }; } }
   } else if (capability === 'remote') {
     const remote: any = await import('./remote.js');
-    out = { remote: remote.setRemote(body?.enable !== false) };
+    const r = remote.setRemote(body?.enable !== false);
+    if (!r.ok) throw new Error(r.error);
+    out = { remote: r, detail: r.httpsUrl || '' };
   } else if (capability === 'telemetry') {
     const tm = await import('./telemetry.js');
     out = { telemetry: tm.setEnabled(body?.enable !== false) };

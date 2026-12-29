@@ -12,6 +12,7 @@ export default function ToggleStep({ capability, enabled = false, detail = '', p
   const t = useT();
   const fam = capFamily(capability);
   const [on, setOn] = useState(!!enabled);
+  const [address, setAddress] = useState('');
   const { busy, err, run } = useAction();
 
   const decide = (next) =>
@@ -25,6 +26,7 @@ export default function ToggleStep({ capability, enabled = false, detail = '', p
         if (r && r.ok === false) throw new Error(r.error || r.reason || 'failed');
       }
       setOn(next);
+      setAddress((next && (r?.remote?.httpsUrl || r?.httpsUrl)) || '');
       onDone?.({ enabled: next, ...(r && typeof r === 'object' ? r : {}) });
     });
 
@@ -34,6 +36,7 @@ export default function ToggleStep({ capability, enabled = false, detail = '', p
       <p className="text-sm leading-relaxed text-fgdim">{t(bodyKey)}</p>
       {detail && <div dir="ltr" className="text-start font-mono text-xs text-fgdim">{detail}</div>}
       {on && <OkLine>{t('setup.toggle.on')}</OkLine>}
+      {on && address && <a dir="ltr" href={address} target="_blank" rel="noreferrer" className="text-start font-mono text-xs break-all text-fg underline">{address}</a>}
       {!pinned && (
         <div className="flex flex-wrap gap-2">
           <button type="button" className={on ? BTN2 : BTN} disabled={busy || on} onClick={() => decide(true)}>{t('setup.toggle.enable')}</button>
