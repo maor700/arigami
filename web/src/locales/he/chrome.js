@@ -3,6 +3,7 @@ export const strings = {
   'chrome.conn.connecting': 'מתחבר למארח…',
   'chrome.conn.offline': 'המארח לא זמין — מנסה שוב',
   'chrome.conn.reconnecting': 'מתחבר מחדש…',
+  'chrome.conn.noAnswer': 'אין חיבור ל-Arigami, וייתכן שהפעולה לא בוצעה. אפשר לנסות שוב עוד רגע.',
 
   // App — top bar
   'chrome.topbar.brain': 'מוח',

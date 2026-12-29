@@ -28,6 +28,9 @@ export function budgetText(b) {
   });
 }
 
+// What `fetch` throws in Chrome, Firefox and Safari when no answer came back.
+const NO_ANSWER = /^(failed to fetch$|networkerror when attempting|load failed$)/i;
+
 /** Anything thrown by `api.*` (or a plain string) → the message to show. */
 export function errText(e) {
   if (!e) return '';
@@ -35,5 +38,6 @@ export function errText(e) {
   const body = e.body;
   if (body && typeof body === 'object' && body.budget) return budgetText(body.budget);
   if (body && typeof body.error === 'string' && body.error) return body.error;
+  if (NO_ANSWER.test(e.message)) return t('chrome.conn.noAnswer');
   return e.message || String(e);
 }

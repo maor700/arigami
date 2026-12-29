@@ -3,6 +3,7 @@ export const strings = {
   'chrome.conn.connecting': 'connecting to host…',
   'chrome.conn.offline': 'host offline — retrying',
   'chrome.conn.reconnecting': 'reconnecting…',
+  'chrome.conn.noAnswer': 'No connection to Arigami, so this may not have gone through. Try again in a moment.',
 
   // App — top bar
   'chrome.topbar.brain': 'Brain',

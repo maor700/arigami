@@ -24,6 +24,7 @@ import { EngineToggle } from './components/EngineToggle.jsx';
 import { parseHash, parseLocation, routeFromState, sessionFromSearch } from './lib/route.js';
 import VoiceHUD from './components/VoiceHUD.jsx';
 import { installReadAloud } from './lib/speak.js';
+import ConnState from './components/ConnState.jsx';
 import Toaster from './components/Toaster.jsx';
 import Login from './components/Login.jsx';
 import ConfirmHost from './components/ConfirmHost.jsx';
@@ -320,7 +321,7 @@ function Cockpit() {
   // NOTE: this can't be an early `return` here — every hook below still has
   // to run on every render (Rules of Hooks), so the branch happens at the
   // bottom, right before the final JSX return.
-  const { sessions, chats, chatLoaded, conn, reconnecting, syncing, config, pending } = storeState;
+  const { sessions, chats, chatLoaded, conn, config, pending } = storeState;
   const prefs = usePrefs();
   // Seed each view flag from the URL hash so a deep link / refresh lands on the
   // right page. The two sync effects below keep hash ↔ state aligned thereafter.
@@ -1115,17 +1116,12 @@ function Cockpit() {
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
               {topBarTitle}
             </span>
+            <ConnState className="shrink-0" />
           </div>
         )}
-        {(conn !== 'open' || syncing) && (
-          <div className="absolute top-2 end-3 z-40 inline-flex items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-xs text-muted-foreground shadow-pop" data-conn-state={conn !== 'open' ? conn : 'syncing'}>
-            <span className={`size-1.5 rounded-full ${conn === 'open' ? 'bg-warn' : 'bg-err'}`} aria-hidden="true" />
-            {/* CHATWS: once the link was up, both the retry wait and the attempt read
-                "reconnecting…" — "host offline" is misleading when it is the PHONE
-                that lost its network. RESUME: the screen under it is the cached one;
-                the pill stays until the replay + the open chat's gap have landed. */}
-            {reconnecting || syncing ? t('chrome.conn.reconnecting') : conn === 'connecting' ? t('chrome.conn.connecting') : t('chrome.conn.offline')}
-          </div>
+        {/* a header that is on screen shows it itself; without one it floats, and never takes a tap */}
+        {!sessionIsMain && (mainHasHamburger || isDesktop) && (
+          <ConnState className="pointer-events-none absolute start-1/2 top-2 z-40 -translate-x-1/2 rounded-md border border-border bg-popover px-2 py-1 shadow-pop rtl:translate-x-1/2" />
         )}
         {/* The keep-alive pool: the visible session plus the last few visited,
             hidden. It renders under every view (settings, launcher…) so coming
