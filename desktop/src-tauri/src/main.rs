@@ -155,19 +155,22 @@ fn port_memo_path(app: &AppHandle) -> PathBuf {
 /// End a server that an earlier run of this app left behind (the app crashed, or the task manager ended it).
 /// It still holds the port and this directory, so a new server would share the data with it.
 ///
-/// Two facts prove that it is ours to end: only this app gives a server an instance id, and the
-/// single-instance plugin guarantees that no other copy of this app is alive.
+/// On Unix that server watches its parent and ends by itself, so waiting is enough.
 fn end_leftover_server(app: &AppHandle) {
     let info = std::fs::read_to_string(arigami_dir(app).join("run").join("host.json")).unwrap_or_default();
     let Some((pid, port)) = leftover_server(&info) else { return };
+    #[cfg(windows)]
     terminate(pid);
-    let deadline = Instant::now() + Duration::from_secs(8);
+    #[cfg(unix)]
+    let _ = pid;
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 8 } else { 4 });
     while port_occupied(port) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 /// (pid, port) of the server that run/host.json names, when a desktop app started it and it still answers.
+/// The file can be old and the port can belong to another person's server, so the server must confirm the pid.
 fn leftover_server(host_json: &str) -> Option<(u32, u16)> {
     let info: serde_json::Value = serde_json::from_str(host_json).ok()?;
     let pid = u32::try_from(info.get("pid")?.as_u64()?).ok()?;
@@ -179,7 +182,8 @@ fn leftover_server(host_json: &str) -> Option<(u32, u16)> {
     let json = body.get(body.find('{')?..=body.rfind('}')?)?;
     let config: serde_json::Value = serde_json::from_str(json).ok()?;
     let theirs = config.get("instanceId")?.as_str()?;
-    (code == 200 && !theirs.is_empty() && theirs != instance_id()).then_some((pid, port))
+    let confirmed = config.get("pid")?.as_u64()? == u64::from(pid);
+    (code == 200 && confirmed && !theirs.is_empty() && theirs != instance_id()).then_some((pid, port))
 }
 
 /// Resolve the port ONCE, at startup, while the AppHandle is available.
@@ -887,6 +891,7 @@ fn verify_arigami(origin: &str) -> Result<(), String> {
             "6",
             &format!("{origin}/__api/config"),
         ]);
+        clean_env(&mut c);
         #[cfg(windows)]
         c.creation_flags(CREATE_NO_WINDOW);
         let out = c
@@ -2200,8 +2205,11 @@ mod tests {
     #[test]
     fn leftover_server_is_only_one_that_a_desktop_app_started() {
         let host_json = |origin: &str| format!("{{\"pid\":4242,\"port\":{}}}", origin.rsplit(':').next().unwrap());
-        let theirs = serve_once("200 OK", "2e\r\n{\"version\":\"1\",\"instanceId\":\"an-earlier-run\"}\r\n0\r\n\r\n");
+        let theirs = serve_once("200 OK", "39\r\n{\"version\":\"1\",\"instanceId\":\"an-earlier-run\",\"pid\":4242}\r\n0\r\n\r\n");
         assert_eq!(leftover_server(&host_json(&theirs)).map(|(pid, _)| pid), Some(4242));
+
+        let another = serve_once("200 OK", "{\"version\":\"1\",\"instanceId\":\"another-person\",\"pid\":77}");
+        assert_eq!(leftover_server(&host_json(&another)), None, "the file is old and its pid can belong to any program now");
 
         let by_hand = serve_once("200 OK", "{\"version\":\"1\",\"instanceId\":null}");
         assert_eq!(leftover_server(&host_json(&by_hand)), None, "a server started by hand is not ours to end");

@@ -729,9 +729,7 @@ process.on('SIGHUP', shutdown);
 // macOS. Nothing on the shell's side can cover SIGKILL, so watch from here:
 // ppid changing (to 1, or to anything else) means the parent is gone.
 //
-// Unix only. Windows has no reparent-to-1 convention; there the answer is the
-// job object in lib/children.ts, and it is not applied to the shell yet (see
-// docs/DESKTOP.md, "Windows quit is a real gap").
+// Unix only. Windows has no reparent-to-1 convention; there the shell puts us in a job object that ends with it.
 // `bornUnder === 1` means there is no parent to lose — we were started
 // detached, or adopted before this line ran. Reparenting is the only signal
 // available here, so with nothing to reparent FROM the watch cannot tell

@@ -101,3 +101,16 @@ test('installView: an install that nobody clicked for shows as done', () => {
   expect(states('')).toEqual(['done', 'done']);
   expect(states(path.join(home, 'no-such-codex'))).toEqual(['done', 'idle']);
 });
+
+test.skipIf(process.platform === 'win32')('at the timeout the whole installer ends, not only its shell', async () => {
+  const home = tmpDir('arigami-ei-slow-'), bin = path.join(home, 'bin'), late = path.join(home, 'late');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'curl'), `#!/bin/sh\necho 'sleep 2; echo done > ${late}'\n`, { mode: 0o755 });
+  const r = runInChild(
+    "const ei=await import('./server/lib/engine-install.ts');const r=await ei.runInstaller('claude',700);await Bun.sleep(2500);emit(r.timedOut);",
+    { ARIGAMI_DIR: tmpDir('arigami-ei-'), HOME: home, PATH: `${bin}:${process.env.PATH}` }
+  );
+  if (!r.ok) throw new Error(r.error);
+  expect(r.out[0]).toBe(true);
+  expect(fs.existsSync(late)).toBe(false);
+}, 20_000);

@@ -2,13 +2,15 @@
 // ~/.local (the persistent volume; ~/.local/bin is first on PATH in the image), always the latest release, and then
 // update in place through their normal update channel.
 //   claude — at first boot when missing (it is the default engine): claude-update.js runs the native installer.
-//   codex  — lazily, the first time a Codex account is added: `npm i -g --prefix ~/.local @openai/codex@latest`.
+//   codex  — lazily, the first time a Codex account is added: `npm i -g --prefix ~/.local @openai/codex@latest`, or the
+//            vendor's installer where there is no npm, and on Windows.
 // Outside a container nothing is installed behind the user's back unless ARIGAMI_<ENGINE>_AUTOINSTALL=1;
 // =0 turns it off everywhere. A person's click on "Install" (installEngine) always may.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { which, extraBinDirs, HOME, isWin } from './platform.js';
+import { killTree } from './children.js';
 
 export type Engine = 'claude' | 'codex';
 
@@ -65,12 +67,24 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 
 export interface RunResult { code: number; output: string; timedOut?: boolean; error?: string | null }
 
+const MAX_OUTPUT = 64 * 1024;
+
 function run(cmd: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, CI: '1', NO_COLOR: '1', ...env } }, (err, stdout, stderr) => {
-      const output = `${stdout || ''}${stderr ? `\n${stderr}` : ''}`.trim();
-      resolve({ code: err ? (typeof (err as any).code === 'number' ? (err as any).code : 1) : 0, timedOut: !!(err as any)?.killed, output, error: err ? err.message : null });
-    });
+    // The installer is a tree of processes. In a group of its own all of it ends at the timeout, so a second try never runs beside the first.
+    const child = spawn(cmd, args, { detached: !isWin, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: '1', NO_COLOR: '1', ...env } });
+    let output = '', timedOut = false;
+    const add = (chunk: Buffer) => { output = (output + chunk).slice(-MAX_OUTPUT); };
+    child.stdout.on('data', add);
+    child.stderr.on('data', add);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (isWin) killTree(child.pid);
+      else try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already gone */ }
+    }, timeoutMs);
+    const done = (code: number, error: string | null) => { clearTimeout(timer); resolve({ code, timedOut, output: output.trim(), error }); };
+    child.on('error', (e) => done(1, e.message));
+    child.on('close', (code) => done(code ?? 1, code === 0 ? null : timedOut ? 'timed out' : `exit ${code}`));
   });
 }
 
