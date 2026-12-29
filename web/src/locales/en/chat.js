@@ -275,6 +275,7 @@ export const strings = {
 
   // --- DiffView ---
   'chat.addCommentLine': 'Add a comment on this line',
+  'chat.tapLineNumber': 'Tap a line number to add a comment.',
   'chat.commentOnLine': 'Comment on {label}…',
   'chat.selectFileDiff': 'Select a file to view its diff.',
   'chat.binaryNoDiff': 'Binary file — no text diff.',

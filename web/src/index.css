@@ -778,6 +778,10 @@ body {
 }
 .md-light table {
   border-collapse: collapse;
+  /* its own scroll box: the page around it can run the other way, and would open it on the last column */
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   margin: 0.6em 0;
   margin-inline-end: auto; /* sits on its OWN start edge (its dir comes from its text), not the app's */
 }

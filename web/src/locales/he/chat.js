@@ -275,6 +275,7 @@ export const strings = {
 
   // --- DiffView ---
   'chat.addCommentLine': 'הוסף תגובה על שורה זו',
+  'chat.tapLineNumber': 'נגיעה במספר שורה מוסיפה הערה.',
   'chat.commentOnLine': 'הגב על {label}…',
   'chat.selectFileDiff': 'בחר קובץ כדי לצפות ב-diff שלו.',
   'chat.binaryNoDiff': 'קובץ בינארי — אין diff טקסטואלי.',
