@@ -149,6 +149,7 @@ const isLocalPath = (source: string): boolean =>
 // a copied local source keeps its .git too, but tolerate a non-git folder by
 // also accepting a non-empty dir.
 export function repoPresent(r: RepoEntry): boolean {
+  if (jobFor(r.name, 'clone')?.state === 'running') return false; // git makes the folder first and fills it after
   const dir = repoDir(r);
   if (fs.existsSync(path.join(dir, '.git'))) return true;
   if (isLocalPath(r.source)) {
@@ -587,6 +588,11 @@ export function repoStatus(stored: RepoEntry): RepoStatus {
 
 export const repoStatuses = (): RepoStatus[] => listRepos().map(repoStatus);
 
+const sameSource = (a: string, b: string): boolean => {
+  const key = (s: string) => (isLocalPath(s) ? path.resolve(tilde(s)) : gitUrl(s).replace(/\.git$/, '').replace(/\/+$/, '').toLowerCase());
+  return key(a) === key(b);
+};
+
 /**
  * "Add" for a name that may already be registered: never an error. New ⇒ registered; registered but not on disk ⇒
  * the clone is (re)started; already on disk ⇒ nothing to do (`existing` + state 'cloned').
@@ -599,9 +605,16 @@ export function addOrClone(entry: RepoEntry): RepoStatus & { existing: boolean; 
     return { ...repoStatus(entry), existing: false };
   }
   let st = repoStatus(existing);
+  let repo = existing;
+  if (!sameSource(existing.source, entry.source)) {
+    if (st.present || st.state === 'cloning') throw new Error(`the name "${entry.name}" is already used for ${existing.source} — choose another name`);
+    saveRepo(entry.name, { source: entry.source, branch: entry.branch }); // it never arrived from the old source
+    repo = getRepo(entry.name)!;
+    st = repoStatus(repo);
+  }
   if (st.present) return { ...st, existing: true };
   const clone = st.state === 'cloning' ? { started: false, state: 'running' as JobState } : cloneRepo(entry.name);
-  st = repoStatus(existing);
+  st = repoStatus(repo);
   return { ...st, existing: true, clone };
 }
 
@@ -798,6 +811,16 @@ function envFilePresent(r: RepoEntry): boolean {
   return fs.existsSync(path.join(dir, glob));
 }
 
+/** A package.json that names no packages: the installer makes no node_modules for it. */
+const nothingToInstall = (dir: string): boolean => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return !pkg.workspaces && ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].every((k) => !Object.keys(pkg[k] || {}).length);
+  } catch {
+    return false;
+  }
+};
+
 const depsPresent = (r: RepoEntry): boolean => {
   // No install step (no lockfile / no package.json / non-code repo) → nothing to
   // install, so the step is trivially satisfied (never a stuck "missing").
@@ -807,7 +830,7 @@ const depsPresent = (r: RepoEntry): boolean => {
   // JS toolchains have a reliable marker (node_modules). For others we can't
   // cheaply probe in P1, so don't block on them once cloned.
   if (['bun', 'pnpm', 'yarn', 'npm'].includes(pm || ''))
-    return fs.existsSync(path.join(dir, 'node_modules'));
+    return fs.existsSync(path.join(dir, 'node_modules')) || nothingToInstall(dir);
   return true;
 };
 
