@@ -86,11 +86,17 @@ test('a connected engine turns its card green and does not hide the other one', 
   expect(html).toContain('Connect Gemini');
 });
 
-test('a missing CLI shows the install line for that engine only', () => {
+test('a missing CLI shows one Install button and no sign-in steps, for that engine only', () => {
+  for (const [lang, install] of [['en', 'Install Claude Code'], ['he', 'התקנת Claude Code']]) {
+    prefs.setPrefs({ language: lang });
+    const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: false } }, codex: { ok: false, data: { cli: true } } } }));
+    const claude = html.slice(html.indexOf('data-engine="claude"'), html.indexOf('data-engine="codex"'));
+    expect(claude).toContain(install);
+    expect(claude).not.toContain('<li');
+    expect(html).not.toContain('npm i -g');
+    expect((html.match(/<li/g) || []).length).toBe(6); // Codex and Gemini keep their three steps
+  }
   prefs.setPrefs({ language: 'en' });
-  const html = render(h(EngineConnect, { engines: { claude: { ok: false, data: { cli: false } }, codex: { ok: false, data: { cli: true } } } }));
-  expect(html).toContain('npm i -g @anthropic-ai/claude-code');
-  expect(html).not.toContain('npm i -g @openai/codex');
 });
 
 test('either engine alone satisfies the first-run gate', () => {

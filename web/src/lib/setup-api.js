@@ -89,6 +89,10 @@ export async function overview({ owner = 'global' } = {}) {
   }
 }
 
+/** Installing an engine's CLI on the host: {state:'idle'|'running'|'failed', error, command}. */
+export const engineInstall = (engine) => api.get(`/setup/engines/${engine}/install`);
+export const startEngineInstall = (engine) => api.post(`/setup/engines/${engine}/install`, {});
+
 // Manual connect for one capability. `payload` depends on manual.kind:
 //   token   {token}            oauth  {action:'start'|'code'|'device', id?, code?}
 //   qr      {}                 toggle {enable}      repo {entry}      takeover {email?}

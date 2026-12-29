@@ -510,7 +510,7 @@ function staticCapabilities(p: CapabilityProbes, owner: Owner = GLOBAL_OWNER): C
       provider: 'local',
       check: () => {
         const c = p.claude();
-        if (!c.cli) return { ok: false, detail: 'Claude Code CLI not found on PATH — install it first (npm i -g @anthropic-ai/claude-code)', data: { cli: false } };
+        if (!c.cli) return { ok: false, detail: 'Claude Code is not installed yet — press Install on the Claude card', data: { cli: false } };
         return c.authed ? { ok: true, detail: 'signed in', data: { cli: true } } : { ok: false, detail: 'sign in with Claude (PKCE) or paste a token', data: { cli: true } };
       },
       manual: {
@@ -530,7 +530,7 @@ function staticCapabilities(p: CapabilityProbes, owner: Owner = GLOBAL_OWNER): C
       provider: 'local',
       check: () => {
         const c = p.codex();
-        if (!c.cli) return { ok: false, detail: 'Codex CLI not found on PATH — install it first (npm i -g @openai/codex)', data: { cli: false } };
+        if (!c.cli) return { ok: false, detail: 'Codex is not installed yet — press Install on the Codex card', data: { cli: false } };
         return c.authed ? { ok: true, detail: 'signed in', data: { cli: true } } : { ok: false, detail: 'sign in with ChatGPT or paste an OpenAI API key', data: { cli: true } };
       },
       manual: {

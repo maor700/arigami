@@ -84,6 +84,7 @@ export function extraBinDirs(): string[] {
         path.join(HOME, '.local', 'bin'),
         path.join(HOME, '.bun', 'bin'),
         path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm'),
+        path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'Programs', 'OpenAI', 'Codex', 'bin'),
         'C:\\Program Files\\nodejs',
         'C:\\Program Files\\Git\\cmd',
         'C:\\Program Files\\GitHub CLI',

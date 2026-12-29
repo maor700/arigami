@@ -4923,6 +4923,13 @@ export async function handle(
         return json(res, 'ok' in r ? { ...r, status: await caps.statusOf(cap, probes, owner) } : r);
       }
       if (rest === 'identity' && m === 'GET') return json(res, { identity: caps.readIdentity(qOwner), owner: qOwner });
+      const inst = /^engines\/(claude|codex)\/install$/.exec(rest);
+      if (inst && (m === 'GET' || m === 'POST')) {
+        if (m === 'POST' && !mayAct) return json(res, { error: 'admin only' }, 403);
+        const ei = await import('./lib/engine-install.js');
+        const engine = inst[1] as import('./lib/engine-install.js').Engine;
+        return json(res, m === 'POST' ? await ei.installEngine(engine) : await ei.installView(engine));
+      }
       // DELETE /__api/setup/:capability — disconnect (identity or a provider) + audit.
       if (m === 'DELETE' && rest && !rest.includes('/')) {
         if (!mayAct) return json(res, { error: 'admin only' }, 403);
