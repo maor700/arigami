@@ -76,6 +76,7 @@ function AddTabForm({ sessionId, onClose }) {
     let host;
     try {
       host = new URL(target).host;
+      if (host.includes('%')) throw new Error('Chrome escapes a space in the host name instead of refusing it');
     } catch {
       setError(t('rail.badUrl'));
       return;
