@@ -671,8 +671,9 @@ function envOverrides(): Partial<Config> {
   if (E.ARIGAMI_CODEX_APPROVALS) o.codexApprovals = E.ARIGAMI_CODEX_APPROVALS as Config['codexApprovals'];
   const sup: Partial<SupervisorConfig> = {};
   if (E.ARIGAMI_BRIEF) o.brief = { ...(o.brief || DEFAULTS.brief), enabled: /^(1|true|yes|on)$/i.test(E.ARIGAMI_BRIEF) };
-  if (E.ARIGAMI_SUPERVISOR != null && E.ARIGAMI_SUPERVISOR !== '')
-    sup.enabled = /^(1|true|yes|on)$/i.test(E.ARIGAMI_SUPERVISOR);
+  // The service units put the name of the process manager in the same variable (host-control.ts detectManager), which is no switch.
+  if (/^(1|true|yes|on|0|false|no|off)$/i.test(E.ARIGAMI_SUPERVISOR || ''))
+    sup.enabled = /^(1|true|yes|on)$/i.test(E.ARIGAMI_SUPERVISOR!);
   if (num(E.ARIGAMI_SUPERVISOR_TICK_SEC)) sup.tickSec = num(E.ARIGAMI_SUPERVISOR_TICK_SEC)!;
   if (num(E.ARIGAMI_SUPERVISOR_STALL_MIN)) sup.stallMin = num(E.ARIGAMI_SUPERVISOR_STALL_MIN)!;
   if (num(E.ARIGAMI_SUPERVISOR_REPORT_GRACE_MIN)) sup.reportGraceMin = num(E.ARIGAMI_SUPERVISOR_REPORT_GRACE_MIN)!;
