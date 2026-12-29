@@ -175,7 +175,9 @@ async function installDeps(dir: string): Promise<DepInstallResult> {
     const r = await sandboxRun(dir, ['bun', 'install', '--frozen-lockfile'], { timeoutMs: 300_000, needsNet: true });
     if (r) return r.code === 0 ? { ran: true, ok: true } : { ran: true, ok: false, error: r.err.trim() || `bun install failed (${r.code})` };
   }
-  const proc = Bun.spawn(['bun', 'install', '--frozen-lockfile'], {
+  const bun = Bun.which('bun');
+  if (!bun) return { ran: true, ok: false, error: 'bun is not installed' };
+  const proc = Bun.spawn([bun, 'install', '--frozen-lockfile'], {
     cwd: dir,
     stdout: 'pipe',
     stderr: 'pipe',
