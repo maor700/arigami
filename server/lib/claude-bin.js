@@ -11,7 +11,7 @@
 // missing from the picker while `claude --version` in a shell already had it.
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWin, which, extraBinDirs } from './platform.js';
+import { isWin, which, extraBinDirs, unshim } from './platform.js';
 
 // How often a call may re-resolve (a few statSyncs; the login-shell fallback is
 // cached separately, see below). env: tests only.
@@ -48,7 +48,8 @@ function fromLoginShell() {
 function onDisk() {
   if (OVERRIDE && fs.existsSync(OVERRIDE)) return OVERRIDE;
   // which() honours PATHEXT, so this finds claude.exe / claude.cmd on Windows.
-  return which('claude', EXTRA_BINS);
+  const found = which('claude', EXTRA_BINS);
+  return found && unshim(found);
 }
 const there = (bin) => path.isAbsolute(bin) && fs.existsSync(bin);
 
