@@ -497,6 +497,8 @@ const db: {
 // human's sessions are still in that file, intact, for the newer build.
 let refusedTooNew = false;
 
+export const interruptedAtBoot: string[] = [];
+
 function load(): void {
   // Forward-migrate before the first read. A file already at the current
   // version is not touched; anything older is backed up next to itself first.
@@ -520,6 +522,7 @@ function load(): void {
     db.colorIndex = j.colorIndex || 0;
     for (const f of j.folders || []) db.folders.set(f.id, f);
     for (const s of j.sessions || []) {
+      if (s.claude?.state === 'working' && !s.archived) interruptedAtBoot.push(s.id);
       if (s.claude) s.claude.state = 'idle';
       s.bg = [];
       delete (s as any).changesExplaining;

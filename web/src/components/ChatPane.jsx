@@ -15,6 +15,7 @@ import { hiddenInSimple, isAction, groupHasSubstance } from '../lib/chatMode.js'
 import { agoTime } from '../lib/time.js';
 import { lastSeq } from '../lib/resume.js';
 import { useT, dirOf } from '../lib/i18n.js';
+import { serverText } from '../lib/server-text.js';
 import BidiText from './BidiText.jsx';
 import { prettyInput } from '../lib/pretty-input.js';
 import {
@@ -475,7 +476,7 @@ function ErrorLine({ event }) {
   return (
     <div dir="auto" role="alert" className="my-2 flex items-start gap-2 rounded-md border border-[var(--hb-err-line)] bg-[var(--term-accent-bg)] px-3 py-2 text-[13px] whitespace-pre-wrap text-[var(--term-fg)]">
       <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-err" aria-hidden="true" />
-      <span className="min-w-0">{textOf(event)}</span>
+      <span className="min-w-0">{serverText(textOf(event))}</span>
     </div>
   );
 }

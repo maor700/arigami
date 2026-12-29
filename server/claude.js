@@ -1118,8 +1118,9 @@ function spawnProc(s, resumes) {
     reapSessionOnExit(s.id, `${engine.id} process exited`);
     // a --resume that dies almost immediately usually means the claude session
     // is gone ("No conversation found") → retry once fresh, replaying messages
-    if (p.resume && code !== 0 && (p.fork || Date.now() - p.spawnedAt < 5000) && !p.expectKill) {
-      const rebuilds = !p.resumeLost && (!!sess.claude?.startsFrom || chatRewinds(s.id).length > 0);
+    if (p.resume && code !== 0 && (p.fork || p.lost || Date.now() - p.spawnedAt < 5000) && !p.expectKill) {
+      const earlier = sinceCleared(getChat(s.id, 0)).some((e) => e.kind === 'user' && e.seq < (p.firstSeq ?? Infinity));
+      const rebuilds = !p.resumeLost && (earlier || !!sess.claude?.startsFrom || chatRewinds(s.id).length > 0);
       setClaude(s.id, { sessionId: null, startsFrom: rebuilds ? { uptoSeq: 0 } : null });
       try {
         const np = spawnProc(getSession(s.id), false);
@@ -2004,6 +2005,14 @@ export function lastTurnError(id) {
   return null;
 }
 
+export function noteInterrupted(ids) {
+  for (const id of ids) {
+    const last = getChat(id, 0).at(-1);
+    if (!last || last.kind === 'result' || last.kind === 'error') continue;
+    appendChat(id, { kind: 'error', text: 'The host restarted in the middle of this answer. Send a message to continue.' });
+  }
+}
+
 function tryAutoSwitch(id, text) {
   if (switchingSessions.has(id) || isCodexSession(id) || isGeminiSession(id)) return;
   const s = getSession(id);
@@ -2334,7 +2343,10 @@ function handleEvent(id, j) {
       break;
     }
     case 'result':
-      if (j.is_error && record(id)?.fork && LOST_RE.test((j.errors || []).join(' '))) break; // it exits now, and the close handler starts over
+      if (j.is_error && record(id)?.resume && !record(id).spoke && LOST_RE.test((j.errors || []).join(' '))) {
+        record(id).lost = true; // it exits now, and the close handler starts over
+        break;
+      }
       if (j.session_id) setClaude(id, { sessionId: j.session_id, state: 'idle' });
       else setClaude(id, { state: 'idle' });
       onTurnEnd(id, !!j.is_error, getSession(id)?.engineHelpers || []);

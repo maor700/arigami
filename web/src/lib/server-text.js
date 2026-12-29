@@ -10,6 +10,17 @@ const RULES = [
   [/^screen disabled/i, 'server.desktopOff'],
   [/skipped by the human/i, 'server.skippedByHuman'],
   [/state mismatch/i, 'server.stateMismatch'],
+  [/^no pairing code issued/i, 'server.noPairingCode'],
+  [/^wrong pairing code/i, 'server.wrongPairingCode'],
+  [/^too many attempts . locked/i, 'server.pairingLocked'],
+  [/^the token has a space in it/i, 'server.tokenSpace'],
+  [/^that token is too short/i, 'server.tokenShort'],
+  [/^GitHub refused this token/i, 'server.githubRefused'],
+  [/^that does not look like a GitHub token/i, 'server.githubToken'],
+  [/^invalid OAuth token/i, 'server.claudeToken'],
+  [/^Tailscale is not installed/i, 'server.noTailscale'],
+  [/^the name "[^"]+" is already used for /i, 'server.repoNameTaken'],
+  [/^The host restarted in the middle of this answer/, 'server.interrupted'],
   [/paste the address your browser landed on/i, 'server.pasteAddress'],
 ];
 

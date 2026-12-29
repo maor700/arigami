@@ -8,13 +8,13 @@ import path from 'node:path';
 import { COMPRESS_MIN, compress, compressibleType, pickEncoding } from './lib/http-compress.js';
 import { resourceRoot } from './lib/resource-root.js';
 import { startChatIndex } from './chat-index.js';
-import { cfg, CHAT_DIR, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify } from './state.js';
+import { cfg, CHAT_DIR, ensureConfigFile, flushState, listSessions, getSession, patchSession, moveSessionCwd, untildify, interruptedAtBoot } from './state.js';
 import * as api from './api.js';
 import * as bus from './bus.js';
 import { trackSocket } from './org-access.js';
 import * as vnc from './vnc.js';
 import * as screencast from './screencast.js';
-import { killAll, kickAutoPlayAll, restoreQueuedTurns, appendChat, isRunning } from './claude.js';
+import { killAll, kickAutoPlayAll, restoreQueuedTurns, appendChat, isRunning, noteInterrupted } from './claude.js';
 // Side-effect import: server/codex.ts calls registerEngine() at module load, the
 // same way claude.js does at the bottom of its own file. It has to be imported
 // from HERE and not from claude.js — codex.ts imports claude.js, so the reverse
@@ -603,6 +603,7 @@ server.listen(cfg.port, cfg.bind, () => {
     .catch((e: any) => console.error('[host] trigger scheduler failed to start:', e?.message));
   // RES1: the session supervisor — one tick classifies every session and walks
   // the recovery ladder (server/supervisor.ts is the pure decision).
+  try { noteInterrupted(interruptedAtBoot); } catch (e: any) { console.error('[host] interrupted turns were not marked:', e?.message); }
   import('./supervisor-loop.js')
     .then((m: any) => m.startSupervisor())
     .catch((e: any) => console.error('[host] supervisor failed to start:', e?.message));
