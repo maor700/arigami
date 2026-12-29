@@ -15,6 +15,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 url = "2"
+open = "5"
 # The machine list (name + origin per machine, plus the last one used) is a
 # small JSON file in the app's config dir; serde_json also builds the status
 # payload the shell's own pages poll, and escapes the machine name into the

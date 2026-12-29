@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../lib/i18n.js';
 import { Icon } from '../ChatIcon.jsx';
 import { serverText } from '../../lib/server-text.js';
+import { shellInfo } from '../../lib/shell.js';
 import * as setupApi from '../../lib/setup-api.js';
 import TokenStep from './TokenStep.jsx';
 import { Tip } from '../ui/tooltip.jsx';
@@ -103,7 +104,8 @@ export default function OAuthCodeStep({ capability, manual = {}, onDone, onCance
       if (l.url) {
         // window.open after an await can be blocked as an unsolicited popup — then the button below is the way in.
         // (no 'noopener' feature: it makes window.open return null even on success, hiding a block)
-        try { const w = window.open(l.url, '_blank'); if (w) w.opener = null; else setBlocked(true); } catch { setBlocked(true); }
+        // The desktop app opens the page in the browser of the computer, so there is no window object to return.
+        try { const w = window.open(l.url, '_blank'); if (w) w.opener = null; else setBlocked(!shellInfo()); } catch { setBlocked(true); }
       }
     });
 

@@ -38,7 +38,7 @@ use sha2::Sha256;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -498,6 +498,24 @@ fn clean_env(cmd: &mut Command) {
             None => cmd.env_remove(name),
         };
     }
+}
+
+/// Open a web address in the default browser of this computer.
+fn open_in_browser(u: &url::Url) {
+    if !matches!(u.scheme(), "http" | "https" | "mailto") {
+        return;
+    }
+    let commands = open::commands(u.as_str());
+    std::thread::spawn(move || {
+        for mut cmd in commands {
+            clean_env(&mut cmd);
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if cmd.status().map(|s| s.success()).unwrap_or(false) {
+                return;
+            }
+        }
+        eprintln!("[arigami-desktop] could not open the browser");
+    });
 }
 
 fn spawn_server(app: &AppHandle) -> std::io::Result<Child> {
@@ -1176,6 +1194,34 @@ fn nav(app: &AppHandle, label: &str, target: String, local_page: bool) {
     });
 }
 
+/// window.open() and target=_blank. Without this the webview drops them on Linux and macOS, and a click does nothing.
+/// Another site opens in the browser, where the person is already signed in. A page of this machine opens in a
+/// window of the app, because only the app has the machine's cookie. That window's label is in no capability, so it has no IPC.
+fn open_new_window_request(app: &AppHandle, from: Option<url::Url>, target: url::Url) {
+    if from.map(|f| f.origin() == target.origin()) != Some(true) {
+        open_in_browser(&target);
+        return;
+    }
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let n = app2.state::<Arc<Shell>>().win_seq.fetch_add(1, Ordering::SeqCst);
+        let app3 = app2.clone();
+        let origin = target.clone();
+        let res = WebviewWindowBuilder::new(&app2, format!("page-{n}"), WebviewUrl::External(target))
+            .title("Arigami")
+            .inner_size(1100.0, 760.0)
+            .on_navigation(|u| !is_app_url(u))
+            .on_new_window(move |u, _| {
+                open_new_window_request(&app3, Some(origin.clone()), u);
+                NewWindowResponse::Deny
+            })
+            .build();
+        if let Err(e) = res {
+            eprintln!("[arigami-desktop] could not open a page window: {e}");
+        }
+    });
+}
+
 /// Point one window at one machine: show our own page while connecting, probe
 /// (the local sidecar is started/stopped by the supervisor as a side effect
 /// of local_wanted), then navigate — or park on an error the page can render
@@ -1306,6 +1352,9 @@ fn create_machine_window(
     let app_ev = app.clone();
     let label_ev = label.clone();
     let quitting = shell.quitting.clone();
+    let app_nw = app.clone();
+    let shell_nw = shell.clone();
+    let label_nw = label.clone();
     let is_main = label == MAIN_WINDOW;
 
     let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
@@ -1337,6 +1386,11 @@ fn create_machine_window(
             } else {
                 true
             }
+        })
+        .on_new_window(move |u, _| {
+            let origin = shell_nw.machine_of(&label_nw).and_then(|m| url::Url::parse(&m.origin).ok());
+            open_new_window_request(&app_nw, origin, u);
+            NewWindowResponse::Deny
         })
         .on_page_load(move |webview, payload| {
             // Belt and braces: if the sentinel ever gets past on_navigation,
