@@ -232,7 +232,7 @@ export const strings = {
   'launcher.cron.deliverPush': 'Push notification',
   'launcher.cron.deliverMasterPlaceholder': 'Optional: wake this session id with the result…',
   'launcher.cron.deliverWhatsappPlaceholder': 'Optional: WhatsApp chat ID to send the result to…',
-  'launcher.cron.deliverWhatsappTip': 'For example 15551234567@s.whatsapp.net. Needs WhatsApp connected in Settings › Connections.',
+  'launcher.cron.deliverWhatsappTip': 'The ID ends with @s.whatsapp.net (a person) or @g.us (a group). Needs WhatsApp connected in Settings › Connections.',
   'launcher.cron.createJob': 'Create task →',
   'launcher.cron.listHeading': 'Scheduled tasks · {n}',
   'launcher.cron.emptyList': 'No scheduled tasks yet. Create one above, or ask an agent to schedule one.',

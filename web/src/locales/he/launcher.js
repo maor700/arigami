@@ -232,7 +232,7 @@ export const strings = {
   'launcher.cron.deliverPush': 'התראת Push',
   'launcher.cron.deliverMasterPlaceholder': 'אופציונלי: להעיר את מזהה הסשן הזה עם התוצאה…',
   'launcher.cron.deliverWhatsappPlaceholder': 'אופציונלי: מזהה צ׳אט ב-WhatsApp שאליו תישלח התוצאה…',
-  'launcher.cron.deliverWhatsappTip': 'למשל 15551234567@s.whatsapp.net. צריך ש-WhatsApp יהיה מחובר בהגדרות › חיבורים.',
+  'launcher.cron.deliverWhatsappTip': 'המזהה מסתיים ב-@s.whatsapp.net (אדם) או ב-@g.us (קבוצה). צריך ש-WhatsApp יהיה מחובר בהגדרות › חיבורים.',
   'launcher.cron.createJob': 'צור תזמון ←',
   'launcher.cron.listHeading': 'תזמונים · {n}',
   'launcher.cron.emptyList': 'אין עדיין תזמונים. אפשר ליצור אחד למעלה, או לבקש מסוכן לתזמן.',

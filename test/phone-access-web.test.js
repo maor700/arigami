@@ -32,11 +32,11 @@ if (inFreshProcess(import.meta.url, 'phone access')) {
       const s = await section({ available: true, loggedIn: true, serving: false, directUrl: null, httpsUrl: null });
       expect(done(s)).toEqual([true, false, false]);
       expect(s.textContent).not.toContain('https://');
-      p.host.replies['/remote'] = { ok: true, available: true, loggedIn: true, serving: true, directUrl: null, httpsUrl: 'https://home.example.ts.net/__host/' };
+      p.host.replies['/remote'] = { ok: true, available: true, loggedIn: true, serving: true, directUrl: null, httpsUrl: 'https://home.example.com/__host/' };
       await p.click(s.querySelector('[role="switch"]'));
       expect(p.writes()).toContainEqual({ method: 'POST', path: '/remote', body: { enable: true } });
       expect(done(s)).toEqual([true, false, true]);
-      expect(s.textContent).toContain('https://home.example.ts.net/__host/');
+      expect(s.textContent).toContain('https://home.example.com/__host/');
     });
 
     test('in a container: the command for the computer, and no switch that cannot work', async () => {
