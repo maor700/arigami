@@ -181,9 +181,10 @@ test('Codex is missing but the host installs it by itself (Docker): the card off
   expect(html.split('data-engine="codex"')[1].split('data-engine=')[0]).toContain('<button');
 });
 
-test('Codex is missing on a normal PC: the command installs into the home folder, because the system folder needs root', () => {
+test('Codex is missing on a normal PC: the card offers to install it', () => {
   prefs.setPrefs({ language: 'en' });
-  expect(render(h(EngineConnect, { engines: { codex: { ok: false, data: { cli: false } } } }))).toContain('npm i -g --prefix ~/.local @openai/codex');
+  const html = render(h(EngineConnect, { engines: { codex: { ok: false, data: { cli: false } } } }));
+  expect(html.split('data-engine="codex"')[1].split('data-engine=')[0]).toContain('Install Codex');
 });
 
 test('the sign-in screen without an answer from the host does not say "First run"; a refused Claude code is explained', async () => {

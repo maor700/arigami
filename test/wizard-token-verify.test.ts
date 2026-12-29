@@ -76,9 +76,9 @@ test('a malformed paste is rejected before any probe runs', () => {
   const dir = fresh();
   const r = runInChild(
     "const ob=await import('./server/onboarding.ts');let msg=null;" +
-      "try{await ob.setClaudeToken('too short');}catch(e){msg=e.message;}emit({msg});",
+      "try{await ob.setClaudeToken('sk-ant');}catch(e){msg=e.message;}emit({msg});",
     env(dir, { FAKE_CLAUDE_MODE: 'fail' })
   );
   expect(r.ok).toBe(true);
-  expect(r.out[0].msg).toMatch(/whole token/);
+  expect(r.out[0].msg).toMatch(/paste all of it/);
 });

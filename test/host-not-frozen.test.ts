@@ -58,7 +58,7 @@ async function withHost(env: Record<string, string>, boot: string, body: (h: {
       for (let i = 0; i < 300 && !(await up()); i++) await Bun.sleep(100);
       expect(await up()).toBe(true);
       for (let i = 0; i < 100 && !calls().some((c) => c.a[0] === 'network' && c.a[1] === 'connect'); i++) await Bun.sleep(100); // the sandbox is up
-      await fetch(base + '/__api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 't', cwd: r.out[0], metadata: { branch: 'work', base: 'main' } }) });
+      await fetch(base + '/__api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 't', cwd: r.out[0], metadata: { worktree: r.out[0], branch: 'work', base: 'main' } }) });
       id = ((await (await fetch(base + '/__api/sessions')).json()) as any[]).find((s) => s.cwd === r.out[0] && s.id !== r.out[1])?.id;
       expect(id).toBeTruthy();
     }
