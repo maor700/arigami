@@ -577,9 +577,11 @@ write_env() {
 # =================================================================================
 # service
 # =================================================================================
+# A person can close the unit (0600) because it holds a token.
+installed_unit() { if [ -e "$UNIT_DIR/$1" ]; then as_root cat "$UNIT_DIR/$1"; fi; }
 # put_unit <rendered file> <unit> — an unchanged unit keeps its date, which host_is_old reads
 put_unit() {
-  [ "$(cat "$1")" = "$(cat "$UNIT_DIR/$2" 2>/dev/null)" ] || as_root install -m 0644 "$1" "$UNIT_DIR/$2"
+  [ "$(cat "$1")" = "$(installed_unit "$2")" ] || as_root install -m "$(stat -c %a "$UNIT_DIR/$2" 2>/dev/null || echo 0644)" "$1" "$UNIT_DIR/$2"
   rm -f "$1"
 }
 # keep_unit_env <rendered file> — adds the Environment lines that the person wrote in the installed unit
@@ -587,7 +589,7 @@ keep_unit_env() {
   local line
   while IFS= read -r line; do
     grep -q "^${line%%=*}=$(printf '%s' "${line#*=}" | cut -d= -f1)=" "$1" || printf '%s\n' "$line"
-  done < <(grep '^Environment=[A-Za-z_"]' "$UNIT_FILE" 2>/dev/null || true) >"$1.env"
+  done < <(installed_unit arigami.service | grep '^Environment=[A-Za-z_"]' || true) >"$1.env"
   sed "/^EnvironmentFile=/{
 r $1.env
 }" "$1" >"$1.new"
