@@ -82,6 +82,7 @@ export const strings = {
   'rail.clickPreviewItem': 'Click for details',
   'rail.dragToReorder': 'Drag to reorder',
   'rail.fromX': 'From: {x}',
+  'rail.pendingManual': 'Manual',
   'rail.startNow': 'Start now',
   'rail.dismiss': 'Dismiss',
   'rail.couldntSetConcurrency': "Couldn't set concurrency: {msg}",

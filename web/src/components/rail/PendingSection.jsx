@@ -15,6 +15,9 @@ import { SectionHeading } from './SectionHeading.jsx';
 // ▶ starts it (via startPending); ✕ dismisses (kept in the trigger's seen set).
 // Draggable — the queue order IS the autoplay execution order.
 const UNDO_MS = 8000;
+// The server names every task that a person queued by hand like this.
+const sourceName = (item, t) => (item.triggerName === 'Manual' ? t('rail.pendingManual') : item.triggerName);
+
 function PendingRow({ item, onPreview, onDragStart, onDragEnd, onDragOver, onDrop, over }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -70,8 +73,8 @@ function PendingRow({ item, onPreview, onDragStart, onDragEnd, onDragOver, onDro
         {isEmpty ? '◇' : item.ticket}
       </span>
       <Truncate text={item.title} className="min-w-0 flex-1 text-start text-sm text-foreground/85" />
-      <Tip label={t('rail.fromX', { x: item.triggerName })}>
-        <Badge className="max-w-[4.5rem] truncate">{item.triggerName}</Badge>
+      <Tip label={t('rail.fromX', { x: sourceName(item, t) })}>
+        <Badge className="max-w-[4.5rem] truncate">{sourceName(item, t)}</Badge>
       </Tip>
       <Tip label={t('rail.startNow')}>
         <Button variant="ghost" size="icon-xs" onClick={start} disabled={busy} aria-label={t('rail.startNow')} className="text-foreground">
@@ -149,11 +152,11 @@ export default function PendingSection({ pending, queue, onPreview, onOpenTrigge
         onToggle={onToggle}
         title={open ? t('rail.collapse') : t('rail.expand')}
         className="h-8"
-        end={
-          <>
-            <span data-rail-pending-count="" className="shrink-0 text-xs tabular-nums text-muted-foreground">{pending.length}</span>
-          {/* Phone: folded = just the label + count; the queue controls come with the open list. */}
-          {(isDesktop || open) && <>
+        end={<span data-rail-pending-count="" className="shrink-0 text-xs tabular-nums text-muted-foreground">{pending.length}</span>}
+      />
+      {/* A row of their own: beside the name they cut it to one letter. On a phone they come with the open list. */}
+      {(isDesktop || open) && (
+        <div className="flex h-7 items-center justify-end gap-1 pe-1.5 coarse:h-11" data-rail-pending-controls="">
           <Tip label={t('rail.manageTriggers')}>
             <Button variant="ghost" size="xs" onClick={onOpenTriggers} aria-label={t('rail.manageTriggers')} data-rail-triggers className="text-muted-foreground">
               <Zap /> <span className="capitalize">{t('rail.triggers')}</span>
@@ -189,10 +192,8 @@ export default function PendingSection({ pending, queue, onPreview, onOpenTrigge
               />
             </span>
           </Tip>
-          </>}
-          </>
-        }
-      />
+        </div>
+      )}
       {open && (
         <div className={pinned ? 'thin-scroll max-h-[38vh] overflow-y-auto pb-1 max-md:max-h-[28vh]' : ''}>
           {pending.length === 0 ? (

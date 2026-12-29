@@ -54,7 +54,8 @@ function useResources(everyMs, top = 12) {
   return { snap, error };
 }
 
-const fmtMb = (mb) => (mb == null ? '—' : mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+const LTR = (text) => `\u2066${text}\u2069`; // "306 MB" reads "MB 306" in a Hebrew line without it
+const fmtMb = (mb) => (mb == null ? '—' : LTR(mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`));
 
 function swapPct(snap) {
   const s = snap?.swap;
@@ -62,10 +63,10 @@ function swapPct(snap) {
 }
 
 /** One metric's value in the mini strip: label, percent; a dot appears only under pressure. */
-function MiniStat({ label, pct, detail }) {
+function MiniStat({ label, pct, detail, last }) {
   const c = tone(pct);
   return (
-    <span className="flex items-baseline gap-1" title={detail || undefined}>
+    <span className={`flex shrink-0 items-baseline gap-1 ${last ? 'order-last' : ''}`} title={detail || undefined}>
       <span className="text-muted-foreground">{label}</span>
       <span className="font-medium text-foreground tabular-nums">{pct == null ? '—' : `${Math.round(pct)}%`}</span>
       {c && c !== 'ok' && <StatusDot status={c} className="self-center" />}
@@ -83,28 +84,27 @@ export function MachineMini({ quiet = false }) {
   if (!snap) return null;
   if (quiet && (PRESSURE[snap.pressure] || 'ok') === 'ok') return null;
   const sp = swapPct(snap);
+  const stats = [
+    { label: t('machine.cpu'), pct: snap.cpu?.pct },
+    { label: t('machine.memory'), pct: snap.memory?.usedPct, detail: t('machine.memoryDetail', { avail: fmtMb(snap.memory?.availableMb), total: fmtMb(snap.memory?.totalMb) }) },
+    ...(sp ? [{ label: t('machine.swap'), pct: sp, detail: fmtMb(snap.swap.usedMb) }] : []),
+    ...(snap.disk ? [{ label: t('machine.disk'), pct: snap.disk.usedPct, detail: t('machine.diskFree', { free: fmtMb(snap.disk.freeMb) }) }] : []),
+  ];
+  const lowest = stats.reduce((a, b) => ((b.pct ?? -1) < (a.pct ?? -1) ? b : a));
   return (
     <button
       type="button"
       onClick={() => {
         location.hash = '#/settings/host/resources';
       }}
-      title={snap.why}
+      title={t(`machine.pressure.${snap.pressure}`)}
       data-machine-mini
       className="flex min-h-9 w-full cursor-pointer items-center gap-2 border-t border-border px-[0.8125rem] py-2 text-start hover:bg-muted coarse:min-h-11"
     >
       <StatusDot status={PRESSURE[snap.pressure] || 'ok'} className="size-2" />
-      <span className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden text-2xs">
-        <MiniStat label={t('machine.cpu')} pct={snap.cpu?.pct} />
-        <MiniStat
-          label={t('machine.memory')}
-          pct={snap.memory?.usedPct}
-          detail={t('machine.memoryDetail', { avail: fmtMb(snap.memory?.availableMb), total: fmtMb(snap.memory?.totalMb) })}
-        />
-        {sp != null && sp > 0 && <MiniStat label={t('machine.swap')} pct={sp} detail={fmtMb(snap.swap.usedMb)} />}
-        {snap.disk && (
-          <MiniStat label={t('machine.disk')} pct={snap.disk.usedPct} detail={t('machine.diskFree', { free: fmtMb(snap.disk.freeMb) })} />
-        )}
+      <span className="flex h-4 min-w-0 flex-1 flex-wrap items-center gap-x-2.5 overflow-hidden text-2xs">
+        {/* a narrow row holds three, so the lowest one is the one that wraps out of sight */}
+        {stats.map((x) => <MiniStat key={x.label} {...x} last={x === lowest} />)}
       </span>
     </button>
   );
@@ -177,9 +177,7 @@ export function MachinePanel() {
         <StatusDot status={PRESSURE[snap.pressure] || 'ok'} className="mt-1.5 size-2" />
         <div className="min-w-0">
           <div className="text-sm font-medium text-foreground">{t(`machine.pressure.${snap.pressure}`)}</div>
-          <div className="text-xs text-muted-foreground" dir="ltr">
-            {snap.why}
-          </div>
+          <div className="text-xs text-muted-foreground" title={snap.why}>{t(`machine.pressureHint.${snap.pressure}`)}</div>
         </div>
       </div>
 
@@ -228,7 +226,7 @@ export function MachinePanel() {
                         className={gone ? 'cursor-default text-destructive' : 'cursor-pointer text-foreground hover:underline'}
                         title={gone ? t('machine.orphanHint') : r.session}
                       >
-                        {gone ? t('machine.orphan', { id: r.session }) : title(r.session)}
+                        {gone ? t('machine.orphan', { id: r.session }) : <bdi>{title(r.session)}</bdi>}
                       </button>
                     </td>
                     <td className="py-1.5 text-end text-muted-foreground tabular-nums">{r.procs}</td>
