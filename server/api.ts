@@ -3373,7 +3373,8 @@ export async function cleanupPlan(s: any): Promise<CleanupPlanResult> {
   // generate an rm-rf against the master's live workspace — destroying a sibling
   // session. Never derive a cleanup plan for a worker from the on-disk worktree;
   // only the explicit metadata.cleanup path (mutating workers) is removable.
-  if (s.metadata?.role === 'worker') {
+  // The same for a session with no recorded worktree: it was only opened there.
+  if (s.metadata?.role === 'worker' || !s.metadata?.worktree) {
     return { removable: false, recorded: false, cmds: [], worktree: null, branch: null };
   }
   const info = await worktreeInfo(s);

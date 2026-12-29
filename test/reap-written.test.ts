@@ -38,7 +38,7 @@ test('the session-delete preview, its reap and the periodic sweep: the marker ab
   const o = run(`
     taint.record([root], 'sess_r', 'test'); arm();
     const reap = await import('./server/reap.ts');
-    const full = { id: 'sess_full', cwd: tree, metadata: {} };
+    const full = { id: 'sess_full', cwd: tree, metadata: { worktree: tree } };
     const p = await reap.preview(full), r = await reap.reapSession(full, { worktree: true });
     fs.writeFileSync(reap.KEPT_FILE, JSON.stringify([{ dir: tree, sessionId: 'sess_gone', title: 't', reasons: [], at: '' }]));
     const s = await reap.sweep();
@@ -52,9 +52,9 @@ test('a restricted session never owns a linked worktree: the host does not remov
     const reap = await import('./server/reap.ts');
     emit({ restricted: await reap.ownedWorktree({ id: 'sess_r', profile: { name: 'p' }, cwd: tree, metadata: {} }),
       worker: await reap.ownedWorktree({ id: 'sess_w', profile: { name: 'p' }, cwd: tree, metadata: { role: 'worker', cleanup: ['x'], worktree: tree } }),
-      full: !!(await reap.ownedWorktree({ id: 'sess_f', cwd: tree, metadata: {} })) });
+      full: !!(await reap.ownedWorktree({ id: 'sess_f', cwd: tree, metadata: { worktree: tree } })), opened: await reap.ownedWorktree({ id: 'sess_o', cwd: tree, metadata: {} }) });
   `);
-  expect(o).toEqual({ restricted: null, worker: null, full: true });
+  expect(o).toEqual({ restricted: null, worker: null, full: true, opened: null });
 });
 
 test('routed: every git runs through the route; the host itself deletes nothing the tree named', () => {

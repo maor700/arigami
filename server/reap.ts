@@ -68,7 +68,8 @@ const norm = (p: string) => path.resolve(p).replace(/\/+$/, '');
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
 
 /**
- * The linked worktree this session owns, or null.
+ * The linked worktree this session owns, or null: the one recorded in `metadata.worktree` (by the host that made it,
+ * or by the agent that did). A folder the session was only opened in (`cwd`) belongs to whoever made it.
  *
  * A dispatch WORKER never owns the worktree it runs in unless the host
  * recorded one for it: a read-only worker runs in its master's checkout, and
@@ -79,8 +80,9 @@ export async function ownedWorktree(s: any): Promise<{ dir: string; branch: stri
   const md = s?.metadata || {};
   // a restricted session works in a repo or folder of its own (removeOwnRepo): a linked worktree it sits on is not its
   if (s?.profile) return null;
+  if (!md.worktree) return null;
   let dir: string | null = null;
-  const at = (state.untildify(md.worktree || s?.cwd) as string) || '';
+  const at = (state.untildify(md.worktree) as string) || '';
   if (md.role !== 'worker' && at && isWritten(at)) {
     // a Full session on a tree a restricted session wrote: the disk layout only, never that tree's own answers
     const r = locateRepo(at);
@@ -88,7 +90,7 @@ export async function ownedWorktree(s: any): Promise<{ dir: string; branch: stri
     dir = r.top;
   } else if (md.role === 'worker') {
     const recorded = Array.isArray(md.cleanup) && md.cleanup.length > 0;
-    if (!recorded || !md.worktree) return null;
+    if (!recorded) return null;
     dir = state.untildify(md.worktree) || null;
   } else {
     const info = await worktreeInfo(s);
@@ -111,12 +113,14 @@ export async function ownedWorktree(s: any): Promise<{ dir: string; branch: stri
   return { dir: root, branch: written ? null : await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']) };
 }
 
-/** The linked worktree a RESTRICTED session sits on: not its own (ownedWorktree), so it stays — and the host says so. */
+/** The linked worktree a session sits on but does not own (ownedWorktree), so it stays — and the host says so. */
 function notItsWorktree(s: any): { dir: string; reasons: string[] } | null {
-  const at = s?.profile ? (state.untildify(s.metadata?.worktree || s.cwd) as string) || '' : '';
+  const md = s?.metadata || {};
+  if (!s?.profile && (md.worktree || md.role === 'worker')) return null;
+  const at = (state.untildify(md.worktree || s?.cwd) as string) || '';
   const r = at ? locateRepo(at) : null;
   if (!r || r.gitDir === r.commonDir) return null;
-  return { dir: r.top, reasons: ['a restricted session does not own the linked worktree it was opened on — remove it by hand if nothing else needs it'] };
+  return { dir: r.top, reasons: [s.profile ? 'a restricted session does not own the linked worktree it was opened on — remove it by hand if nothing else needs it' : 'this session was opened in it and did not create it'] };
 }
 
 function readKept(): KeptWorktree[] {

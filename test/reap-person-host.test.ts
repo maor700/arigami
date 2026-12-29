@@ -36,7 +36,7 @@ const dirty = (name: string) => {
   sh(path.join(dir, 'main'), `git worktree add -q -b ${name} ${wt} && echo wip > ${wt}/wip.txt`);
   return wt;
 };
-const sessionIn = async (cwd: string) => (await call('person', 'POST', '/__api/sessions', { title: path.basename(cwd), cwd })).json.id as string;
+const sessionIn = async (cwd: string, metadata?: Record<string, unknown>) => (await call('person', 'POST', '/__api/sessions', { title: path.basename(cwd), cwd, metadata })).json.id as string;
 
 beforeAll(async () => {
   if (isWin) return;
@@ -70,14 +70,14 @@ afterAll(async () => {
 
 test.skipIf(isWin)('a person deletes a session: its worktree goes with the unsaved work', async () => {
   const wt = dirty('mine');
-  const r = await call('person', 'DELETE', `/__api/sessions/${await sessionIn(wt)}`);
+  const r = await call('person', 'DELETE', `/__api/sessions/${await sessionIn(wt, { worktree: wt })}`);
   expect(r.json.cleanup.worktree.outcome).toBe('removed');
   expect(fs.existsSync(wt)).toBe(false);
 }, 30_000);
 
 test.skipIf(isWin)('an agent deletes a session: the worktree stays on the list until a person deletes it', async () => {
   const wt = dirty('agents');
-  const r = await call('agent', 'DELETE', `/__api/sessions/${await sessionIn(wt)}`);
+  const r = await call('agent', 'DELETE', `/__api/sessions/${await sessionIn(wt, { worktree: wt })}`);
   expect(r.json.cleanup.worktree.outcome).toBe('kept');
   expect((await call('person', 'GET', '/__api/host/kept-worktrees')).json.map((k: any) => k.dir)).toEqual([wt]);
 
@@ -88,5 +88,18 @@ test.skipIf(isWin)('an agent deletes a session: the worktree stays on the list u
 
   expect((await call('person', 'DELETE', one)).json.outcome).toBe('removed');
   expect(fs.existsSync(wt)).toBe(false);
+  expect((await call('person', 'GET', '/__api/host/kept-worktrees')).json).toEqual([]);
+}, 30_000);
+
+test.skipIf(isWin)('a session that was only opened in an existing worktree never takes it along', async () => {
+  const wt = dirty('theirs');
+  const id = await sessionIn(wt);
+  const plan = (await call('person', 'GET', `/__api/sessions/${id}/cleanup`)).json;
+  expect(plan.removable).toBe(false);
+  expect(plan.preview.worktree).toMatchObject({ dir: wt, action: 'keep' });
+
+  const r = await call('person', 'DELETE', `/__api/sessions/${id}`);
+  expect(r.json.cleanup.worktree.outcome).toBe('kept');
+  expect(fs.existsSync(path.join(wt, 'wip.txt'))).toBe(true);
   expect((await call('person', 'GET', '/__api/host/kept-worktrees')).json).toEqual([]);
 }, 30_000);
