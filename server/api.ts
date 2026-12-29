@@ -7555,6 +7555,18 @@ export async function handle(
           return json(res, caps.needsSetup(`repo:${hit ? hit.name : path.basename(want)}`, `open a session in ${body.cwd}`));
         }
       }
+      // A session with a profile gets a repo of its own instead (lib/restricted-repo.ts).
+      if (body.worktree === true && !body.master && !rme && !provisioned && !body.profile) {
+        const cwd = untildify(String(body.cwd || cfg.defaultCwd)) as string;
+        const subtask = String(body.title || body.prompt || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-|-$/g, '') || 'task';
+        try {
+          const w = await hostWorktree({ cwd }, { subtask, prefix: 'session', base: body.base ? String(body.base) : null });
+          body.cwd = w.dir;
+          body.metadata = { ...(body.metadata || {}), ...w.metadata };
+        } catch (e) {
+          return json(res, { error: (e as Error).message }, 409);
+        }
+      }
       // UX1: only ensureHomeSession mints an agent home — a client-supplied
       // `agentHome` would hide the session from the Sessions section for good.
       if (body.metadata && typeof body.metadata === 'object' && 'agentHome' in body.metadata) {

@@ -84,6 +84,8 @@ POST   /__api/sessions                       {master, kind:'full', subtask?, wor
                                               F7: worktree (default true when subtask given) → host makes
                                               <reposDir>/<repo>-wt-<subtask> on <prefix>/<subtask>-<id> off base,
                                               stamps metadata.worktree/branch/base/cleanup, child cwd = worktree
+                                              Without a master: {cwd, worktree:true} makes the same worktree of the repo in cwd,
+                                              on session/<title>-<id>. 409 when git refuses (cwd is not a repo, no commit yet)
 GET    /__api/sessions/:id/merge/status      → {branch, base, approved, merged, conflict, canMerge, reason, dirtyFiles, ahead}   (F7)
 POST   /__api/sessions/:id/merge             {strategy?:'no-ff'|'squash', deleteBranch?, runCleanup?, force?(admin)}
                                               → {ok, sha, hint} | 409 {conflict:true, files} | 409 {error, reason} | 403   (F7, host-executed)

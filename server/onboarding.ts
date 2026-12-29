@@ -246,6 +246,7 @@ function onPath(bin: string): boolean {
 // it a git repo, what toolchain, and which env files could be copied in. Powers
 // the "From local folder" picker (prefill install cmd + offer env files).
 export function detectLocalSource(p: string): {
+  path?: string;
   exists: boolean;
   isGit: boolean;
   toolchain: Toolchain;
@@ -270,6 +271,7 @@ export function detectLocalSource(p: string): {
     /* unreadable */
   }
   return {
+    path: path.resolve(dir),
     exists,
     isGit: fs.existsSync(path.join(dir, '.git')),
     toolchain: detectToolchain(dir),
