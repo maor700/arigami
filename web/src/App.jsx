@@ -711,7 +711,7 @@ function Cockpit() {
         return;
       }
       // Quick switcher: Cmd+K
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !isTyping(e)) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !isVncInputTarget(e.target)) {
         e.preventDefault();
         setQuickSwitcherOpen(true);
         return;
