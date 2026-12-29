@@ -115,6 +115,8 @@ const GATE_NAMES = ['merge.before'];
 /** A gate blocks a human's merge — generous, but never forever. */
 const GATE_TIMEOUT_MS = 5 * 60_000;
 const HOOK_TIMEOUT_MS = 60_000;
+const START_TIMEOUT_MS = 10_000;
+const STOP_TIMEOUT_MS = 5_000;
 const ACTIVITY = 'session.activity';
 /** It says what the agent does, all day long, so the owner must see it at install. A glob does not count. */
 const mayHearActivity = (m: { permissions?: string[] }): boolean => (m.permissions || []).includes(`events:${ACTIVITY}`);
@@ -569,7 +571,7 @@ export async function validateExtension(dir: string): Promise<ValidateResult> {
 
 function pickHooks(mod: any): Hooks & { channels?: Record<string, any> } {
   const h = mod?.hooks ?? mod?.default ?? mod ?? {};
-  return { on: h.on || mod?.on, gates: h.gates || mod?.gates, channels: h.channels || mod?.channels };
+  return { start: h.start, on: h.on || mod?.on, gates: h.gates || mod?.gates, channels: h.channels || mod?.channels };
 }
 
 function mtimeOf(p: string): number {
@@ -714,6 +716,8 @@ export interface ExtEntry {
   contributions: { tools: number; listeners: number; docs: number; tabs: number; cards: number; statuses: number; hooks: number; gates: number; channels: number; webhooks: number };
   // live, not serialised
   unsubs: (() => void)[];
+  start?: Hooks['start'];
+  stop?: () => unknown;
   gates: Record<string, (ev: any, ctx: HookCtx) => any>;
   channels: Record<string, (p: NotifyPayload, ctx: HookCtx) => any>;
   listenerTypes: string[];
@@ -929,6 +933,7 @@ async function loadOne(name: string, st: ExtState): Promise<ExtEntry> {
     const full = insideDir(dir, str(manifest.hooks.module))!;
     const mod = await importFresh(full);
     const h = pickHooks(mod);
+    if (typeof h.start === 'function') entry.start = h.start;
     for (const [ev, fn] of Object.entries(h.on || {})) {
       if (typeof fn !== 'function') continue;
       if (ev === ACTIVITY && !mayHearActivity(manifest)) { extLog(name, `hook ${ev} is off: it needs the permission "events:${ev}"`); continue; }
@@ -972,15 +977,18 @@ function subscribeHook(ext: string, event: string, fn: (ev: any, ctx: HookCtx) =
   });
 }
 
+function within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
+  let t: NodeJS.Timeout;
+  const late = new Promise<never>((_, reject) => {
+    t = setTimeout(() => reject(new Error(`${what} exceeded ${ms / 1000}s`)), ms);
+    if (typeof t.unref === 'function') t.unref();
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(t));
+}
+
 function runHook(ext: string, event: string, fn: (ev: any, ctx: HookCtx) => any, payload: any): void {
   const ctx = hookCtx(ext);
-  Promise.race([
-    Promise.resolve().then(() => fn(payload, ctx)),
-    new Promise((_, reject) => {
-      const t = setTimeout(() => reject(new Error(`hook "${event}" exceeded ${HOOK_TIMEOUT_MS / 1000}s`)), HOOK_TIMEOUT_MS);
-      if (typeof t.unref === 'function') t.unref();
-    }),
-  ]).catch((e: Error) => {
+  within(HOOK_TIMEOUT_MS, `hook "${event}"`, Promise.resolve().then(() => fn(payload, ctx))).catch((e: Error) => {
     // A hook that throws is the extension's problem, never the host's.
     extLog(ext, `hook ${event} failed: ${e.message}`);
     // …with ONE exception: a failing `incident` hook must not file an incident.
@@ -995,10 +1003,32 @@ function runHook(ext: string, event: string, fn: (ev: any, ctx: HookCtx) => any,
 // ---------------------------------------------------------------------------
 // load / reload
 // ---------------------------------------------------------------------------
-function teardown(e: ExtEntry): void {
+async function teardown(e: ExtEntry): Promise<void> {
   for (const u of e.unsubs) { try { u(); } catch {} }
   e.unsubs = [];
   registry.unregisterExt(e.name);
+  const stop = e.stop;
+  e.stop = undefined;
+  if (!stop) return;
+  try {
+    await within(STOP_TIMEOUT_MS, 'stop()', Promise.resolve().then(stop));
+  } catch (err) {
+    extLog(e.name, `stop failed: ${(err as Error).message}`);
+  }
+}
+
+async function runStart(e: ExtEntry): Promise<void> {
+  if (!inHost || e.state !== 'loaded' || !e.start) return;
+  const start = e.start;
+  const started = Promise.resolve().then(() => start(hookCtx(e.name)));
+  try {
+    const stop = await within(START_TIMEOUT_MS, 'start()', started);
+    if (typeof stop === 'function') e.stop = stop;
+  } catch (err) {
+    // A start() that finishes after the deadline still set something up, and nothing else holds its stop().
+    started.then((stop) => (typeof stop === 'function' ? stop() : undefined)).catch(() => {});
+    throw new Error(`hooks.start failed: ${(err as Error).message}`);
+  }
 }
 
 function statusDefs(e: ExtEntry): StatusDef[] {
@@ -1026,16 +1056,19 @@ export async function reload(opts: { only?: string[]; reason?: string } = {}): P
     autoInstall = [];
 
     // gone from disk → forget (state keeps its history)
-    for (const [name, e] of [...extensions]) if (!names.includes(name)) { teardown(e); extensions.delete(name); declareStatuses(extSource(name)); }
+    for (const [name, e] of [...extensions]) if (!names.includes(name)) { await teardown(e); extensions.delete(name); declareStatuses(extSource(name)); }
 
     for (const name of names) {
       if (only && !only.has(name) && extensions.has(name)) continue;
       const prev = extensions.get(name);
-      if (prev) teardown(prev);
-      let entry: ExtEntry;
+      if (prev) await teardown(prev);
+      let entry: ExtEntry | undefined;
       try {
         entry = await loadOne(name, st);
+        extensions.set(name, entry);
+        await runStart(entry);
       } catch (e) {
+        if (entry) await teardown(entry);
         entry = {
           name, dir: extDirOf(name), manifest: prev?.manifest || null, enabled: isBundled(name) ? st.enabled[name] === true : st.enabled[name] !== false,
           state: 'error', trustRequested: false, trusted: false, error: (e as Error).message, warnings: [], mtime: newestMtime(watchedFiles(extDirOf(name), prev?.manifest || null)),
@@ -1184,9 +1217,12 @@ function wantsAutoInstall(e: ExtEntry): boolean {
 
 // ---- mtime poll -------------------------------------------------------------
 let pollTimer: NodeJS.Timeout | null = null;
+// The CLI loads extensions too, and a timer from start() would keep it from exiting.
+let inHost = false;
 
 /** Boot: load everything, then watch mtimes (no fs.watch anywhere in this codebase). */
 export async function start(): Promise<void> {
+  inHost = true;
   try {
     await reload({ reason: 'boot' });
   } catch (e) {
@@ -1544,6 +1580,7 @@ function hostHas(feature: string): boolean {
     case 'cards':
     case 'statuses':
     case 'activity':
+    case 'start':
       return true;
     case 'daemons':
       return false;
@@ -1939,7 +1976,7 @@ export async function removeExtension(name: string): Promise<{ ok: boolean; erro
   const dir = path.join(EXT_DIR, name);
   if (!isDir(dir)) return { ok: false, error: `no such extension: ${name}` };
   const e = extensions.get(name);
-  if (e) teardown(e);
+  if (e) await teardown(e);
   extensions.delete(name);
   fs.rmSync(dir, { recursive: true, force: true });
   hostLog(`removed "${name}" (settings kept in extensions.json)`);
@@ -1948,19 +1985,40 @@ export async function removeExtension(name: string): Promise<{ ok: boolean; erro
   return { ok: true };
 }
 
-/** `git pull --ff-only` inside the extension dir. No auto-update anywhere else. */
+/** `git pull --ff-only` inside the extension dir, back to the old commit if the new one does not load. No auto-update anywhere else. */
 export async function updateExtension(name: string): Promise<{ ok: boolean; output?: string; error?: string; sha?: string; deps?: DepsResult }> {
   if (!EXT_NAME_RE.test(name)) return { ok: false, error: `invalid extension name: ${name}` };
   const dir = path.join(EXT_DIR, name);
   if (!isDir(dir)) return { ok: false, error: `no such extension: ${name}` };
   if (!isDir(path.join(dir, '.git'))) return { ok: false, error: `"${name}" is not a git checkout — nothing to pull` };
+  if (!extensions.has(name)) await reload({ only: [name], reason: `before update ${name}` });
+  const worked = extensions.get(name)?.state === 'loaded';
+  const before = shaOf(dir);
   const r = git(['pull', '--ff-only'], dir, 120_000, originOf(dir));
   if (r.status !== 0) return { ok: false, error: (r.stderr || r.stdout || 'git pull failed').trim().slice(0, 400) };
   const deps = await ensureDeps(name, { reload: false });
   await reload({ only: [name], reason: `update ${name}` });
   const sha = shaOf(dir);
+  const depsPart = deps.status !== 'none' ? { deps } : {};
+  const now = extensions.get(name);
+  // A missing grant needs the new files on disk: the person allows the install and the new version loads.
+  if (now?.state === 'error' && sha !== before && deps.status !== 'not-allowed') {
+    const why = (now.error || 'unknown error').slice(0, 400);
+    if (!worked) return { ok: false, error: `updated to ${sha}, but it does not load: ${why}`, sha, ...depsPart };
+    return { ok: false, error: `${sha} does not load: ${why} — ${await backTo(name, dir, before!)}`, sha: shaOf(dir), ...depsPart };
+  }
   autoCommit(`update extension ${name}`);
-  return { ok: true, output: (r.stdout || '').trim().slice(0, 400), sha, ...(deps.status !== 'none' ? { deps } : {}) };
+  return { ok: true, output: (r.stdout || '').trim().slice(0, 400), sha, ...depsPart };
+}
+
+async function backTo(name: string, dir: string, sha: string): Promise<string> {
+  // --keep, not --hard: edits that a person made in the checkout stay.
+  const r = git(['reset', '--keep', sha], dir);
+  if (r.status !== 0) return `and going back to ${sha} failed: ${(r.stderr || '').trim().slice(0, 200)}`;
+  await ensureDeps(name, { reload: false });
+  await reload({ only: [name], reason: `roll back ${name}` });
+  const e = extensions.get(name);
+  return e?.state === 'loaded' ? `went back to ${sha}` : `went back to ${sha}, which does not load now either: ${(e?.error || '').slice(0, 200)}`;
 }
 
 /** PATCH /__api/extensions/:name — enable/disable, settings, and the trusted tier. */

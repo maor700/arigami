@@ -85,7 +85,7 @@ $ARIGAMI_DIR/user/                    ← YOUR git repo (host runs `git init`; a
     listener.ts                       ListenerProvider(s)
     tools/                            server.ts (MCP, any language) or module.ts (plain functions)
     docs/                             USAGE.md → generated into a skill
-    hooks.ts                          on / gates / channels
+    hooks.ts                          start / on / gates / channels
     README.md
   skills/                             $ARIGAMI_DIR/skills is a symlink to here (see §3)
   mcp-catalog.json                    optional: extra remote-MCP rows
@@ -354,7 +354,7 @@ bin/host ext add      examples/extensions/hello      # or a git URL; --trust for
 bin/host ext deps    hello        # allow + run `bun install` of its package.json (and the retry)
 bin/host ext enable  hello        # / disable
 bin/host ext trust   hello        # / untrust — the trusted tier (§7.1)
-bin/host ext update  hello        # git pull --ff-only, only for a git checkout
+bin/host ext update  hello        # git pull --ff-only, only for a git checkout; goes back if the new version does not load
 bin/host ext reload
 bin/host ext remove  hello        # removes the dir; settings history is kept
 ```
@@ -386,7 +386,7 @@ REST (admin-only, same gate as `/__api/profiles`):
 | `POST /__api/extensions/validate {source}` | validate a directory without installing |
 | `POST /__api/extensions/add {source, trust?, installDeps?}` | copy a directory / shallow-clone a git URL; returns the manifest **and its permissions**. `trust:true` also grants the trusted tier (§7.1) — the caller must have named that consequence. `installDeps:true` allows and runs the dependency install (§6.1); the result carries `deps` |
 | `PATCH /__api/extensions/:name` | `{enabled?, settings?, secrets?, trusted?, installDeps?}` (`trusted` = the tier, §7.1; `installDeps:true` = allow + install now, `false` = withdraw, §6.1) |
-| `POST /__api/extensions/:name/update` | `git pull --ff-only` |
+| `POST /__api/extensions/:name/update` | `git pull --ff-only`. When the new version does not load, the host goes back to the commit that did and answers `ok:false` with the reason |
 | `DELETE /__api/extensions/:name` | remove the directory |
 | `GET /__api/listener-types` | core + extension listener types (this is what the MCP `register_listener` enum is built from) |
 | `POST /__api/ext/:name/tool/:tool {args}` | one tool call, for the browser SDK's `runTool` |
@@ -636,6 +636,9 @@ Available to `hooks.on` (payloads are frozen for `apiVersion: 1`):
 | `webhook.received` | `{ kind, customId, event, body }` |
 
 `session.activity` needs the exact permission `events:session.activity` (a glob does not count), and never carries the command.
+
+A timer, a socket or a watcher belongs in `hooks.start(ctx)`, which runs each time the extension loads and returns the function that
+ends it. The host calls that function before a reload, a disable and a remove. What the top level of a module begins never ends.
 
 These are in-process only: `emitLocal` never reaches the WebSocket, so a payload
 a hook needs (a webhook body, for instance) is not broadcast to browsers.

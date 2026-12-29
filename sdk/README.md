@@ -11,7 +11,7 @@ $ARIGAMI_DIR/user/extensions/<name>/
 ├── listener.ts        ListenerProvider(s) — a Bun module
 ├── tools/             server.ts (an MCP stdio server) or module.ts (plain functions)
 ├── docs/              USAGE.md → generated into a skill Claude can read
-├── hooks.ts           on: {...}, gates: {...}, channels: {...}
+├── hooks.ts           start, on: {...}, gates: {...}, channels: {...}
 └── README.md
 ```
 
@@ -185,6 +185,10 @@ requested or it is approved, 40 while a review is requested, 30 for a draft or a
 import type { Hooks, NotifyChannel } from '@arigami/sdk';
 
 export const hooks: Hooks = {
+  start(ctx) {
+    const timer = setInterval(() => ctx.log('still here'), 60_000);
+    return () => clearInterval(timer);
+  },
   on: {
     'merge.done': async (ev, ctx) => { await ctx.notify({ title: `merged ${ev.branch}`, body: ev.sha.slice(0, 7) }); },
     'listener.fired': async (ev, ctx) => { if (ev.type === 'rss') await ctx.sendPrompt(ev.sessionId, 'summarise'); },
@@ -201,6 +205,11 @@ export const channels: Record<string, NotifyChannel> = {
   telegram: async (payload, ctx) => { /* ctx.fetch(...) */ },
 };
 ```
+
+`start(ctx)` runs each time the extension loads (within 10 s, and an error means that the extension does not load). Begin timers,
+sockets and watchers there and not at the top level of the module: the host imports the module more than once, and it cannot end
+what the top level began. The function that `start` returns runs before a reload, a disable and a remove (within 5 s).
+`ctx.has('start')` is true on a host that has this.
 
 Domain events (payloads are frozen for v1):
 
