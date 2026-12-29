@@ -43,8 +43,8 @@ if (inFreshProcess(import.meta.url, 'new session')) {
     test('a written task is still there after another tab of the form', async () => {
       await form();
       await p.type(task(), 'write the summary');
-      await p.fire(button(/^From trigger/), 'mousedown');
-      expect(button(/^From trigger/).getAttribute('aria-selected')).toBe('true');
+      await p.fire(button(/^Scheduled & triggers/), 'mousedown');
+      expect(button(/^Scheduled & triggers/).getAttribute('aria-selected')).toBe('true');
       await p.fire(button(/^Empty session/), 'mousedown');
       expect(task().value).toBe('write the summary');
     });
