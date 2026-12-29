@@ -77,10 +77,25 @@ const inside = (child: string, parent: string) => child === parent || child.star
  * cleanupPlan in api.ts, same rule).
  */
 export async function ownedWorktree(s: any): Promise<{ dir: string; branch: string | null } | null> {
+  const made = await madeWorktree(s);
+  return made && !inUse(made.dir, s.id) ? made : null;
+}
+
+/** False for a session that was only opened in the worktree. A ticket session records the worktree that its branch already had, without a cleanup. */
+export const madeItsWorktree = (md: any): boolean => !!md?.worktree && !md.worktreeReused && !(md.ticket && md.role !== 'worker' && !md.cleanup);
+
+/** Another session works there, so a delete must not take the folder away. */
+const inUse = (dir: string, except = ''): boolean =>
+  state.listSessions({ archived: true }).some((o) => {
+    const at = state.untildify((o.metadata as any)?.worktree) || state.untildify(o.cwd);
+    return o.id !== except && !!at && inside(norm(at), dir);
+  });
+
+async function madeWorktree(s: any): Promise<{ dir: string; branch: string | null } | null> {
   const md = s?.metadata || {};
   // a restricted session works in a repo or folder of its own (removeOwnRepo): a linked worktree it sits on is not its
   if (s?.profile) return null;
-  if (!md.worktree) return null;
+  if (!madeItsWorktree(md)) return null;
   let dir: string | null = null;
   const at = (state.untildify(md.worktree) as string) || '';
   if (md.role !== 'worker' && at && isWritten(at)) {
@@ -102,21 +117,13 @@ export async function ownedWorktree(s: any): Promise<{ dir: string; branch: stri
   const written = isWritten(dir);
   const top = written ? locateRepo(dir)?.top || null : await git(dir, ['rev-parse', '--show-toplevel']);
   const root = norm(top || dir);
-
-  // Never take a worktree another live session is working in: a chat session
-  // opened inside a ticket's worktree must not remove it when it is deleted.
-  for (const o of state.listSessions({ archived: true })) {
-    if (o.id === s.id) continue;
-    const ow = state.untildify((o.metadata as any)?.worktree) || state.untildify(o.cwd);
-    if (ow && inside(norm(ow), root)) return null;
-  }
   return { dir: root, branch: written ? null : await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']) };
 }
 
 /** The linked worktree a session sits on but does not own (ownedWorktree), so it stays — and the host says so. */
 function notItsWorktree(s: any): { dir: string; reasons: string[] } | null {
   const md = s?.metadata || {};
-  if (!s?.profile && (md.worktree || md.role === 'worker')) return null;
+  if (!s?.profile && (madeItsWorktree(md) || md.role === 'worker')) return null;
   const at = (state.untildify(md.worktree || s?.cwd) as string) || '';
   const r = at ? locateRepo(at) : null;
   if (!r || r.gitDir === r.commonDir) return null;
@@ -149,6 +156,7 @@ export function keptWorktrees(): KeptWorktree[] {
 export async function discardKept(dir: string): Promise<wt.WorktreeResult | null> {
   const row = keptWorktrees().find((r) => r.dir === dir);
   if (!row) return null;
+  if (inUse(dir, row.sessionId)) return { dir, outcome: 'kept', reasons: [IN_USE] };
   const res = await wt.reap(dir, { hints: row.hints, discard: true });
   if (res.outcome === 'removed') writeKept(readKept().filter((r) => r.dir !== dir));
   return res;
@@ -185,9 +193,11 @@ async function ticketWorktree(s: any): Promise<{ dir: string; written: boolean }
   return owned && { dir: owned.dir, written: false };
 }
 
+const IN_USE = 'another session works in it';
+
 async function reapWorktree(s: any, dir: string, report: ReapReport, discard: boolean): Promise<void> {
   const hints = wt.hintsFrom(s.metadata);
-  report.worktree = await wt.reap(dir, { hints, discard });
+  report.worktree = inUse(dir, s.id) ? { dir, outcome: 'kept', reasons: [IN_USE] } : await wt.reap(dir, { hints, discard });
   if (report.worktree.outcome !== 'kept') return;
   const rows = readKept().filter((r) => r.dir !== dir);
   rows.push({ dir, sessionId: s.id, title: String(s.title || s.id), reasons: report.worktree.reasons || [], at: new Date().toISOString(), hints });
@@ -229,7 +239,7 @@ export async function reapSession(
   if (worktree && !s.metadata?.fork) {
     const other = notItsWorktree(s); // never on the sweep's list: it is not ours to remove later either
     if (other) report.worktree = { ...other, outcome: 'kept' };
-    const owned = await ownedWorktree(s);
+    const owned = await madeWorktree(s);
     if (owned) await reapWorktree(s, owned.dir, report, discard);
   }
 
@@ -256,8 +266,9 @@ export async function preview(s: any): Promise<{
   scratch: string | null;
 }> {
   const rows = procs.list();
-  const owned = await ownedWorktree(s);
-  const other = notItsWorktree(s);
+  const own = await madeWorktree(s);
+  const owned = own && !inUse(own.dir, s.id) ? own : null;
+  const other = own && !owned ? { dir: own.dir, reasons: [IN_USE] } : notItsWorktree(s);
   const made = await ticketWorktree(s);
   let scratchDir: string | null = null;
   try {
@@ -324,7 +335,7 @@ export async function sweep(): Promise<SweepReport> {
   if (rows2.length) {
     const left: KeptWorktree[] = [];
     for (const r of rows2) {
-      if (live.has(r.sessionId)) {
+      if (live.has(r.sessionId) || inUse(r.dir)) {
         left.push(r);
         continue;
       }

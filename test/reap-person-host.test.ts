@@ -103,3 +103,25 @@ test.skipIf(isWin)('a session that was only opened in an existing worktree never
   expect(fs.existsSync(path.join(wt, 'wip.txt'))).toBe(true);
   expect((await call('person', 'GET', '/__api/host/kept-worktrees')).json).toEqual([]);
 }, 30_000);
+
+test.skipIf(isWin)('the owner of a worktree goes first: it stays for the other session, and then on the list', async () => {
+  const wt = dirty('shared');
+  const owner = await sessionIn(wt, { worktree: wt }), guest = await sessionIn(wt);
+  expect((await call('person', 'GET', `/__api/sessions/${owner}/cleanup`)).json.preview.worktree).toMatchObject({ dir: wt, action: 'keep' });
+  expect((await call('person', 'DELETE', `/__api/sessions/${owner}`)).json.cleanup.worktree.outcome).toBe('kept');
+
+  const one = `/__api/host/kept-worktrees?dir=${encodeURIComponent(wt)}`;
+  expect((await call('person', 'DELETE', one)).json.outcome).toBe('kept');
+  await call('person', 'DELETE', `/__api/sessions/${guest}`);
+  expect(fs.existsSync(path.join(wt, 'wip.txt'))).toBe(true);
+  expect((await call('person', 'DELETE', one)).json.outcome).toBe('removed');
+}, 30_000);
+
+test.skipIf(isWin)('a ticket that reused the worktree of a person never takes it along', async () => {
+  for (const [name, mark] of [['reused', { worktreeReused: true, cleanup: ['true'] }], ['reused-before-the-mark', {}]] as const) {
+    const wt = dirty(name);
+    const id = await sessionIn(wt, { ticket: 'ABC-1', worktree: wt, ...mark });
+    expect((await call('person', 'DELETE', `/__api/sessions/${id}`)).json.cleanup.worktree.outcome).toBe('kept');
+    expect(fs.existsSync(path.join(wt, 'wip.txt'))).toBe(true);
+  }
+}, 30_000);
