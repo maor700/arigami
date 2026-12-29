@@ -25,6 +25,20 @@
     ],
     "resources": {
       "resources-staged": "resources-staged"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "curl",
+          "git"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "curl",
+          "git"
+        ]
+      }
     }
   }
 }
