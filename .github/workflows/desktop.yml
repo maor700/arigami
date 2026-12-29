@@ -142,12 +142,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    # GitHub sometimes has no free Apple silicon runner and the job fails before
+    # it starts. desktop-retry.yml runs it again, on the Intel Mac: that machine
+    # cross-builds the same file (CROSS_TARGET below).
+    runs-on: ${{ matrix.name == 'macos-arm64' && github.run_attempt > 1 && 'macos-15-intel' || matrix.os }}
+    env:
+      CROSS_TARGET: ${{ matrix.name == 'macos-arm64' && github.run_attempt > 1 && 'aarch64-apple-darwin' || '' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.name == 'macos-arm64' && 'aarch64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
@@ -237,7 +244,7 @@ jobs:
       # Stages the compiled sidecar + its resources where bundle.resources
       # expects them. tauri-build fails outright without it.
       - name: stage the sidecar (desktop/build.sh)
-        run: bash desktop/build.sh
+        run: bash desktop/build.sh ${CROSS_TARGET:+--target=bun-darwin-arm64}
 
       # The sidecar is a resource, not a Tauri externalBin, so the bundler does
       # not sign it — and notarization rejects an unsigned Mach-O inside
@@ -272,20 +279,37 @@ jobs:
         working-directory: desktop/src-tauri
         run: |
           set -eu
-          if [ -n "${TAURI_CONFIG_OVERRIDE:-}" ]; then
-            bun x "@tauri-apps/cli@^2" build --config "$TAURI_CONFIG_OVERRIDE"
-          else
-            bun x "@tauri-apps/cli@^2" build
-          fi
+          bun x "@tauri-apps/cli@^2" build \
+            ${CROSS_TARGET:+--target "$CROSS_TARGET"} \
+            ${TAURI_CONFIG_OVERRIDE:+--config "$TAURI_CONFIG_OVERRIDE"}
+
+      # macOS calls an app with a broken signature "damaged" and offers no way
+      # to open it, and a file for the other processor does not start.
+      - name: check the Mac app
+        if: runner.os == 'macOS'
+        env:
+          ARCH: ${{ matrix.name == 'macos-arm64' && 'arm64' || 'x86_64' }}
+        run: |
+          set -eu
+          app="$(find desktop/src-tauri/target -path '*/release/bundle/macos/*.app' -prune | head -1)"
+          [ -n "$app" ] || { echo "::error::no .app in the bundle"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          server="$app/Contents/Resources/resources-staged/arigami-server"
+          codesign --verify --strict --verbose=2 "$server"
+          for f in "$app"/Contents/MacOS/* "$server"; do
+            [ "$(lipo -archs "$f")" = "$ARCH" ] || { echo "::error::$f is $(lipo -archs "$f"), not $ARCH"; exit 1; }
+          done
 
       # Everything the bundler produced, flattened into one directory. `rw.*`
-      # is the scratch disk image the macOS dmg step leaves behind mid-build.
+      # is the scratch disk image the macOS dmg step leaves behind mid-build, and
+      # the AppImage step leaves its own tools (linuxdeploy-*.AppImage) there:
+      # only files with our name are installers.
       - name: collect
         run: |
           set -eu
           mkdir -p dist-installers
-          find desktop/src-tauri/target/release/bundle -type f \
-            ! -name 'rw.*' \
+          find desktop/src-tauri/target -path '*/release/bundle/*' -type f \
+            -name 'Arigami*' \
             \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
                -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
             -exec cp {} dist-installers/ \;
