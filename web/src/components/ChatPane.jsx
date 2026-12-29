@@ -3,6 +3,7 @@ import Md from './Md.jsx';
 import { loadOlderChat, loadFullChatEvent, chatHasMore, endChatJump, useStore } from '../lib/store.js';
 import { api } from '../lib/api.js';
 import DiffCard from './DiffCard.jsx';
+import { FirstChatIdeas } from './FirstRun.jsx';
 import { EngineSwitchLine } from './EngineSwitch.jsx';
 import { EditMessage, ForkedLine, MessageActions, Versions } from './EditMessage.jsx';
 import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
@@ -936,9 +937,12 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
           (loading ? (
             <ChatSkeleton label={t('chat.loadingTranscript')} />
           ) : (
-            <div className="py-6 text-center text-xs text-[var(--term-faint)]">
-              {t('chat.noMessages')}
-            </div>
+            <>
+              {allSessions.filter((s) => !s.archived).length === 1 && <FirstChatIdeas sessionId={sessionId} />}
+              <div className="py-6 text-center text-xs text-[var(--term-faint)]">
+                {t('chat.noMessages')}
+              </div>
+            </>
           ))}
         {(() => {
           // Stable keys independent of absolute position: when history

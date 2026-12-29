@@ -307,6 +307,8 @@ export const strings = {
   'launcher.firstRun.chip.whatsapp.prompt': 'Connect my WhatsApp and show me my most recent chats.',
   'launcher.firstRun.chip.clone': 'Clone a repo',
   'launcher.firstRun.chip.clone.prompt': 'Clone this repository into the workspace and give me a short tour of it: <paste a git URL>',
+  'launcher.firstRun.chip.mail': 'Sum up my email',
+  'launcher.firstRun.chip.mail.prompt': 'Connect my Gmail and sum up the emails that came in today. Do not send or delete anything.',
   'launcher.firstRun.advanced': 'Advanced: from a ticket, a trigger, or with options',
   'launcher.firstRun.legacySub': 'Paste a Linear ticket to spin up your first session.',
   'launcher.firstRun.createTitle': 'Create session',

@@ -307,6 +307,8 @@ export const strings = {
   'launcher.firstRun.chip.whatsapp.prompt': 'תחבר את הוואטסאפ שלי ותראה לי את השיחות האחרונות.',
   'launcher.firstRun.chip.clone': 'שכפל ריפו',
   'launcher.firstRun.chip.clone.prompt': 'תשכפל את הריפו הזה לתוך ה-workspace ותן לי סיור קצר בו: <הדבק כתובת git>',
+  'launcher.firstRun.chip.mail': 'סיכום המיילים שלי',
+  'launcher.firstRun.chip.mail.prompt': 'צריך לחבר את ה-Gmail שלי ולסכם את המיילים שהגיעו היום. בלי לשלוח ובלי למחוק כלום.',
   'launcher.firstRun.advanced': 'מתקדם: מכרטיס, מטריגר, או עם אפשרויות',
   'launcher.firstRun.legacySub': 'הדביקו כרטיס Linear כדי להתחיל את הסשן הראשון שלכם.',
   'launcher.firstRun.createTitle': 'יצירת סשן',

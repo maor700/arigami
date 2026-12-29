@@ -107,7 +107,8 @@ test('wizard, Setup, first run and the chat card treat the three engines as one 
   expect(wiz).toMatch(/\.filter\(\(s\) => s\.id === 'claude' \|\| !ENGINE_STEPS\.has\(s\.id\)\)/);
   expect(wiz).toMatch(/ENGINE_STEPS\.has\(view\?\.current\) \? 'claude' : view\?\.current/);
   expect(src('components/Setup.jsx')).toMatch(/setEngines\(enginesFrom\(ov\)\)/);
-  expect(src('components/FirstRun.jsx')).toMatch(/anyEngineConnected\(enginesFrom\(ov\)\)/);
+  expect(src('components/EngineNotice.jsx')).toMatch(/setEngines\(enginesFrom\(ov\)\)/);
+  expect(src('components/FirstRun.jsx')).toMatch(/engines = useEngines\(\)[\s\S]*anyEngineConnected\(engines\)/);
   const card = src('components/setup/SetupCard.jsx');
   expect(card).toMatch(/const isEngine = ENGINE_CAP_IDS\.includes\(capFamily\(capability\)\);/);
   expect(card).toMatch(/engineDone && isEngine && engineDone !== capability/);
