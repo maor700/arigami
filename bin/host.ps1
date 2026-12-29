@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   host.ps1 — lifecycle CLI for arigami on Windows.
-  The Windows counterpart of bin/host: start|stop|restart|status|logs [-f]|doctor|launch|install|uninstall
+  The Windows counterpart of bin/host: start|stop|restart|status|logs [-f]|doctor|pair|launch|install|uninstall
 
 .DESCRIPTION
   Same contract as the bash version — pidfile + logs under $HOME\.arigami\,
@@ -10,9 +10,9 @@
   `open -na "Google Chrome"` → chrome.exe --app on a dedicated profile.
 
 .EXAMPLE
-  bin\host.ps1 start
-  bin\host.ps1 launch
-  bin\host.ps1 install     # autostart at logon
+  bin\host start
+  bin\host launch
+  bin\host install     # autostart at logon
 #>
 [CmdletBinding()]
 param(
@@ -41,11 +41,17 @@ if (Test-Path $CONFIG) {
   } catch { }
 }
 $URL = "http://localhost:$PORT"
+# The server listens on IPv4 only. Windows tries ::1 first for "localhost", and that uses up the 2 seconds of a health check.
+$PROBE = "http://127.0.0.1:$PORT"
+$PAIRFILE = Join-Path $DIR 'run\pairing-code'
 
 function Write-Ok   ([string]$m) { Write-Host $m -ForegroundColor Green }
 function Write-Bad  ([string]$m) { Write-Host $m -ForegroundColor Red }
 function Write-Warn ([string]$m) { Write-Host $m -ForegroundColor Yellow }
 function Write-Dim  ([string]$m) { Write-Host $m -ForegroundColor DarkGray }
+
+# Start-Process and scheduled tasks join their arguments with spaces and add no quotes.
+function Get-Quoted([string]$Path) { '"{0}"' -f $Path }
 
 function Get-BunPath {
   $bun = (Get-Command bun -ErrorAction SilentlyContinue).Source
@@ -57,7 +63,7 @@ function Get-BunPath {
 
 function Test-Health {
   try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "$URL/__api/config" | Out-Null
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "$PROBE/__api/config" | Out-Null
     return $true
   } catch { return $false }
 }
@@ -134,6 +140,23 @@ function Wait-Health([int]$Tries = 40) {
   return $false
 }
 
+# A host without an admin asks for this code in the browser.
+function Show-PairingCode {
+  if (Test-Path $PAIRFILE) {
+    Write-Host '  pairing code: ' -NoNewline
+    Write-Host (Get-Content $PAIRFILE -Raw).Trim() -ForegroundColor Yellow -NoNewline
+    Write-Host '   (enter it once in the cockpit, and you are the admin)'
+  }
+}
+
+function New-PairingCode {
+  $bun = Get-BunPath
+  if (-not $bun) { Write-Bad 'bun not found on PATH - install from https://bun.sh'; exit 1 }
+  $env:ARIGAMI_DIR = $DIR
+  & $bun (Join-Path $ROOT 'server\auth.ts') pair
+  exit $LASTEXITCODE
+}
+
 function Start-Host {
   if (Test-Health) {
     Write-Warn "already running (pid $(Get-HostPid)) on :$PORT"
@@ -157,7 +180,7 @@ function Start-Host {
     # dies with "The task is disabled".
     Enable-ScheduledTask -TaskName $TASK -ErrorAction SilentlyContinue | Out-Null
     Start-ScheduledTask -TaskName $TASK
-    if (Wait-Health) { Write-Ok "* host started (scheduled task) -> $URL"; return 0 }
+    if (Wait-Health) { Write-Ok "* host started (scheduled task) -> $URL"; Show-PairingCode; return 0 }
     Write-Bad 'scheduled task started but health check failed - see: host.ps1 logs'
     return 1
   }
@@ -166,14 +189,14 @@ function Start-Host {
   if (-not $bun) { Write-Bad 'bun not found on PATH - install from https://bun.sh'; return 1 }
 
   $proc = Start-Process -FilePath $bun `
-    -ArgumentList (Join-Path $ROOT 'server\index.ts') `
+    -ArgumentList (Get-Quoted (Join-Path $ROOT 'server\index.ts')) `
     -WorkingDirectory $ROOT `
     -RedirectStandardOutput $LOG -RedirectStandardError $ERRLOG `
     -WindowStyle Hidden -PassThru
   Set-Content -Path $PIDFILE -Value $proc.Id -Encoding ascii
 
   for ($i = 0; $i -lt 40; $i++) {
-    if (Test-Health) { Write-Ok "* host started (pid $($proc.Id)) -> $URL"; return 0 }
+    if (Test-Health) { Write-Ok "* host started (pid $($proc.Id)) -> $URL"; Show-PairingCode; return 0 }
     if ($proc.HasExited) {
       Write-Bad "x process died on startup (exit $($proc.ExitCode)) - see: host.ps1 logs"
       return 1
@@ -239,7 +262,7 @@ function Get-HostStatus {
   if (Test-Health) {
     $sessions = '?'
     try {
-      $s = Invoke-RestMethod -TimeoutSec 2 "$URL/__api/sessions"
+      $s = Invoke-RestMethod -TimeoutSec 2 "$PROBE/__api/sessions"
       $sessions = @($s).Count
     } catch { }
     $mgr = if (Get-HostTask) { ' (scheduled task)' } else { '' }
@@ -304,7 +327,7 @@ function Install-Autostart {
   if ($procId) { Stop-Tree $procId | Out-Null; Remove-Item $PIDFILE -ErrorAction SilentlyContinue }
 
   $action  = New-ScheduledTaskAction -Execute $bun `
-    -Argument (Join-Path $ROOT 'server\index.ts') -WorkingDirectory $ROOT
+    -Argument (Get-Quoted (Join-Path $ROOT 'server\index.ts')) -WorkingDirectory $ROOT
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
   # RestartCount/Interval is the closest thing to launchd's KeepAlive.
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries `
@@ -317,7 +340,8 @@ function Install-Autostart {
   Enable-ScheduledTask -TaskName $TASK | Out-Null
   Start-ScheduledTask -TaskName $TASK
   Write-Ok "* installed scheduled task '$TASK' (host :$PORT), starts at logon"
-  Write-Dim '  The cockpit window is opened separately: bin\host.ps1 launch'
+  Write-Dim '  The cockpit window is opened separately: bin\host launch'
+  if (Wait-Health) { Show-PairingCode }
   return 0
 }
 
@@ -348,14 +372,14 @@ function Get-ChromePath {
 function Start-Cockpit {
   if ((Start-Host) -ne 0) { return 1 }
   $chrome = Get-ChromePath
-  if (-not $chrome) { Write-Bad 'Chrome (or Edge) not found - open ' -NoNewline; Write-Host "$URL/__host/"; return 1 }
+  if (-not $chrome) { Write-Bad "Chrome (or Edge) not found - open $URL/__host/"; return 1 }
 
   $profileDir = Join-Path $DIR 'chrome-profile'
   New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
   # A force-killed browser leaves Singleton* locks that block the next launch
   # with this profile. Clear them when nothing is using the profile.
   $inUse = Get-CimInstance Win32_Process -Filter "Name='$(Split-Path $chrome -Leaf)'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like "*user-data-dir=$profileDir*" }
+    Where-Object { $_.CommandLine -like "*user-data-dir=*$profileDir*" }
   if (-not $inUse) {
     Get-ChildItem $profileDir -Filter 'Singleton*' -ErrorAction SilentlyContinue |
       Remove-Item -Force -ErrorAction SilentlyContinue
@@ -365,7 +389,7 @@ function Start-Cockpit {
   # Dedicated profile + --app = a standalone window (no tabs/omnibox) with its
   # own persistent cockpit sign-in, isolated from your everyday browser.
   Start-Process -FilePath $chrome -ArgumentList @(
-    "--user-data-dir=$profileDir",
+    "--user-data-dir=$(Get-Quoted $profileDir)",
     "--app=$URL/__host/",
     '--no-first-run',
     '--no-default-browser-check'
@@ -381,11 +405,12 @@ switch ($Command.ToLower()) {
   'status'    { Get-HostStatus; exit 0 }
   'logs'      { Show-Logs; exit 0 }
   'doctor'    { Invoke-Doctor; exit 0 }
+  'pair'      { New-PairingCode }
   'install'   { exit (Install-Autostart) }
   'uninstall' { exit (Uninstall-Autostart) }
   { $_ -in 'launch', 'app' } { exit (Start-Cockpit) }
   default {
-    Write-Host 'usage: host.ps1 <launch|start|stop|restart|status|logs [-f]|doctor|install|uninstall>'
+    Write-Host 'usage: host.ps1 <launch|start|stop|restart|status|logs [-f]|doctor|pair|install|uninstall>'
     exit 1
   }
 }
