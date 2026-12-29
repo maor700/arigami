@@ -620,8 +620,8 @@ path is still unverified, so don't take "~/Library/Logs/Arigami/" on faith;
 x64, `windows-latest`, `macos-latest` for arm64, `macos-15-intel` for Intel —
 `macos-13`, the old Intel label, is retired) and attaches the resulting
 installers to the GitHub Release for the tag. When a job fails, or GitHub has no
-free runner for it, `desktop-retry.yml` runs it again, at most twice, and the
-arm64 Mac file is then cross-built on the Intel Mac. It uses the npm
+free runner for it, the `retry` job starts a new run for the missing files, at
+most twice, and the arm64 Mac file is then cross-built on the Intel Mac. It uses the npm
 `@tauri-apps/cli` (via `bun x`) rather than `cargo install tauri-cli`, which
 would compile the CLI from source on every runner.
 
