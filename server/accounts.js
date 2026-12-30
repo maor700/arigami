@@ -513,11 +513,22 @@ export function pickSessionAccount(provider = DEFAULT_PROVIDER) {
 }
 
 // ---- mutations --------------------------------------------------------------
+const signInListeners = new Set();
+/** Runs with the account id each time an account gets working credentials: a new account, a repeated sign-in or a renewed token. */
+export function onSignedIn(fn) {
+  signInListeners.add(fn);
+  return () => signInListeners.delete(fn);
+}
+export function noteSignedIn(id) {
+  for (const fn of signInListeners) fn(id);
+}
+
 function pushAccount(acc) {
   store.accounts.push(acc);
   if (!store.activeIds[acc.provider]) store.activeIds[acc.provider] = acc.id;
   save();
   broadcast({ type: 'accounts-updated', accounts: listAccounts() });
+  noteSignedIn(acc.id);
   return redact(acc);
 }
 
@@ -595,6 +606,7 @@ export function renewCodexAccount({ id, pendingDir, email = null, plan = null })
   a.quarantineUntil = null; // a fresh login ends any cooldown the dead one earned
   save();
   broadcast({ type: 'accounts-updated', accounts: listAccounts() });
+  noteSignedIn(a.id);
   return redact(a);
 }
 
@@ -621,7 +633,10 @@ export function updateOAuthTokens(id, { access, refresh, expiresAt, email = null
   if (email) a.email = email;
   if (org) a.org = org;
   save();
-  if (access) for (const fn of tokenRotationListeners) fn(id, access);
+  if (access) {
+    for (const fn of tokenRotationListeners) fn(id, access);
+    noteSignedIn(id);
+  }
   return redact(a);
 }
 

@@ -75,6 +75,7 @@ import * as extensions from './extensions.js';
 import { hostMcpServers, ownerStdioServers } from './lib/mcp-servers.js';
 import { codexServersFor, codexCredentialsFile, codexMcpHome, GLOBAL } from './mcp-connections.js';
 import { looksLikeCodexLimit, setCodexCatalogSource, setCodexWindowSource } from './lib/codex-quota.js';
+import { askToSignIn, codexSignedOut, signedOutError } from './engine-signin.js';
 import { codexRealHome, codexAuthPathFor, codexHomeOfAccount, getActiveId } from './accounts.js';
 import { isRestrictive, hookSettings, serverReachable } from './agent-policy.js';
 import { policyForSession, spawnEnvFor } from './session-profile.js';
@@ -468,7 +469,7 @@ function codexPrepare(s: Session, _opts: { resume: boolean }): void {
   // pin to a vanished account falls back to the active codex account.
   const authSrc = codexAuthPathFor(s.claude?.accountId);
   if (!authSrc) {
-    throw new Error('no Codex account is connected — add one under Settings › Connections › Accounts (sign in with ChatGPT or paste an OpenAI API key), or run `codex login` on the host');
+    throw signedOutError('no Codex account is connected — sign in with ChatGPT or paste an OpenAI API key');
   }
   linkDir(path.join(codexHome, 'auth.json'), authSrc);
 
@@ -729,6 +730,13 @@ function reapGivenUpHostTool(id: string, tool: string | null): void {
 }
 
 /** P2-6: a limit-looking error goes to codex-recovery.ts, which confirms it via account/rateLimits/read before noting or acting. */
+/** The turn failed on the account's sign-in: the card replaces the raw error. */
+function onSignedOutText(id: string, text: string): boolean {
+  if (looksLikeCodexLimit(text) || !codexSignedOut(text)) return false;
+  askToSignIn(id, { text }).catch(() => {});
+  return true;
+}
+
 function onLimitText(id: string, text: string): void {
   if (!looksLikeCodexLimit(text)) return;
   import('./codex-recovery.js').then((m) => m.onCodexLimit(id, text)).catch(() => {});
@@ -846,6 +854,7 @@ function codexHandleEvent(id: string, raw: unknown): void {
       // A failing turn usually ends with the SAME message twice: once as the
       // last top-level `error` event and once as turn.failed's `error.message`
       // (verified on the 401 fixture). Say it once.
+      if (onSignedOutText(id, text)) st.errs.add(text);
       if (!st.errs.has(text)) {
         st.errs.add(text);
         appendChat(id, { kind: 'error', text, isError: true });
@@ -1032,7 +1041,7 @@ setCodexWindowSource(() => codexModels().map((m) => ({ id: m.id, contextWindow: 
 // fixtures in test/fixtures/codex-stream/ without spawning anything.
 export { codexDriver, codexPrepare, codexBuildSpawn, codexHandleEvent, codexModelArgs, flatToolName, mcpTables, TOOL_TIMEOUT_SEC };
 // Shared with the app-server driver (server/codex-app.ts).
-export { CODEX_MODEL_RE, EFFORTS, isCodexEffort, textOfContent, restrictedAgentOf, reapGivenUpHostTool, onLimitText, onTurnEnd };
+export { CODEX_MODEL_RE, EFFORTS, isCodexEffort, textOfContent, restrictedAgentOf, reapGivenUpHostTool, onSignedOutText, onLimitText, onTurnEnd };
 
 /** One picker row for a Codex model — the catalog fields the cockpit needs. */
 export type CodexModelRow = { id: string; name: string; desc: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };

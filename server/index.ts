@@ -545,6 +545,7 @@ server.listen(cfg.port, cfg.bind, () => {
       import('./funnel.js').then((f) => { try { f.firstTime('install'); } catch {} }).catch(() => {});
       import('./telemetry.js').then((tm) => { try { tm.start(); } catch {} }).catch(() => {});
       // Keep OAuth-login accounts' 8h access tokens renewed from their refresh tokens.
+      import('./engine-signin.js').then((s) => s.watchSignIns()).catch(() => {});
       import('./oauth-login.js').then((o: any) => o.startTokenRefresher()).catch(() => {});
       return import('./usage.js').then((u: any) => u.startUsagePolling());
     })

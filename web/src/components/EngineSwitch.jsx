@@ -5,17 +5,18 @@ import { api } from '../lib/api.js';
 import { useT } from '../lib/i18n.js';
 import { ENGINE_IDS, engineLabel, normalizeEngine } from '../lib/engines.js';
 import { untilTime } from '../lib/time.js';
+import { ConnectEngine } from './EngineNotice.jsx';
 import { Button } from './ui/index.js';
 
 const REASONS = ['working', 'waiting', 'switching', 'restricted', 'asks-first', 'not-connected'];
 
 /** What the host says about each engine for this session, read again each time the menu opens or the session changes state. */
-export function useEngineChoices(session, open) {
+export function useEngineChoices(session, open, version = 0) {
   const [info, setInfo] = useState(null);
   const load = useCallback(() => {
     api.get(`/sessions/${session.id}/engine`).then(setInfo).catch(() => setInfo(null));
   }, [session.id]);
-  useEffect(() => { if (open) load(); }, [open, load, session.engine, session.claude?.state, session.action, session.switchingEngine]);
+  useEffect(() => { if (open) load(); }, [open, load, session.engine, session.claude?.state, session.action, session.switchingEngine, version]);
   return info;
 }
 
@@ -41,7 +42,7 @@ function quotaText(choice, t) {
 }
 
 /** The step after an engine was picked: what goes over, or why it cannot and what to do about it. */
-export function EngineSwitchStep({ session, info, engine, onClose }) {
+export function EngineSwitchStep({ session, info, engine, onClose, onConnected }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(null);
@@ -73,7 +74,7 @@ export function EngineSwitchStep({ session, info, engine, onClose }) {
         <div className="mt-3 flex justify-end gap-2">
           <Button autoFocus variant="outline" size="sm" onClick={onClose}>{t('rail.engine.back')}</Button>
           {code === 'not-connected' && (
-            <Button asChild variant="primary" size="sm"><a data-engine-connect href="#/settings/connections/claude">{t('rail.engine.connect', { engine: name })}</a></Button>
+            <ConnectEngine engine={engine} variant="primary" onDone={() => { setFailed(null); onConnected?.(); }} />
           )}
           {!code && <Button variant="primary" size="sm" onClick={go}>{t('rail.engine.again')}</Button>}
         </div>

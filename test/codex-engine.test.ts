@@ -581,13 +581,13 @@ test('prepare refuses to spawn without a codex login, instead of failing with a 
       "const cx=await import('./server/codex.ts');" +
       "const s=st.createSession({title:'codex',engine:'codex'});" +
       'try{cx.codexPrepare(st.getSession(s.id),{resume:false});emit({threw:false});}' +
-      'catch(e){emit({threw:true,msg:e.message});}',
+      'catch(e){emit({threw:true,msg:e.message,signedOut:e.signedOut});}',
     // point at a directory that has no auth.json
     env({ ARIGAMI_CODEX_HOME: path.join(dir, 'nowhere') })
   );
   expect(r.ok).toBe(true);
   expect(r.out[0].threw).toBe(true);
-  expect(r.out[0].msg).toContain('codex login');
+  expect(r.out[0]).toMatchObject({ msg: expect.stringContaining('no Codex account'), signedOut: true });
 });
 
 test('ENGINE/A3: an agent with an allowlist runs — its policy hook is written to $CODEX_HOME/hooks.json and the spawn trusts it', () => {

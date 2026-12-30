@@ -9,6 +9,7 @@ import { HOME } from './lib/platform.js';
 import { cfg, getSession, setClaude, untildify } from './state.js';
 import { broadcast } from './bus.js';
 import { auth } from './auth.js';
+import { askToSignIn, geminiSignedOut, signedOutError } from './engine-signin.js';
 import { HOST_MARK } from './lib/session-procs.js';
 import * as scratch from './lib/scratch.js';
 import * as sessionMcp from './lib/session-mcp.js';
@@ -520,7 +521,8 @@ async function startSession(id: string, p: any): Promise<void> {
   const sid = r.result?.sessionId || (r.error ? null : prev);
   if (r.error || !sid) {
     const msg = String(r.error?.message || 'no session id');
-    appendChat(id, { kind: 'error', text: `gemini: could not start a session: ${msg}${/auth|log ?in|credential/i.test(msg) ? ` — ${AGY_SIGNED_OUT}` : ''}` });
+    if (geminiSignedOut(msg)) askToSignIn(id, { text: msg }).catch(() => {});
+    else appendChat(id, { kind: 'error', text: `gemini: could not start a session: ${msg}` });
     setClaude(id, { state: 'idle' });
     return;
   }
@@ -648,8 +650,10 @@ function onPromptDone(id: string, st: AcpState, r: { result?: any; error?: any }
   const stop = String(r.result?.stopReason || '');
   if (r.error) {
     const msg = String(r.error.message || 'the turn failed');
-    appendChat(id, { kind: 'error', text: `gemini: ${msg}`, isError: true });
-    if (looksLikeGeminiLimit(msg)) import('./gemini-recovery.js').then((m) => m.onGeminiLimit(id, msg)).catch(() => {});
+    const limited = looksLikeGeminiLimit(msg);
+    if (!limited && geminiSignedOut(msg)) askToSignIn(id, { text: msg }).catch(() => {});
+    else appendChat(id, { kind: 'error', text: `gemini: ${msg}`, isError: true });
+    if (limited) import('./gemini-recovery.js').then((m) => m.onGeminiLimit(id, msg)).catch(() => {});
   } else if (stop === 'cancelled') {
     appendChat(id, { kind: 'system', text: '⏹ interrupted' });
   } else if (wasCompaction) {
@@ -922,7 +926,7 @@ function geminiEnv(): NodeJS.ProcessEnv {
 
 function acpPrepare(s: Session, _opts: { resume: boolean }): void {
   requireAgy();
-  if (!agyLoggedIn()) throw new Error(AGY_SIGNED_OUT);
+  if (!agyLoggedIn()) throw signedOutError(AGY_SIGNED_OUT);
   writeSessionDir(s);
 }
 

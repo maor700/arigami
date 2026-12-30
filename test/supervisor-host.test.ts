@@ -545,14 +545,12 @@ test('send_message reaches a codex peer with no shared project folder (task_sess
   expect(transcript).toContain('ping from a peer session, cross-engine');
 }, 30000);
 
-test('codex: a 401 points at Settings › Accounts (no Claude card), a 429 never touches the claude ladder', async () => {
+test('codex: a 401 opens the Codex sign-in card, a 429 never touches the claude ladder', async () => {
   const sid = (await api('POST', '/__api/sessions', { title: 'codex-auth', cwd: ws, engine: 'codex' })).json.id;
   expect((await session(sid)).engine).toBe('codex');
   await api('POST', `/__api/sessions/${sid}/message`, { text: 'please AUTHFAIL' });
-  await until(async () => /Accounts \(Codex\)/.test(await chatText(sid)), 20000);
-  const s = await session(sid);
-  expect(s.claude?.setupRequest || null).toBeNull();
-  expect(incidents().some((i) => i.sessionId === sid && i.action === 'refresh-auth' && i.outcome === 'skipped')).toBe(true);
+  await until(async () => (await session(sid)).claude?.setupRequest, 20000);
+  expect((await session(sid)).claude.setupRequest).toMatchObject({ capability: 'codex', signIn: true });
   expect((await api('POST', `/__api/sessions/${sid}/autocompact`, { pct: 80 })).status).toBe(400);
 
   const lim = (await api('POST', '/__api/sessions', { title: 'codex-limit', cwd: ws, engine: 'codex', model: 'gpt-5.6-terra' })).json.id;

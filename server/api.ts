@@ -44,6 +44,7 @@ import * as ticketProvision from './ticket-provision.js';
 import * as browserActions from './lib/browser-actions.js';
 import { unwatchDialogs, watchDialogs } from './lib/hidden-dialogs.js';
 import * as sharedDesktop from './lib/shared-desktop.js';
+import type { SignIn } from './engine-signin.js';
 import * as caps from './capabilities.js';
 import * as panelCards from './panel-cards.js';
 import * as vp from './voice-providers.js';
@@ -152,7 +153,9 @@ interface PendingSetup {
   detail: string;
   createdAt: string;
   lines: string[]; // agent narration (report_setup progress lines)
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
+  /** The session's own engine needs a sign-in. No agent waits on such a card, so it stays open until somebody signs in. */
+  signIn?: SignIn;
   // Agents blocked on this card (manual/ask). Empty in auto mode.
   waiters: Array<(r: SetupResult) => void>;
 }
@@ -163,9 +166,9 @@ const pendingSetups = new Map<string, PendingSetup>();
 const closedSetups = new Map<string, PendingSetup>();
 const CLOSED_SETUPS_MAX = 200;
 
-type PersistedSetup = Pick<PendingSetup, 'id' | 'sessionId' | 'capability' | 'owner' | 'why' | 'mode' | 'state' | 'evidence' | 'detail' | 'createdAt' | 'lines'>;
+type PersistedSetup = Pick<PendingSetup, 'id' | 'sessionId' | 'capability' | 'owner' | 'why' | 'mode' | 'state' | 'evidence' | 'detail' | 'createdAt' | 'lines' | 'signIn'>;
 function persistPendingSetups(): void {
-  const list: PersistedSetup[] = [...pendingSetups.values()].map(({ id, sessionId, capability, owner, why, mode, state: st, evidence, detail, createdAt, lines }) => ({ id, sessionId, capability, owner, why, mode, state: st, evidence, detail, createdAt, lines }));
+  const list: PersistedSetup[] = [...pendingSetups.values()].map(({ id, sessionId, capability, owner, why, mode, state: st, evidence, detail, createdAt, lines, signIn }) => ({ id, sessionId, capability, owner, why, mode, state: st, evidence, detail, createdAt, lines, signIn }));
   try {
     fs.mkdirSync(path.dirname(caps.SETUP_PENDING_FILE), { recursive: true });
     fs.writeFileSync(caps.SETUP_PENDING_FILE, JSON.stringify(list, null, 2) + '\n');
@@ -192,7 +195,7 @@ function loadPendingSetups(): void {
   for (const p of list) {
     if (!p || typeof p.id !== 'string' || !state.getSession(p.sessionId)) continue;
     if (!['pending', 'auto', 'failed'].includes(p.state)) continue;
-    pendingSetups.set(p.id, { ...p, owner: caps.parseOwner(p.owner) || ownerOfSession(p.sessionId, p.capability), lines: Array.isArray(p.lines) ? p.lines : [], evidence: p.evidence ?? null, timer: setupTimer(p.id, p.createdAt), waiters: [] });
+    pendingSetups.set(p.id, { ...p, owner: caps.parseOwner(p.owner) || ownerOfSession(p.sessionId, p.capability), lines: Array.isArray(p.lines) ? p.lines : [], evidence: p.evidence ?? null, timer: p.signIn ? undefined : setupTimer(p.id, p.createdAt), waiters: [] });
   }
   if (pendingSetups.size) persistPendingSetups();
 }
@@ -1085,6 +1088,7 @@ function setupCardPayload(e: PendingSetup): Record<string, unknown> {
     detail: e.detail,
     lines: e.lines,
     owner: e.owner,
+    ...(e.signIn ? { signIn: e.signIn } : {}),
   };
 }
 const identityView = (owner: caps.Owner = caps.GLOBAL_OWNER): { email: string; owner: caps.Owner } | null => {
@@ -1144,7 +1148,7 @@ function finishSetup(e: PendingSetup, outcome: 'done' | 'skipped' | 'timeout', o
   if (opts.detail) e.detail = opts.detail;
   if (opts.evidence !== undefined) e.evidence = opts.evidence;
   const s = state.getSession(e.sessionId);
-  if (s && (s.claude as any)?.setupRequest?.id === e.id) state.setClaude(e.sessionId, { state: 'working', setupRequest: null } as any);
+  if (s && (s.claude as any)?.setupRequest?.id === e.id) state.setClaude(e.sessionId, { ...(e.signIn ? {} : { state: 'working' }), setupRequest: null } as any);
   broadcastSetup(e);
   caps.appendAudit({ sessionId: e.sessionId, capability: e.capability, mode: e.mode, result: outcome, evidence: e.evidence, human: opts.human, detail: e.detail, owner: e.owner });
   import('./funnel.js').then((f) => f.emit(outcome === 'done' ? 'setup.completed' : 'setup.skipped', { capability: e.capability, mode: e.mode, ...(outcome === 'timeout' ? { timeout: true } : {}) })).catch(() => {});
@@ -1196,11 +1200,12 @@ export function resolveIdentityAfterTakeover(sessionId: string): { resolved: boo
 }
 
 /** A manual connection landed (REST payload / wizard) — close every open card for that capability. */
-function resolveSetupsFor(capability: string, detail: string, human = true, owner: caps.Owner = caps.GLOBAL_OWNER): number {
+function resolveSetupsFor(capability: string, detail: string, human = true, owner: caps.Owner = caps.GLOBAL_OWNER, signedIn = true): number {
   let n = 0;
   for (const e of [...pendingSetups.values()]) {
-    if (e.capability !== capability || e.owner !== owner) continue;
+    if (e.capability !== capability || e.owner !== owner || (e.signIn && !signedIn)) continue;
     finishSetup(e, 'done', { detail, human });
+    if (e.signIn) import('./engine-signin.js').then((m) => m.resume(e.sessionId, null)).catch(() => {});
     n++;
   }
   return n;
@@ -2216,7 +2221,7 @@ async function handleSetupRequest(res: ServerResponse, body: Record<string, unkn
  * Claude account turns out to be signed out gets a `claude` card instead of
  * a dead-end "please run /login").
  */
-export function openSetupCard(sessionId: string, cap: caps.Capability, why: string, requested?: SetupMode, detail = ''): PendingSetup {
+export function openSetupCard(sessionId: string, cap: caps.Capability, why: string, requested?: SetupMode, detail = '', signIn?: SignIn): PendingSetup {
   const capability = cap.id;
   // Re-request on an open card (e.g. after a failed auto → manual): attach.
   let entry = openSetupFor(sessionId, capability);
@@ -2234,7 +2239,8 @@ export function openSetupCard(sessionId: string, cap: caps.Capability, why: stri
       id, sessionId, capability, owner, why, mode,
       state: 'pending',
       evidence: null, detail, createdAt: new Date().toISOString(), lines: [],
-      timer: setupTimer(id, new Date().toISOString()),
+      timer: signIn ? undefined : setupTimer(id, new Date().toISOString()),
+      ...(signIn ? { signIn } : {}),
       waiters: [],
     };
     pendingSetups.set(id, e);
@@ -2255,6 +2261,16 @@ export function openSetupCard(sessionId: string, cap: caps.Capability, why: stri
     entry = e;
   }
   return entry;
+}
+
+/** The session's own engine needs a sign-in: one card in its chat, however many turns fail. */
+export function openSignInCard(sessionId: string, cap: caps.Capability, signIn: SignIn, detail: string): void {
+  const e = openSetupCard(sessionId, cap, '', 'manual', detail, signIn);
+  state.setClaude(sessionId, { setupRequest: { id: e.id, capability: cap.id, at: e.createdAt, signIn: true } });
+}
+export const openSignInCards = () => [...pendingSetups.values()].flatMap((e) => (e.signIn ? [{ sessionId: e.sessionId, signIn: e.signIn, createdAt: e.createdAt }] : []));
+export function closeSignInCard(sessionId: string, outcome: 'done' | 'skipped', detail = ''): void {
+  for (const e of [...pendingSetups.values()]) if (e.signIn && e.sessionId === sessionId) finishSetup(e, outcome, { detail, human: true });
 }
 
 async function handleSetupReport(res: ServerResponse, body: Record<string, unknown>): Promise<void> {
@@ -2436,7 +2452,7 @@ export function detachPendingSetupRequests(sessionId: string, message = 'session
     for (const w of e.waiters.splice(0)) w(result);
   }
   const s = state.getSession(sessionId);
-  if (s && (s.claude as any)?.setupRequest) state.setClaude(sessionId, { setupRequest: null } as any);
+  if (s?.claude?.setupRequest && !s.claude.setupRequest.signIn) state.setClaude(sessionId, { setupRequest: null });
 }
 
 /** The session itself is gone (delete / archive): close its cards for good. */
@@ -2888,6 +2904,17 @@ async function applyHostMcpSetup(spec: mcpCat.McpServerSpec, body: any, owner: c
 }
 
 /** The manual payload routes (POST /__api/setup/:capability) — each delegates to the existing implementation. */
+/** An expired sign-in still counts as connected, so only the step that ends a new sign-in may answer the card that asks for one. */
+const finishedSignIn = (body: any, out: Record<string, unknown>): boolean =>
+  !!body?.token || (['code', 'oauth-code', 'poll', 'read-browser'].includes(String(body?.action || (body?.code ? 'code' : ''))) && out.ok === true && out.state !== 'awaiting');
+
+/** The account that a sign-in replaces in place, or null for a new account. */
+async function renewableId(id: unknown, provider: string): Promise<string | null> {
+  const acc: any = await import('./accounts.js');
+  const a = id ? acc.getAccount(String(id)) : null;
+  return a?.provider === provider && acc.canRenew(a) ? a.id : null;
+}
+
 async function applyManualSetup(capability: string, body: any, req: IncomingMessage, owner: caps.Owner = caps.GLOBAL_OWNER): Promise<Record<string, unknown>> {
   const cap = caps.getCapability(capability, {}, owner);
   if (!cap) throw new Error(`unknown capability: ${capability}`);
@@ -2900,7 +2927,7 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
   if (capability === 'claude') {
     const o: any = await import('./oauth-login.js');
     if (body?.token) out = await ob.setClaudeToken(String(body.token), body?.label ? String(body.label) : 'setup');
-    else if (action === 'start' || action === 'oauth-start') return { ok: true, ...o.startLogin({ label: body?.label || 'setup', sessionId: body?.sessionId ? String(body.sessionId) : (req.headers['x-arigami-session'] as string) || null }) }; // {id, url, state}
+    else if (action === 'start' || action === 'oauth-start') return { ok: true, ...o.startLogin({ label: body?.label || 'setup', accountId: await renewableId(body?.accountId, 'claude'), sessionId: body?.sessionId ? String(body.sessionId) : (req.headers['x-arigami-session'] as string) || null }) }; // {id, url, state}
     else if (action === 'poll') return { ok: o.loginStatus(String(body?.id || ''))?.state === 'done', ...o.loginStatus(String(body?.id || '')) };
     // F8: "can't paste? read the code from the browser" — the take-over desktop's Chrome has the callback URL.
     else if (action === 'read-browser') out = await o.readCodeFromBrowser(String(body?.id || ''), body?.sessionId ? String(body.sessionId) : (req.headers['x-arigami-session'] as string) || null);
@@ -2912,7 +2939,7 @@ async function applyManualSetup(capability: string, body: any, req: IncomingMess
     const id = String(body?.id || '');
     if (body?.token) out = await cx.addApiKeyAccount({ label: body?.label ? String(body.label) : 'setup', key: String(body.token) });
     else if (action === 'start' || action === 'oauth-start') {
-      return { ok: true, ...(await cx.startBrowserLoginReady({ label: body?.label || 'setup' })) };
+      return { ok: true, ...(await cx.startBrowserLoginReady({ label: body?.label || 'setup', accountId: await renewableId(body?.accountId, 'codex') })) };
     }
     else if (action === 'poll') { const st = cx.loginStatus(id); return { ok: st.state === 'done', ...st }; }
     else if (action === 'cancel') return { ...cx.cancelLogin(id), ok: true };
@@ -3109,6 +3136,7 @@ function spawnSafe(id: string, firstMessage?: string | null): boolean {
     return true;
   } catch (e) {
     if ((e as { pending?: boolean })?.pending) return true; // its own repo or folder is being made: its first message starts it
+    if ((e as { signedOut?: boolean })?.signedOut) return true; // its first message opens the sign-in card
     const error = e instanceof Error ? e : new Error(String(e));
     if (firstMessage) claude.appendChat(id, { kind: 'user', text: firstMessage });
     claude.appendChat(id, {
@@ -5062,7 +5090,7 @@ export async function handle(
           const status = await caps.statusOf(cap, sProbes, owner);
           let closed = 0;
           if (status.ok) {
-            closed = resolveSetupsFor(capability, status.detail, true, owner);
+            closed = resolveSetupsFor(capability, status.detail, true, owner, finishedSignIn(body, out));
             if (!closed) caps.appendAudit({ sessionId: me?.kind === 'session' ? me.sessionId : null, capability, mode: 'manual', result: 'done', evidence: null, human: true, detail: status.detail, owner });
             import('./funnel.js').then((f) => { if (!closed) f.emit('setup.completed', { capability, mode: 'manual' }); }).catch(() => {});
           }

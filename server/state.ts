@@ -137,7 +137,8 @@ export interface ClaudeState {
   // the rail can badge "needs you" on sessions whose chat isn't loaded.
   screenRequest?: { requestId: string; reason?: string; shared?: boolean; at?: string } | null;
   // S1: an open request_setup card this session is blocked on (manual/ask mode).
-  setupRequest?: { id: string; capability: string; at?: string } | null;
+  // `signIn`: the engine itself needs a sign-in. The agent is not blocked on the card, and the session can move to another engine.
+  setupRequest?: { id: string; capability: string; at?: string; signIn?: boolean } | null;
   // Auto-compact threshold (% of the window, and the token count it resolved to).
   autoCompactPct?: number | null;
   autoCompactTokens?: number | null;

@@ -38,7 +38,8 @@ export async function until<T>(what: string, fn: () => Promise<T | null | undefi
 
 const results = (evs: any[]) => evs.filter((e) => e.kind === 'result' && !e.isError).length;
 
-export async function engineHost() {
+/** `prepare` runs once before the first start: it writes files in `dir` and may change the environment. */
+export async function engineHost(prepare: (o: { dir: string; env: Record<string, string | undefined> }) => Record<string, string | undefined> = ({ env }) => env) {
   const dir = tmpDir('arigami-engine-contract-');
   const replayLog = path.join(dir, 'replay.jsonl');
   const workspace = path.join(dir, 'workspace');
@@ -48,15 +49,16 @@ export async function engineHost() {
   const port = await new Promise<number>((res) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => res(p)); }); });
   const base = `http://127.0.0.1:${port}`;
   let host: ChildProcess;
+  const env = prepare({ dir, env: {
+    ...process.env, ...engineEnv(dir, path.join(dir, 'home')), REPLAY_LOG: replayLog, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off',
+    ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_DEFAULT_CWD: workspace,
+    COMPOSIO_API_KEY: '', GH_TOKEN: '', GITHUB_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '',
+  } });
 
   async function boot(): Promise<void> {
     host = spawn('bun', ['--no-env-file', 'server/index.ts'], {
       cwd: ROOT,
-      env: {
-        ...process.env, ...engineEnv(dir, path.join(dir, 'home')), REPLAY_LOG: replayLog, HOME: path.join(dir, 'home'), ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off',
-        ARIGAMI_SCREEN_ENABLED: '0', ARIGAMI_SUPERVISOR: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_DEFAULT_CWD: workspace,
-        COMPOSIO_API_KEY: '', GH_TOKEN: '', GITHUB_TOKEN: '', CLAUDE_CODE_OAUTH_TOKEN: '',
-      },
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let said = '';
