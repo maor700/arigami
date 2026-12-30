@@ -1077,7 +1077,7 @@ export async function createArigamiServer(env = process.env) {
         "Take the SHARED desktop — the owner's own screen, with their real browser where they are signed in to Google — for one job. A sign-in does NOT start here: sign_in takes the desktop itself. " +
         'One session at a time: {granted:true} = yours, act with the desktop_* tools and shared:true; {queued:true, position} = STOP and end your turn — the host messages you "[host] Your turn…" when it is yours (never poll, never xinput on it). ' +
         '`site` = the site you are signing in to: only its URLs, the sign-in providers and the owner\'s account email can be typed there; no passwords, no pasting, no closing windows. ' +
-        'It goes back after 60 s without an action; request_screen parks it (others may use the screen meanwhile, you get it back first). The owner\'s own input pauses you. Release it with shared_desktop_release as soon as you are done.',
+        'It goes back after 60 s without an action; request_screen parks it (others may use the screen meanwhile, you get it back first). While the owner uses the screen your action waits: {moved:true} = take a screenshot and go on; {paused:true} = end your turn, the host starts you again (do not tell the human about either). Release it with shared_desktop_release as soon as you are done.',
       inputSchema: obj({
         site: { type: 'string', description: 'The site you are signing in to, e.g. todoist.com' },
         reason: { type: 'string', description: 'One line the owner sees in the cockpit' },

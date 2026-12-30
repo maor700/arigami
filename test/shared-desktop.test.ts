@@ -16,21 +16,30 @@ import {
   typedUrl,
   leaseSite,
   foreignInput,
+  idleReading,
 } from '../server/lib/shared-desktop.ts';
 
 function rig() {
   let t = 1_000_000;
   const msgs: { id: string; text: string }[] = [];
   const waiting = new Set<string>();
+  const busy = new Set<string>();
+  const wakes: { id: string; text: string }[] = [];
+  let refuse = false;
   const L = new SharedDesktopLease({
     now: () => t,
     notify: (id, text) => msgs.push({ id, text }),
+    wake: (id, text) => { if (refuse) return false; wakes.push({ id, text }); return true; },
+    idle: (id) => !busy.has(id),
     waitingOnHuman: (id) => waiting.has(id),
   });
   return {
     L,
     msgs,
     waiting,
+    busy,
+    wakes,
+    refuse: (v: boolean) => { refuse = v; },
     advance(ms: number) {
       t += ms;
       L.tick();
@@ -174,7 +183,7 @@ test('an idle holder that is waiting on a card is parked, not released', () => {
   expect(r.L.holder?.sessionId).toBe('B');
 });
 
-test("the owner's input pauses the holder; the agent is told when they are done", () => {
+test("the owner's input pauses the holder, and no chat hears of it", () => {
   const r = rig();
   r.L.acquire('A', 'x.com');
   r.L.noteHumanInput();
@@ -188,7 +197,68 @@ test("the owner's input pauses the holder; the agent is told when they are done"
   expect(r.L.holder?.sessionId).toBe('A');
   r.advance(HUMAN_QUIET_MS + 1);
   expect(r.L.check('A', 'input').ok).toBe(true);
-  expect(r.msgs).toEqual([{ id: 'A', text: expect.stringMatching(/owner is done/) }]);
+  expect(r.msgs).toEqual([]);
+  expect(r.wakes).toEqual([]); // it never ended its turn: nothing to wake
+});
+
+test('a session that ended its turn is woken once, when it is idle, however often it was refused', () => {
+  const r = rig();
+  r.busy.add('A');
+  r.L.acquire('A', 'x.com');
+  for (let i = 0; i < 30; i++) {
+    r.L.noteHumanInput();
+    r.L.pausedOut('A');
+    r.advance(HUMAN_QUIET_MS + 1);
+  }
+  expect(r.wakes).toEqual([]); // still in its turn
+  r.busy.delete('A');
+  r.refuse(true); // the host cannot start a turn now
+  r.advance(1000);
+  r.refuse(false);
+  r.advance(1000);
+  r.advance(1000);
+  expect(r.wakes).toEqual([{ id: 'A', text: expect.stringMatching(/still yours/) }]);
+  expect(r.msgs).toEqual([]);
+});
+
+test('no wake for a session that went on by itself, was stopped, or lost the desktop to the owner', () => {
+  for (const end of [(L: SharedDesktopLease) => L.check('A', 'look'), (L: SharedDesktopLease) => L.dropWake('A'), (L: SharedDesktopLease) => L.release('A'), (L: SharedDesktopLease) => L.forceRelease()]) {
+    const r = rig();
+    r.busy.add('A');
+    r.L.acquire('A', 'x.com');
+    r.L.noteHumanInput();
+    r.L.pausedOut('A');
+    r.advance(HUMAN_QUIET_MS + 1);
+    end(r.L);
+    r.busy.delete('A');
+    r.advance(1000);
+    expect(r.wakes).toEqual([]);
+  }
+});
+
+test('a session whose lease went back while it still worked is told to take the desktop again', () => {
+  const r = rig();
+  r.busy.add('A');
+  r.L.acquire('A', 'x.com');
+  r.L.noteHumanInput();
+  r.L.pausedOut('A');
+  r.advance(HUMAN_QUIET_MS + 1);
+  r.advance(IDLE_MS + 1);
+  expect(r.L.holder).toBe(null);
+  expect(r.L.active()).toBe(true); // the clock keeps running for the wake
+  r.busy.delete('A');
+  r.advance(1000);
+  expect(r.wakes).toEqual([{ id: 'A', text: expect.stringMatching(/shared_desktop_acquire/) }]);
+  expect(r.L.active()).toBe(false);
+});
+
+test('waitQuiet: an action waits for the owner, up to its limit', async () => {
+  let t = 0;
+  const L = new SharedDesktopLease({ now: () => (t += 1000), notify: () => {}, wake: () => true, idle: () => true, waitingOnHuman: () => false });
+  expect(await L.waitQuiet(5000, 0)).toBe(true); // nobody there
+  L.noteHumanInput();
+  expect(await L.waitQuiet(3000, 0)).toBe(false);
+  expect(await L.waitQuiet(60_000, 0)).toBe(true);
 });
 
 test('while the owner is on the screen, the queue waits for them', () => {
@@ -232,6 +302,15 @@ test('foreignInput: the same old event, read again on the next polls, is not new
   expect(foreignInput(60_000, 10_000, o)).toBe(false);
   expect(foreignInput(200_000, 150_003, o)).toBe(false); // a few ms of clock jitter
   expect(foreignInput(200_000, 100_000, o)).toBe(true); // a new event at 100 000
+});
+
+test("a reading the host gets to late is not new input: it carries its own clock", () => {
+  // measured live: the host stalled 1.8 s every 30 s and took the agent's own click for the owner's
+  const r = idleReading('5000 1015000')!;
+  const o = { agentBusy: 0, agentLastEnd: 1_010_050, since: 0, seen: 0 };
+  expect(foreignInput(r.at, r.idle, o)).toBe(false);
+  expect(foreignInput(r.at + 1800, r.idle, o)).toBe(true); // what the host did before: its own clock at the late read
+  for (const bad of ['', '5000', 'x 1', '1 2 3']) expect(idleReading(bad)).toBe(null);
 });
 
 // ---- input guards on the owner's screen ---------------------------------------------------------------------------

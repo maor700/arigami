@@ -884,7 +884,19 @@ function pushIntervention(
 async function sharedDesktopOp(res: ServerResponse, id: string, op: string, body: any, dc: typeof import('./lib/desktop-control.js')): Promise<void> {
   if (op === 'quit') return json(res, { ok: false, error: "nothing is quit on the shared desktop — the owner's windows are theirs" }, 400);
   const L = sharedDesktop.get();
-  const gate = L.check(id, op === 'screenshot' ? 'look' : 'input');
+  const kind = op === 'screenshot' ? 'look' : 'input';
+  let gate = L.check(id, kind);
+  if (!gate.ok && gate.paused) {
+    // The owner is on the screen: wait here, so that a short use costs the session no turn and the chat no line.
+    if (await L.waitQuiet()) {
+      gate = L.check(id, kind);
+      if (gate.ok) {
+        L.touch(id);
+        console.log(`[shared-desktop] ${new Date().toISOString()} ${id} ${op === 'act' ? String(body?.action) : op} waited for the owner`);
+        return json(res, { ok: false, moved: true, error: sharedDesktop.MOVED }, 409);
+      }
+    } else if (state.getSession(id)?.claude?.state !== 'idle') L.pausedOut(id); // not a session that was stopped meanwhile
+  }
   if (!gate.ok) {
     console.log(`[shared-desktop] ${new Date().toISOString()} ${id} ${op === 'act' ? String(body?.action) : op} refused: ${gate.error.slice(0, 60)}`);
     return json(res, gate, 409);
@@ -3335,6 +3347,14 @@ sharedDesktop.wire({
       /* the session is gone; forget() follows */
     }
   },
+  wake: (id, text) => {
+    try {
+      return claude.sendMessage(id, text, [], { system: true, hidden: true });
+    } catch {
+      return true; // it cannot run (deleted, no account): trying every second does not help
+    }
+  },
+  idle: (id) => state.getSession(id)?.claude?.state === 'idle',
   waitingOnHuman: (id) => {
     if (hasOpenScreenRequest(id)) return true;
     const s = state.getSession(id);
@@ -8887,6 +8907,10 @@ export async function handle(
       if (!site) return badRequest(res, body?.site ? `not a site: ${body.site}` : 'site required — the site you are signing in to, e.g. {site:"example.com"}');
       const r = L.acquire(id, site, String(body?.reason || '').slice(0, 200));
       console.log(`[shared-desktop] ${new Date().toISOString()} ${id} acquire ${site || '-'} → ${'granted' in r ? 'granted' : `queued #${r.position}`}`);
+      if ('granted' in r && !(await L.waitQuiet())) {
+        if (state.getSession(id)?.claude?.state !== 'idle') L.pausedOut(id);
+        return json(res, { ok: true, granted: true, paused: true, note: sharedDesktop.PAUSED });
+      }
       return json(res, { ok: true, ...r }, 'granted' in r ? 200 : 202);
     }
     if (/^desktop\/(screenshot|act|launch|quit)$/.test(sub) && m === 'POST') {
@@ -9283,6 +9307,7 @@ export async function handle(
     }
     if (sub === 'interrupt' && m === 'POST') {
       // Stopping a session stops the helpers that work for it (decision 23). The engine's own stop with its turn.
+      sharedDesktop.get().dropWake(id);
       for (const c of state.hostHelpersOf(id)) if (!c.archived && c.claude?.state !== 'idle') claude.interrupt(c.id);
       return json(res, { ok: claude.interrupt(id) });
     }

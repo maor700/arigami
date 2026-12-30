@@ -45,7 +45,7 @@ Every agent action on it goes through the host (`server/lib/shared-desktop.ts`):
 | Tool | |
 |---|---|
 | `shared_desktop_acquire({site, reason})` | `{granted}` or `{queued, position}`. A queued session ends its turn; the host messages it `[host] Your turn…` when the machine is its (FIFO). |
-| `desktop_screenshot` / `_pointer` / `_keyboard` / `_launch` with `shared:true` | The same tools, on the shared desktop, for the holder only (`409` with `queued` / `parked` / `paused` / `expired` otherwise). |
+| `desktop_screenshot` / `_pointer` / `_keyboard` / `_launch` with `shared:true` | The same tools, on the shared desktop, for the holder only (`409` with `queued` / `parked` / `moved` / `paused` / `expired` otherwise). |
 | `shared_desktop_release` | Back to the next in line. |
 
 * **Released** after 60 s without an action (120 s for a session just woken from the queue), on release, when the
@@ -55,8 +55,12 @@ Every agent action on it goes through the host (`server/lib/shared-desktop.ts`):
   any card): the next session may use the machine, the holder's window stays, and when the human answers the holder
   is at the head of the queue (ahead of sessions that asked earlier).
 * **The owner first.** Input on the display that did not come through the host — the owner over VNC — pauses the
-  holder until the screen has been quiet for 8 s, and the queue waits too. Told apart by the X server's idle counter
+  holder until the screen has been quiet for 8 s, and the queue waits too. The action of the holder waits inside its
+  call for up to 45 s, then answers `moved:true`: nothing was done, take a screenshot and go on. Only when the owner
+  stays longer does the call answer `paused:true` and the session end its turn; the host then starts it once, when it
+  is idle, with a turn that the chat does not show. Told apart by the X server's idle counter
   (`server/lib/xidle.py`, XScreenSaver): every input event resets it, and the host knows when its own XTEST input ran.
+  Each reading carries its own clock, so a reading that a busy host gets to late does not look like new input.
 * **Guards** (the owner's real browser has no DevTools port, so they are on what goes in): navigation keys only (no
   paste, no closing or quitting windows); typed text only a URL of the leased site or a sign-in provider, or the
   owner's identity email — anything else needs `from_human:true` (text the human gave in the chat); only a browser

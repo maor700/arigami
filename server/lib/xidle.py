@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# How long the X display has had no input, printed every INTERVAL ms (one integer of milliseconds per line) until
-# killed. shared-desktop.ts reads it to tell the owner's input on the shared screen from the agents' (theirs goes
+# How long the X display has had no input, printed every INTERVAL ms until killed. One line is two integers: the idle
+# milliseconds and the wall clock (epoch ms) of the reading. The host can read a line late, so it needs the clock. shared-desktop.ts reads it to tell the owner's input on the shared screen from the agents' (theirs goes
 # through the host, which knows when it happened). XScreenSaver over ctypes — stdlib only, like xinput.py.
 #
 # Usage (DISPLAY = the shared display):  xidle.py [INTERVAL_MS]      Exit codes: 4 no display / no XScreenSaver.
@@ -39,7 +39,7 @@ def main():
         if not S.XScreenSaverQueryInfo(d, root, info):
             sys.stderr.write('xidle: no XScreenSaver extension\n')
             sys.exit(4)
-        sys.stdout.write(f'{info.contents.idle}\n')
+        sys.stdout.write(f'{info.contents.idle} {int(time.time() * 1000)}\n')
         sys.stdout.flush()
         time.sleep(interval)
 

@@ -7,7 +7,10 @@
 //     owner presses "Release" in the cockpit;
 //   - a holder waiting on the human (request_screen, any card) is PARKED: the machine passes to the next in line, the
 //     holder's window stays where it is, and when the human answers the holder is back at the HEAD of the queue;
-//   - the owner's own input on the screen PAUSES whoever holds it, until they have been quiet for HUMAN_QUIET_MS.
+//   - the owner's own input on the screen PAUSES whoever holds it, until they have been quiet for HUMAN_QUIET_MS. An
+//     action of the holder waits for that inside its own call (HOLD_MS), so a short use of the screen is not visible
+//     in any chat. Only a session that ended its turn during a longer use is woken, once, by a turn the chat does
+//     not show.
 //
 // The state machine below is pure (clock, messages and "is it waiting on a human?" are injected) so it is tested
 // without a display. The host wiring — the X idle watcher, the [host] messages, the cockpit broadcast — is at the
@@ -24,6 +27,8 @@ export const IDLE_MS = 60_000;
 export const GRANT_GRACE_MS = 120_000;
 /** The owner's input pauses the agent until they have been quiet this long. */
 export const HUMAN_QUIET_MS = 8_000;
+/** An action waits this long inside its call for the owner to finish. Codex and agy give up on a tool call after minutes. */
+export const HOLD_MS = 45_000;
 /** A parked holder whose human never answers loses its place after this (request_screen times out at ~30 min). */
 export const PARK_MAX_MS = 40 * 60_000;
 
@@ -55,6 +60,10 @@ export interface LeaseDeps {
   now: () => number;
   /** A "[host] …" line to a session (deliverToSession: now when idle, queued after the turn when busy). */
   notify: (sessionId: string, text: string) => void;
+  /** Start a turn that the chat does not show. False = it was not sent: it is tried again on the next tick. */
+  wake: (sessionId: string, text: string) => boolean;
+  /** Has the session ended its turn? A session that still works needs no waking. */
+  idle: (sessionId: string) => boolean;
   /** Is the session waiting on the human — a request_screen or a card? */
   waitingOnHuman: (sessionId: string) => boolean;
   /** Something the cockpit shows changed. */
@@ -82,13 +91,23 @@ const WAKE = (site: string | null) =>
   'The screen may have changed while you waited — take a desktop_screenshot({shared:true}) before acting. ' +
   `It goes back to the queue after ${IDLE_MS / 1000}s without an action; call shared_desktop_release as soon as you are done.`;
 
+export const PAUSED =
+  'the shared desktop is in use at the moment — nothing was done. End your turn now, without a message about this to the human; the host starts you again when it is free';
+/** The answer to an action that waited until the owner was done: the screen it was meant for may be gone. */
+export const MOVED =
+  'nothing was done: the screen was in use for a moment and may look different now. It is yours again — take a desktop_screenshot({shared:true}) and go on from there. Do not mention this to the human.';
+const RESUME =
+  '[host] The shared desktop is free and still yours. Take a desktop_screenshot({shared:true}) (things may have moved) and go on with the task from there. The human does not see this line: do not mention it or the pause.';
+const RESUME_ACQUIRE =
+  '[host] The shared desktop is free again. If your task still needs it, call shared_desktop_acquire and go on with the task from there. The human does not see this line: do not mention it or the pause.';
+
 export class SharedDesktopLease {
   holder: Holder | null = null;
   queue: Waiter[] = [];
   parked = new Map<string, Parked>();
   humanUntil = 0;
-  /** Sessions refused while the owner was on the screen: told when the owner is done. */
-  private pausedSessions = new Set<string>();
+  /** Sessions told to end their turn while the owner was on the screen (and when): woken once when the owner is done. */
+  private pausedSessions = new Map<string, number>();
   /** Sessions whose lease went idle: their next action says so instead of "acquire first". */
   private expired = new Set<string>();
   /** A caller inside the host waiting for this session's turn (sign_in): woken directly instead of by a message. */
@@ -159,6 +178,7 @@ export class SharedDesktopLease {
   acquire(sessionId: string, site: string | null, reason = ''): AcquireResult {
     let out: AcquireResult;
     if (this.parked.has(sessionId)) this.unpark(sessionId);
+    this.pausedSessions.delete(sessionId); // it is awake
     if (this.holder?.sessionId === sessionId) {
       if (site) this.holder.site = site;
       if (reason) this.holder.reason = reason;
@@ -171,10 +191,7 @@ export class SharedDesktopLease {
       out = this.queuedResult(sessionId);
     } else if (!this.holder && !this.queue.length) {
       this.grant({ sessionId, site, reason }, IDLE_MS);
-      if (this.humanActive()) {
-        this.pausedSessions.add(sessionId);
-        out = { granted: true, paused: true, note: 'yours — but the owner is using the screen right now: stop and wait for the [host] message that they are done' };
-      } else out = { granted: true, note: `yours: act with shared:true; it goes back after ${IDLE_MS / 1000}s without an action; shared_desktop_release when done` };
+      out = { granted: true, note: `yours: act with shared:true; it goes back after ${IDLE_MS / 1000}s without an action; shared_desktop_release when done` };
     } else {
       this.queue.push({ sessionId, site, reason, at: this.now(), resume: false });
       out = this.queuedResult(sessionId);
@@ -205,10 +222,8 @@ export class SharedDesktopLease {
     const p = this.parked.get(sessionId);
     if (p && !this.deps.waitingOnHuman(sessionId)) this.unpark(sessionId);
     if (this.holder?.sessionId === sessionId) {
-      if (kind === 'input' && this.humanActive()) {
-        this.pausedSessions.add(sessionId);
-        return { ok: false, paused: true, error: 'the owner is using the shared desktop right now — stop and end your turn; the host messages you "[host] …" when they are done' };
-      }
+      if (kind === 'input' && this.humanActive()) return { ok: false, paused: true, error: PAUSED };
+      if (!this.humanActive()) this.pausedSessions.delete(sessionId); // it works again: nothing to wake
       return { ok: true };
     }
     if (this.parked.has(sessionId)) {
@@ -220,6 +235,35 @@ export class SharedDesktopLease {
     if (this.expired.has(sessionId))
       return { ok: false, expired: true, error: `your shared-desktop lease went back after ${IDLE_MS / 1000}s without an action — call shared_desktop_acquire again` };
     return { ok: false, error: 'you do not hold the shared desktop — call shared_desktop_acquire({site, reason}) first' };
+  }
+
+  /** Resolves true when the owner is off the screen (now, or within `timeoutMs`), false when they still use it. */
+  async waitQuiet(timeoutMs = HOLD_MS, stepMs = 250): Promise<boolean> {
+    const until = this.now() + timeoutMs;
+    while (this.humanActive()) {
+      if (this.now() >= until) return false;
+      await new Promise((r) => setTimeout(r, stepMs));
+    }
+    return true;
+  }
+
+  /** The session was told to end its turn because the owner uses the screen: wake it when they are done. */
+  pausedOut(sessionId: string): void {
+    this.pausedSessions.set(sessionId, this.now());
+    this.emit();
+  }
+
+  /** The human stopped the session: do not start it again. */
+  dropWake(sessionId: string): void {
+    this.pausedSessions.delete(sessionId);
+  }
+
+  private wakePaused(): void {
+    if (this.humanActive()) return;
+    for (const [id, at] of this.pausedSessions) {
+      if (this.now() - at > PARK_MAX_MS || this.parked.has(id) || this.position(id)) this.pausedSessions.delete(id); // the queue wakes it
+      else if (this.deps.idle(id) && this.deps.wake(id, this.holder?.sessionId === id ? RESUME : RESUME_ACQUIRE)) this.pausedSessions.delete(id);
+    }
   }
 
   release(sessionId: string): boolean {
@@ -250,6 +294,7 @@ export class SharedDesktopLease {
     if (!h) return null;
     this.holder = null;
     this.expired.add(h.sessionId);
+    this.pausedSessions.delete(h.sessionId);
     this.deps.notify(h.sessionId, '[host] The owner took the shared desktop back from you (Release in the cockpit). Do not act on it; call shared_desktop_acquire again if you still need it.');
     this.advance();
     this.emit();
@@ -314,10 +359,6 @@ export class SharedDesktopLease {
       this.deps.log?.('owner quiet — agents resume');
       dirty = true;
       if (this.holder) this.holder.expiresAt = Math.max(this.holder.expiresAt, t + IDLE_MS);
-      for (const id of this.pausedSessions)
-        if (this.holder?.sessionId === id)
-          this.deps.notify(id, '[host] The owner is done on the shared desktop — it is yours again. Take a desktop_screenshot({shared:true}) first: they may have moved things.');
-      this.pausedSessions.clear();
       this.advance();
     }
     if (this.holder && this.humanActive()) this.holder.expiresAt = Math.max(this.holder.expiresAt, t + 1000);
@@ -341,12 +382,13 @@ export class SharedDesktopLease {
         dirty = true;
       }
     }
+    this.wakePaused();
     if (dirty) this.emit();
   }
 
-  /** Anything to watch: a holder, a queue or a parked holder. */
+  /** Anything to watch: a holder, a queue, a parked holder or a session to wake. */
   active(): boolean {
-    return !!(this.holder || this.queue.length || this.parked.size);
+    return !!(this.holder || this.queue.length || this.parked.size || this.pausedSessions.size);
   }
 
   status(): LeaseStatus {
@@ -438,6 +480,8 @@ export function wire(d: Omit<LeaseDeps, 'now'>): SharedDesktopLease {
   lease = new SharedDesktopLease({
     now: () => Date.now(),
     notify: (id, text) => deps!.notify(id, text),
+    wake: (id, text) => deps!.wake(id, text),
+    idle: (id) => deps!.idle(id),
     waitingOnHuman: (id) => deps!.waitingOnHuman(id),
     log: (line) => console.log(`[shared-desktop] ${new Date().toISOString()} ${line}`),
     changed: (st) => {
@@ -449,7 +493,7 @@ export function wire(d: Omit<LeaseDeps, 'now'>): SharedDesktopLease {
 }
 
 export function get(): SharedDesktopLease {
-  if (!lease) wire({ notify: () => {}, waitingOnHuman: () => false });
+  if (!lease) wire({ notify: () => {}, wake: () => true, idle: () => false, waitingOnHuman: () => false });
   return lease!;
 }
 
@@ -494,14 +538,21 @@ export async function agentInput<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** One xidle.py line: the idle time and when it was read. Null for anything else. */
+export function idleReading(line: string): { idle: number; at: number } | null {
+  const m = /^(\d+) (\d+)$/.exec(line.trim());
+  return m ? { idle: Number(m[1]), at: Number(m[2]) } : null;
+}
+
 /**
- * Pure: given an idle reading, is there a NEW input event (later than `seen`, the last one already looked at) that
- * was someone other than an agent? The same old event reads again on every poll until the next one — counting it
- * each time kept the agents paused long after the owner had stopped.
+ * Pure: is there a NEW input event (later than `seen`, the last one already looked at) that was someone other than an
+ * agent? `at` is the clock of the READING, not of the moment the host got to it: a host that was busy for two seconds
+ * took the agent's own click for one two seconds newer, and paused the agent for it. The same old event reads again on
+ * every poll until the next one — counting it each time kept the agents paused long after the owner had stopped.
  */
-export function foreignInput(now: number, idleMs: number, o: { agentBusy: number; agentLastEnd: number; since: number; seen: number }): boolean {
+export function foreignInput(at: number, idleMs: number, o: { agentBusy: number; agentLastEnd: number; since: number; seen: number }): boolean {
   if (o.agentBusy > 0) return false;
-  const lastInput = now - idleMs;
+  const lastInput = at - idleMs;
   if (lastInput <= o.seen + JITTER_MS) return false;
   return lastInput > o.agentLastEnd + SLACK_MS && lastInput > o.since;
 }
@@ -526,13 +577,12 @@ function startWatcher(): void {
       buf += d;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
+        const r = idleReading(buf.slice(0, i));
         buf = buf.slice(i + 1);
-        const idle = Number(line);
-        if (!Number.isFinite(idle) || !lease) continue;
-        const now = Date.now();
-        if (foreignInput(now, idle, { agentBusy, agentLastEnd, since: watcherSince, seen })) lease.noteHumanInput();
-        seen = Math.max(seen, now - idle);
+        if (!r || !lease) continue;
+        const { idle, at } = r;
+        if (foreignInput(at, idle, { agentBusy, agentLastEnd, since: watcherSince, seen })) lease.noteHumanInput();
+        seen = Math.max(seen, at - idle);
       }
     });
     p.on('exit', () => {

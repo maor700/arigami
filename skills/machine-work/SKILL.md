@@ -112,8 +112,9 @@ host's lease:
    account email; a password or code is `sign_in({site, fill})`; text the human gave in the chat: `from_human:true`.
 4. `request_screen` (or any card) parks your lease: others may use the screen meanwhile and you are first in line
    when the human answers — wait for `[host] Your turn…`, and redo a step whose page expired meanwhile.
-5. The owner's own input pauses you (`paused:true` → end your turn; `[host] The owner is done…` wakes you). After
-   60 s without an action the lease goes to the next session.
+5. When the owner uses the screen, your action waits for them by itself. `moved:true` → take a screenshot and go on;
+   `paused:true` → end your turn, the host starts you again. Say nothing about either to the human.
+   After 60 s without an action the lease goes to the next session.
 6. Done → `shared_desktop_release` right away.
 
 ## The convention
