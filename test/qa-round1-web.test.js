@@ -151,13 +151,13 @@ test('findSettings: translated name or keyword, page + section, empty query → 
   const t = (k) => ({ 'settings.theme': 'Theme', 'settings.accent': 'Accent color', 'settings.pushTitle': 'Notifications' }[k] || k);
   expect(Find.findSettings('', t)).toEqual([]);
   const r = Find.findSettings('notif', t);
-  expect(r[0]).toMatchObject({ cat: 'connections', section: 'notifications' });
+  expect(r[0]).toMatchObject({ cat: 'notifications', section: 'notifications' });
   expect(Find.findSettings('dark', t).map((x) => x.key)).toContain('settings.theme');
   expect(Find.findSettings('zzzz', t)).toEqual([]);
   // every target section really exists on its page
   for (const [, cat, section] of Find.SETTINGS_INDEX) {
     if (!section) continue;
-    const pages = { appearance: ['Appearance', 'MemoryLearning', 'Automation', 'Voice'], connections: ['Connections', 'Integrations', 'Channels', 'Accounts', 'RemoteAccess'], host: ['Host', 'Access'], extensions: ['Extensions'], customization: ['SessionLook', 'StateSettings'] }[cat];
+    const pages = { appearance: ['Appearance'], voice: ['Voice'], notifications: ['Connections'], accounts: ['Accounts', 'Connections'], memory: ['MemoryLearning', 'Automation'], connections: ['Connections', 'Integrations', 'Channels'], passwords: ['Passwords'], access: ['RemoteAccess', 'Access'], host: ['Host', 'Access', 'Automation'], health: ['HealthPage', 'Health', 'Budgets'], extensions: ['Extensions'], customization: ['SessionLook', 'StateSettings'] }[cat];
     const hit = pages.some((f) => fs.readFileSync(web(`components/settings/${f}.jsx`), 'utf8').match(new RegExp(`id=["{']${section}["}']`)));
     expect(hit).toBe(true);
   }
@@ -169,11 +169,10 @@ test('General page: System/Light/Dark theme, chat theme "Follow app", accent in 
   const src = read('components/settings/Appearance.jsx');
   expect(src).toContain("value: 'system'");
   expect(src).toContain("settings.chatTheme.auto");
-  const main = src.slice(0, src.indexOf('<Advanced'));
-  expect(main).toContain("t('settings.accent')");
-  expect(main).toContain('<ChatTextSize />');
-  expect(src).toContain("GENERAL_ADVANCED_IDS = ['voice-advanced'");
-  expect(main).toContain("t('settings.textDir')");
+  expect(src).toContain("t('settings.accent')");
+  expect(src).toContain('<ChatTextSize />');
+  expect(src).toContain("t('settings.textDir')");
+  expect(src).not.toContain('<Advanced');
 });
 
 // ---- repo add wording -------------------------------------------------------------------------------
@@ -313,5 +312,5 @@ test('findSettings: a page by the word a person has for it, in English and in He
   const he = (k) => dict[k] ?? k;
   const first = (q, t = (k) => k) => { const r = Find.findSettings(q, t)[0]; return r && `${r.cat}/${r.section}`; };
   for (const q of ['permission', 'sandbox', 'הרשאות', 'אבטחה']) expect(first(q, he)).toBe('permissions/');
-  for (const q of ['remote access', 'access remote', 'tailscale', 'גישה מרחוק', 'טלפון']) expect(first(q, he)).toBe('connections/remote');
+  for (const q of ['remote access', 'access remote', 'tailscale', 'גישה מרחוק', 'טלפון']) expect(first(q, he)).toBe('access/remote');
 });

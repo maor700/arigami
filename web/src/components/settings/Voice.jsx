@@ -1,10 +1,6 @@
-// Settings › General › Voice (AUDIT2): the two controls a person actually
-// touches — hotkey (recorded live) and push-to-talk mode — are `VoiceMain`;
-// microphone, recognition language and auto-send are `VoiceAdvanced`. The
-// General page shows VoiceMain inline only when the server reports
-// `voiceEnabled:true` (a Groq key exists); otherwise both blocks sit in the
-// Advanced drawer under one "voice is off" hint. Consumers: App.jsx (hotkey,
-// mode) and lib/voice.js (mic, language, auto-send). Nothing was removed.
+// Settings › Voice: the hotkey (recorded live) and push-to-talk mode, then the microphone, the recognition language,
+// reading aloud and auto-send. Without a speech key on the host (`voiceEnabled`) the page says so first. Consumers:
+// App.jsx (hotkey, mode) and lib/voice.js (the rest).
 import { useEffect, useState } from 'react';
 import { usePrefs, setPrefs } from '../../lib/prefs.js';
 import { useT } from '../../lib/i18n.js';
@@ -12,6 +8,7 @@ import { Field, Segmented, Section, Toggle, INPUT, useFieldLabel } from './share
 import { Button } from '../ui/button.jsx';
 import VoiceLangPicker from '../VoiceLangPicker.jsx';
 import { useStore } from '../../lib/store.js';
+import { GROQ_KEY_GUIDE } from '../../lib/voice.js';
 import { ttsSource, hasSynth } from '../../lib/speak.js';
 import { useIsDesktop } from '../../lib/useMedia.js';
 
@@ -159,11 +156,17 @@ export function VoiceAdvanced() {
   );
 }
 
-// The whole block in one section — what the old standalone Voice page was.
-export default function Voice({ recording, setRecording, first = false }) {
+export default function Voice({ recording, setRecording }) {
   const t = useT();
+  const { config } = useStore();
   return (
-    <Section id="voice" title={t('chrome.voice.section')} first={first}>
+    <Section id="voice" title={t('chrome.voice.section')} first>
+      {config && !config.voiceEnabled && (
+        <div data-voice-off className="mb-1 text-xs text-fgdim">
+          {t('settings.voice.off')}{' '}
+          <a href={GROQ_KEY_GUIDE} target="_blank" rel="noreferrer" className="text-info underline underline-offset-2">{t('dialogs.voiceNoKeyGuide')}</a>
+        </div>
+      )}
       <VoiceMain recording={recording} setRecording={setRecording} />
       <VoiceAdvanced />
     </Section>

@@ -93,7 +93,7 @@ export default function RemoteAccess({ status, inContainer = false, onStatus, on
           )}
           {address && <div className="w-full"><CopyRow url={address} /></div>}
           {address && desktop && <QrCode url={address} />}
-          {(address || manual) && <span className="text-xs text-fgdim">{t('remote.pair')} <a href="#/settings/host/users" className={LINK}>{t('remote.pairLink')}</a></span>}
+          {(address || manual) && <span className="text-xs text-fgdim">{t('remote.pair')} <a href="#/settings/access/users" className={LINK}>{t('remote.pairLink')}</a></span>}
         </Step>
       </ol>
     </Section>

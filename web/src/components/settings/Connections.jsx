@@ -1,16 +1,9 @@
-// Settings › Connections — the one hub (SET), restructured by AUDIT2 from 233
-// default-visible items to ~14. On the page: Google identity · Claude accounts
-// · ONE "connected" list (native MCP + Composio + the WhatsApp bridge,
-// no provider split — the route shows on hover / in the detail) ·
-// "Add connection" (AddConnection.jsx, the searchable picker that replaced the
-// native-MCP cards and the Composio grid) · phone and remote access
-// (RemoteAccess.jsx) · push notifications.
-// In the Advanced drawer: the A2 "belongs to" owner filter, the Claude
-// active/pool explainer, webhooks (Channels.jsx › Webhooks, admin),
-// the git/desktop/repo status rows and the connections audit log.
-// Deep links: #/settings/connections/<id>; `mcp` and `integrations` (Launcher,
-// old bookmarks) open the picker. Capability status: GET /setup/capabilities
-// (lib/setup-api.js); connect/disconnect stay on the JIT setup contract.
+// Settings › Connections: identity (the owner's Google account) · ONE "connected" list (native MCP + Composio + the WhatsApp
+// bridge, the route shows on hover) · "Add connection" (AddConnection.jsx, the searchable picker) · voice and phone
+// providers. In the Advanced drawer: the A2 "belongs to" owner filter, webhooks (admin), the git/desktop/repo status rows
+// and the connections audit log. Settings › Accounts and › Phone & access are the other `part`s of this component.
+// Deep links: `mcp` and `integrations` (Launcher, old bookmarks) open the picker; sections that moved: ./pages.js.
+// Capability status: GET /setup/capabilities (lib/setup-api.js); connect/disconnect stay on the JIT setup contract.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { useT } from '../../lib/i18n.js';
@@ -28,8 +21,9 @@ import Accounts, { AccountsFooter } from './Accounts.jsx';
 import AddConnection, { composioCap } from './AddConnection.jsx';
 import { Webhooks } from './Channels.jsx';
 import AgentConnectionsPanel from './AgentConnections.jsx';
-import Passwords from './Passwords.jsx';
 import RemoteAccess from './RemoteAccess.jsx';
+import { WhoAmI, UsersAdvanced, ScreenShare } from './Access.jsx';
+import { DefaultEngineField } from './Host.jsx';
 import { VoicePhoneSection, voicePresent, useVoiceBudget } from './VoicePhone.jsx';
 import { AgentAvatar } from '../AgentCard.jsx';
 import { Tip } from '../ui/tooltip.jsx';
@@ -38,12 +32,14 @@ import { Section, SettingCard, StatusPill, Field, Toggle, CopyRow, ErrorLine, BT
 // Families rendered by a section of their own — everything else falls into the
 // "infrastructure status" list in the drawer (git, desktop, repo:*).
 const OWN_SECTION = new Set(['identity', 'claude', 'codex', 'gemini', 'whatsapp', 'remote', 'push', 'telemetry', 'composio', 'mcp', 'voice', 'telephony']);
-export const CONNECTIONS_ADVANCED_IDS = ['owner', 'claude-more', 'channels', 'status', 'audit'];
+export const CONNECTIONS_ADVANCED_IDS = ['owner', 'channels', 'status', 'audit'];
 const PICKER_SECTIONS = new Set(['mcp', 'integrations', 'add']);
 
-// `wa` = GET /whatsapp/status; its `ownJids` (the paired account) is the suggested notify target.
-function Notifications({ wa }) {
+// Settings › Notifications. The `ownJids` of GET /whatsapp/status (the paired account) is the suggested notify target.
+export function Notifications() {
   const t = useT();
+  const [wa, setWa] = useState(null);
+  useEffect(() => { api.get('/whatsapp/status').then(setWa).catch(() => {}); }, []);
   const { config } = useStore();
   const [on, setOn] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -67,7 +63,7 @@ function Notifications({ wa }) {
       <Field label={t('settings.pushEnable')} hint={!blocker ? t('settings.pushHint') : (
         <span data-push-blocker={blocker}>
           {t(`settings.push.${blocker}`)}
-          {blocker === 'insecure' && <> <a href="#/settings/connections/remote" className="underline underline-offset-4">{t('remote.title')}</a></>}
+          {blocker === 'insecure' && <> <a href="#/settings/access/remote" className="underline underline-offset-4">{t('remote.title')}</a></>}
         </span>
       )}>
         <Toggle on={on} onChange={toggle} disabled={loading || !!blocker} />
@@ -187,7 +183,8 @@ function MoveToHost({ caps, onDone }) {
   );
 }
 
-export default function Connections({ initialAdd = false, section = '' }) {
+/** `part`: this file also is the pages Accounts and Phone & access, which read the same capability list. */
+export default function Connections({ part = 'connections', initialAdd = false, section = '' }) {
   const t = useT();
   const { setupTick, agents, auth } = useStore();
   const admin = !!auth?.isAdmin || auth?.authMode === 'off';
@@ -205,10 +202,11 @@ export default function Connections({ initialAdd = false, section = '' }) {
 
   const load = useCallback(() => {
     setupApi.overview().then((r) => { setOv(r); setErr(null); }).catch((e) => setErr(e.message));
+    if (part === 'access') api.get('/remote').then(setRemote).catch(() => setRemote({ available: false, reason: t('chrome.remote.unreachable') }));
+    if (part !== 'connections') return;
     api.get('/composio/toolkits').then(setComposio).catch((e) => setComposio({ error: String(e?.message || e), hasKey: false }));
     api.get('/whatsapp/status').then(setWa).catch(() => setWa({ status: 'disconnected' }));
-    api.get('/remote').then(setRemote).catch(() => setRemote({ available: false, reason: t('chrome.remote.unreachable') }));
-  }, []);
+  }, [part]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load, setupTick]);
   useEffect(() => { if (PICKER_SECTIONS.has(section)) setPicker(true); }, [section]);
 
@@ -260,6 +258,29 @@ export default function Connections({ initialAdd = false, section = '' }) {
   }
   if (wa?.status === 'connected') rows.push({ id: 'whatsapp', title: 'WhatsApp', provider: 'local', detail: [t('settings.channels.whatsapp.linked'), wa.user].filter(Boolean).join(' · '), cap: whatsappCap });
 
+  const connect = dialog && <ConnectDialog cap={dialog} identity={identity} onClose={() => setDialog(null)} onChanged={load} />;
+  if (part === 'accounts') {
+    return (
+      <>
+        <Accounts initialAdd={initialAdd} identity={identity} footer={false} onConnectAuto={claudeCap ? () => setDialog(claudeCap) : null} />
+        <div id="settings-claude-more"><AccountsFooter /></div>
+        <Section id="default-engine" title={t('settings.newSessions')}><DefaultEngineField /></Section>
+        {connect}
+      </>
+    );
+  }
+  if (part === 'access') {
+    return (
+      <>
+        <RemoteAccess status={remote} inContainer={!!ov && !allCaps.some((c) => c.id === 'remote')} onStatus={setRemote} onRefresh={load} />
+        <WhoAmI />
+        <UsersAdvanced />
+        <ScreenShare />
+        {connect}
+      </>
+    );
+  }
+
   if (ownerAgent) {
     // An agent's view: its own connections (settings/AgentConnections.jsx) — host-level sections are the host's.
     return (
@@ -285,8 +306,6 @@ export default function Connections({ initialAdd = false, section = '' }) {
         />
       </Section>
 
-      <Accounts initialAdd={initialAdd} identity={identity} footer={false} onConnectAuto={claudeCap ? () => setDialog(claudeCap) : null} />
-
       <Section id="connected" title={t('settings.connections.connected')} onRefresh={load}>
         <div className="mb-2 text-xs text-fgdim">{t('settings.connections.connected.hint')}</div>
         {mcpCaps.some((c) => c.ok && c.data?.heldBy === 'engine') && <MoveToHost caps={mcpCaps.filter((c) => c.ok && c.data?.heldBy === 'engine')} onDone={load} />}
@@ -309,20 +328,10 @@ export default function Connections({ initialAdd = false, section = '' }) {
 
       <VoicePhoneSection caps={voiceCaps} budget={voiceBudget} admin={admin} busy={busy} onConnect={(c) => setDialog(c)} onDisconnect={disconnect} onChanged={() => { setVoiceTick((n) => n + 1); load(); }} />
 
-      {admin && <Passwords />}
-
-      <RemoteAccess status={remote} inContainer={!!ov && !allCaps.some((c) => c.id === 'remote')} onStatus={setRemote} onRefresh={load} />
-
-      <Notifications wa={wa} />
-
       <Advanced section={section} ids={CONNECTIONS_ADVANCED_IDS}>
         <Section id="owner" title={t('agent.conn.ownerLabel')}>
           <OwnerFilter owner={owner} agents={agents} onChange={setOwner} />
           {!agents?.length && <div className="text-xs text-fgdim">{t('agent.conn.ownerGlobal')}</div>}
-        </Section>
-
-        <Section id="claude-more" title={t('settings.connections.claude.more')}>
-          <AccountsFooter />
         </Section>
 
         {admin && (
@@ -387,7 +396,7 @@ export default function Connections({ initialAdd = false, section = '' }) {
           onComposioSignedIn={load}
         />
       )}
-      {dialog && <ConnectDialog cap={dialog} identity={identity} onClose={() => setDialog(null)} onChanged={load} />}
+      {connect}
     </>
   );
 }

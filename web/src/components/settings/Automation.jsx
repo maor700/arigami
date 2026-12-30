@@ -1,9 +1,6 @@
-// Settings › General › Advanced › automation (AUDIT2 — the Automation page
-// folded into the General drawer): the Brain heartbeat (BrainView links to
-// #/settings/automation/heartbeat, which resolves here) and the opt-in
-// telemetry toggle. The payload preview, the anonymous id and the permanent
-// "last send failed" line are gone from the UI — the endpoint does not
-// resolve, so they were noise; the REST routes behind them still exist.
+// Two switches with a page of others: the Brain heartbeat (Settings › Memory) and the telemetry opt-in (Settings › Host ›
+// Advanced). The payload preview, the anonymous id and the "last send failed" line are not in the UI: the endpoint does
+// not resolve, so they were noise. The REST routes behind them still exist.
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { useStore } from '../../lib/store.js';
@@ -78,14 +75,5 @@ export function TelemetryToggle() {
         <Toggle on={!!st?.enabled} disabled={!st || busy || !admin || pinned} onChange={toggle} />
       </Field>
     </Section>
-  );
-}
-
-export default function Automation() {
-  return (
-    <>
-      <BrainHeartbeat first />
-      <TelemetryToggle />
-    </>
   );
 }

@@ -1,12 +1,8 @@
-// AUDIT2 web: the Settings screen is three pages + a collapsed "Advanced"
-// drawer. The General page shows theme/language/font size and, only when the
-// server reports voiceEnabled, the voice hotkey+mode; everything classified
-// ADV/MOVE renders inside a closed <details> (still in the DOM, so deep links
-// and these tests can see it). Connections lists what is connected in ONE
-// list (native MCP + Composio + WhatsApp + Tailscale) with the route on the
-// row, the grids are gone, and "Add connection" is the only way to the
-// catalog. Health hides the "reminded you" incident class by default. Legacy
-// category ids (voice / automation) resolve onto the General page.
+// The settings pages (docs/SETTINGS-IA.md §7): small pages in groups, each about one thing, and the addresses of the larger
+// pages before them go on working. What few people need stays in a closed <details> ("Advanced") at the end of a page, in
+// the DOM, so deep links and these tests can see it. Connections lists what is connected in ONE list (native MCP +
+// Composio + WhatsApp) with the route on the row, and "Add connection" is the only way to the catalog. Health hides the
+// "reminded you" incident class by default.
 import { test, expect, beforeAll, afterAll } from 'bun:test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,51 +75,37 @@ beforeAll(async () => {
 const drawerOpen = (html) => /<details[^>]*\sopen(=""|\s|>)/.test(html);
 const beforeDrawer = (html) => html.split('<details')[0];
 
-test('the nav is the settings pages; voice/automation are aliases onto General', () => {
-  // EXT added a fourth page ("extensions"); the AUDIT2 three are still first.
-  expect(SettingsMod.SETTINGS_NAV.slice(0, 3)).toEqual(['appearance', 'connections', 'host']);
-  expect(SettingsMod.SETTINGS_CATEGORIES).toEqual(expect.arrayContaining(['appearance', 'connections', 'host', 'voice', 'automation']));
-  expect(SettingsMod.resolveCategory('voice')).toEqual({ cat: 'appearance', section: 'voice' });
-  expect(SettingsMod.resolveCategory('automation')).toEqual({ cat: 'appearance', section: 'heartbeat' });
-  expect(SettingsMod.resolveCategory('automation', 'telemetry')).toEqual({ cat: 'appearance', section: 'telemetry' });
-  expect(SettingsMod.resolveCategory('host', 'health')).toEqual({ cat: 'host', section: 'health' });
+test('an address from before the pages were split shows the section on its new page', () => {
+  for (const [cat, section, to] of [
+    ['appearance', 'memory', 'memory'], ['appearance', 'voice', 'voice'], ['appearance', 'telemetry', 'host'], ['appearance', 'chrome', 'appearance'],
+    ['automation', 'heartbeat', 'memory'], ['automation', 'telemetry', 'host'],
+    ['connections', 'claude', 'accounts'], ['connections', 'remote', 'access'], ['connections', 'notifications', 'notifications'], ['connections', 'passwords', 'passwords'], ['connections', 'integrations', 'connections'],
+    ['host', 'users', 'access'], ['host', 'health', 'health'], ['host', 'resources', 'health'], ['host', 'backup', 'host'],
+  ]) expect(SettingsMod.resolveCategory(cat, section)).toEqual({ cat: to, section });
+  expect(SettingsMod.resolveCategory('automation')).toEqual({ cat: 'memory', section: 'heartbeat' });
+  expect(SettingsMod.resolveCategory('voice')).toEqual({ cat: 'voice', section: '' });
+});
+
+test('the menu has each page once', () => {
+  expect(SettingsMod.SETTINGS_NAV).toEqual(['appearance', 'voice', 'notifications', 'accounts', 'customization', 'memory', 'permissions', 'connections', 'passwords', 'access', 'extensions', 'host', 'health']);
+  // Every page of the menu is an address that the router takes.
+  expect(SettingsMod.SETTINGS_CATEGORIES).toEqual(expect.arrayContaining([...SettingsMod.SETTINGS_NAV, 'automation']));
   expect(SettingsMod.resolveCategory('bogus')).toEqual({ cat: 'appearance', section: '' });
 });
 
-test('General: the Appearance block (theme, chat theme, language, sizes, accent) is on the page while voice is off; terminal/voice/heartbeat/telemetry are in the closed drawer', () => {
+test('General: only how the app looks and reads, with no drawer', () => {
   prefs.setPrefs({ language: 'en' });
-  const html = render(h(General, { voiceEnabled: false, recording: false, setRecording: () => {} }));
-  const top = beforeDrawer(html);
-  expect(top).toContain('Theme');
-  expect(top).toContain('Language');
-  expect(top).toContain('Chat text size');
-  expect(top).toContain('UI size');
-  expect(top).toContain('Accent');
-  expect(top).toContain('Chat theme');
-  expect(top).toContain('Text direction');
-  expect(top).not.toContain('Record hotkey');
-  expect(top).not.toContain('Heartbeat');
-  expect(drawerOpen(html)).toBe(false);
-  expect(html).toContain('Advanced');
-  expect(html).toContain('data-voice-off');
-  expect(html).toContain('Accent');
-  expect(html).toContain('Microphone');
-  expect(html).toContain('anonymous usage milestones');
-  // The payload preview / anonymous id rows are gone from the UI.
-  expect(html).not.toContain('Preview payload');
-  expect(html).not.toContain('Reset ID');
+  const html = render(h(General));
+  for (const x of ['Theme', 'Chat theme', 'Language', 'UI size', 'Chat text size', 'Text direction', 'Accent']) expect(html).toContain(x);
+  for (const x of ['<details', 'Record hotkey', 'Heartbeat', 'Microphone', 'anonymous usage']) expect(html).not.toContain(x);
 });
 
-test('General: voiceEnabled puts hotkey + mode on the page; a deep link into the drawer opens it', () => {
-  const on = render(h(General, { voiceEnabled: true, recording: false, setRecording: () => {} }));
-  const top = beforeDrawer(on);
-  expect(top).toContain('Record hotkey');
-  expect(top).toContain('Hold to talk');
-  expect(on).not.toContain('data-voice-off');
-  const deep = render(h(General, { section: 'heartbeat', voiceEnabled: false, recording: false, setRecording: () => {} }));
-  expect(drawerOpen(deep)).toBe(true);
-  const voiceDeep = render(h(General, { section: 'voice', voiceEnabled: false, recording: false, setRecording: () => {} }));
-  expect(drawerOpen(voiceDeep)).toBe(true);
+test('Voice: the whole block on one page; it says so when the host has no speech key', async () => {
+  const { default: Voice } = await import(web('components/settings/Voice.jsx'));
+  const page = () => render(h(Voice, { recording: false, setRecording: () => {} }));
+  for (const x of ['Record hotkey', 'Hold to talk', 'Microphone']) expect(page()).toContain(x);
+  await store.loadConfig(); // the stub host has no key
+  expect(page()).toContain('data-voice-off');
 });
 
 test('Connections: one connected list (native + Composio + WhatsApp + Tailscale) with the route on the row, no grids, one Add button', async () => {
@@ -178,38 +160,37 @@ test('Health: "reminded you" incidents are hidden by default, with an opt-in che
   expect(html).toContain('Incidents (24h)');
 });
 
-test('Host page: version/CLI/restart/backup + who-am-i on the page; manager, legacy upgrade, budgets, health, VNC, danger zone in the closed drawer', () => {
+test('Host page: version/CLI/restart/backup on the page; manager, legacy upgrade, telemetry, danger zone in the closed drawer', () => {
   const html = render(h(HostPage, {}));
   const top = beforeDrawer(html);
-  expect(top).toContain('Version');
-  expect(top).toContain('Claude CLI');
-  expect(top).toContain('Restart');
-  // VER1: the version row owns "Update" (pull/build, then a restart card); the
-  // one-shot "Upgrade & restart" buttons moved into the drawer.
-  expect(top).not.toContain('Upgrade');
-  expect(html).toContain('Upgrade');
-  expect(top).toContain('Export / Import');
-  expect(top).not.toContain('Supervisor');
-  expect(top).not.toContain('Budgets');
-  expect(top).not.toContain('Incidents (24h)');
-  expect(top).not.toContain('VNC');
-  expect(top).not.toContain('Auto-update');
-  expect(drawerOpen(html)).toBe(false);
-  expect(html).toContain('Supervisor');
-  expect(html).toContain('Budgets');
-  expect(html).toContain('Incidents (24h)');
+  for (const x of ['Version', 'Claude CLI', 'Restart', 'Export / Import']) expect(top).toContain(x);
+  // VER1: the version row owns "Update" (pull/build, then a restart card); the one-shot "Upgrade & restart" buttons are in the drawer.
+  for (const x of ['Upgrade', 'Supervisor', 'Auto-update', 'anonymous usage milestones']) { expect(top).not.toContain(x); expect(html).toContain(x); }
   expect(html).toContain('Danger zone');
-  // Sign-out left the danger zone (it is in the rail's profile menu now).
-  expect(html).not.toContain('Sign out');
-  const deep = render(h(HostPage, { section: 'health' }));
-  expect(drawerOpen(deep)).toBe(true);
+  // Sign-out is in the rail's profile menu; the payload preview and the anonymous id are gone.
+  for (const x of ['Sign out', 'Preview payload', 'Reset ID', 'Budgets', 'Incidents (24h)', 'VNC']) expect(html).not.toContain(x);
+  expect(drawerOpen(html)).toBe(false);
+  expect(drawerOpen(render(h(HostPage, { section: 'telemetry' })))).toBe(true);
+});
+
+test('Health & usage, Accounts & engines, Phone & access: what left Host and Connections is on the page, not in a drawer', async () => {
+  const { default: HealthPage } = await import(web('components/settings/HealthPage.jsx'));
+  const health = render(h(HealthPage));
+  for (const x of ['id="settings-resources"', 'id="settings-health"', 'id="settings-budgets"', 'Incidents (24h)']) expect(health).toContain(x);
+  const accounts = render(h(Connections, { part: 'accounts' }));
+  for (const x of ['id="settings-claude"', 'id="settings-default-engine"']) expect(accounts).toContain(x);
+  const access = render(h(Connections, { part: 'access' }));
+  expect(access).toContain('id="settings-remote"');
+  for (const html of [health, accounts, access]) expect(html).not.toContain('data-settings-advanced');
+  const hub = render(h(Connections, {}));
+  for (const x of ['settings-claude', 'settings-remote', 'settings-notifications', 'settings-passwords']) expect(hub).not.toContain(`id="${x}"`);
 });
 
 test('Hebrew: the three page labels and the drawer', () => {
   prefs.setPrefs({ language: 'he' });
   try {
-    const html = render(h(General, { voiceEnabled: false, recording: false, setRecording: () => {} }));
-    expect(html).toContain('מתקדם');
+    const html = render(h(General));
+    expect(render(h(HostPage, {}))).toContain('מתקדם');
     expect(html).toContain('ערכת נושא');
     const conn = render(h(Connections, {}));
     expect(conn).toContain('הוסף חיבור');

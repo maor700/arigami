@@ -274,10 +274,10 @@ test('a codex host default: the toggle starts on Codex, picking Claude sends it 
   }
 });
 
-test('Settings › Host carries the default-engine toggle', () => {
+test('Settings › Accounts & engines carries the default-engine toggle', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web/src/components/settings/Host.jsx'), 'utf8');
   expect(src).toContain("api.post('/config/default-engine', { engine })");
-  expect(src).toContain('<DefaultEngineField />');
+  expect(fs.readFileSync(path.join(ROOT, 'web/src/components/settings/Connections.jsx'), 'utf8')).toContain('<DefaultEngineField />');
 });
 
 test('launcher folder setting renders, reaches ticket payloads and survives presets', () => {

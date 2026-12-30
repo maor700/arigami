@@ -1,17 +1,10 @@
-// Settings › Host (AUDIT2: 23 → ~6 default-visible rows). On the page: version
-// + update (one row), Claude CLI (one row: installed / update available /
-// update now — UPD1), restart, upgrade, backup (three buttons) and Users &
-// access › signed-in-as + pairing (Access.jsx › WhoAmI). In the Advanced
-// drawer: CLI details (last check / last update / auto-update toggle), the
-// process manager row, the upgrade log, export/import options, per-agent
-// budgets (Budgets.jsx — the agent page has the same field), Health
-// (Health.jsx, reminders filtered), the users list + API tokens, the VNC
-// password and the danger zone. Mutations go through POST /__api/host/* with
-// the X-Arigami-Confirm header (server/host-control.ts); progress arrives as
-// `host` bus events (store.js → state.hostEvent).
+// Settings › Host. On the page: version + update (one row), the engine CLIs (installed / update available / update now),
+// restart, and backup. In the Advanced drawer: CLI details (last check / last update / auto-update toggle), the process
+// manager row, the one-shot upgrade, its log, export/import options, telemetry and the danger zone. Mutations go through
+// POST /__api/host/* with the X-Arigami-Confirm header (server/host-control.ts); progress arrives as `host` bus events
+// (store.js → state.hostEvent). Machine load, budgets and incidents are Settings › Health.
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
-import { MachinePanel } from '../Machine.jsx';
 import { useStore, loadConfig } from '../../lib/store.js';
 import CodeText from './CodeText.jsx';
 import { useT } from '../../lib/i18n.js';
@@ -21,12 +14,11 @@ import { Checkbox } from '../ui/checkbox.jsx';
 import { Section, Field, BTN, Toggle, Segmented, hostPost, Advanced } from './shared.jsx';
 import { ENGINE_IDS, engineLabel, normalizeEngine } from '../../lib/engines.js';
 import { relTime } from '../../lib/time.js';
-import Budgets from './Budgets.jsx';
-import Health from './Health.jsx';
-import { WhoAmI, UsersAdvanced, ScreenShare, DangerZone } from './Access.jsx';
+import { DangerZone } from './Access.jsx';
+import { TelemetryToggle } from './Automation.jsx';
 import { useShell, openMachines } from '../../lib/shell.js';
 
-export const HOST_ADVANCED_IDS = ['cli-details', 'manager', 'upgrade-legacy', 'upgrade-log', 'backup-options', 'budgets', 'health', 'users-list', 'screen', 'danger'];
+export const HOST_ADVANCED_IDS = ['cli-details', 'manager', 'upgrade-legacy', 'upgrade-log', 'backup-options', 'telemetry', 'danger'];
 
 // VER1: sessionStorage is absent when the page is rendered server-side (tests).
 const ss = () => (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
@@ -173,7 +165,7 @@ function Machines() {
 }
 
 // cfg.defaultEngine — POST /__api/config/default-engine, then the cockpit config reloads.
-function DefaultEngineField() {
+export function DefaultEngineField() {
   const t = useT();
   const { config } = useStore();
   const [busy, setBusy] = useState(false);
@@ -461,7 +453,6 @@ export default function Host({ section = '' }) {
             )}
           </span>
         </Field>
-        <DefaultEngineField />
         <Field label={t('host.restart')} hint={t('host.restart.hint')} wrap>
           <div className="flex flex-col items-end gap-1.5">
             <span className="flex items-center gap-2">
@@ -485,12 +476,8 @@ export default function Host({ section = '' }) {
         )}
       </Section>
 
-      <Section id="resources" title={t('machine.title')}>
-        <MachinePanel />
-      </Section>
       <Machines />
       <BackupField disabled={busy || phase === 'draining' || phase === 'exiting' || upgRunning} onRestarting={() => { restarting.current = true; }} reload={load} memory={memory} force={force} />
-      <WhoAmI />
 
       <Advanced section={section} ids={advIds}>
         <Section id="cli-details" title={t('settings.host.cliDetails')}>
@@ -550,10 +537,7 @@ export default function Host({ section = '' }) {
         )}
 
         <BackupOptions memory={memory} setMemory={setMemory} force={force} setForce={setForce} disabled={busy} />
-        <Budgets />
-        <Health />
-        <UsersAdvanced />
-        <ScreenShare />
+        <TelemetryToggle />
         <DangerZone />
       </Advanced>
     </>

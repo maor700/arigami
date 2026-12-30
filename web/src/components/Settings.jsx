@@ -1,15 +1,7 @@
-// Settings — one screen, FOUR categories + a collapsed "Advanced" drawer per
-// page (AUDIT2, docs/SETTINGS-IA.md §6): General · Connections · Host · Extensions. A left rail on
-// desktop, horizontal chips on phones, deep-linkable as
-// #/settings/<category>[/<section>]. Each category is its own file under
-// ./settings/; this shell only owns the nav, the Escape/hotkey-recording key
-// handler and the scroll-to-section on open.
-//
-// The old `voice` and `automation` categories are still accepted as route ids
-// (BrainView links to #/settings/automation/heartbeat, older bookmarks to
-// #/settings/voice): they land on the General page with the drawer open at
-// the matching section. Nothing was deleted — the ADV/MOVE items of the audit
-// sit inside each page's <Advanced> drawer.
+// Settings: one screen with small pages in groups (settings/pages.js, docs/SETTINGS-IA.md §7). A left rail on a desktop; on
+// a phone the name of the page opens the same menu as a sheet. Deep links are #/settings/<page>[/<section>]. Each page is
+// its own file under ./settings/; this shell only owns the menu, the Escape/hotkey-recording key handler and the
+// scroll-to-section on open.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { setPrefs } from '../lib/prefs.js';
 import { Wave } from './ui.jsx';
@@ -20,41 +12,33 @@ import { useT } from '../lib/i18n.js';
 import { overlayOpen } from '../lib/esc-interrupt.js';
 import { useStore } from '../lib/store.js';
 import { useIsDesktop } from '../lib/useMedia.js';
-import { faXmark, faSliders, faLink, faServer, faPuzzlePiece, faWandMagicSparkles, faShieldHalved } from '@fortawesome/free-solid-svg-icons';
+import { faXmark, faChevronDown } from '@fortawesome/free-solid-svg-icons';
 import General from './settings/Appearance.jsx';
-import Connections from './settings/Connections.jsx';
+import Voice from './settings/Voice.jsx';
+import Connections, { Notifications } from './settings/Connections.jsx';
+import Passwords from './settings/Passwords.jsx';
+import MemoryLearning from './settings/MemoryLearning.jsx';
+import { BrainHeartbeat } from './settings/Automation.jsx';
+import HealthPage from './settings/HealthPage.jsx';
+import { ADMIN_PAGES, PAGE_ICONS, SETTINGS_GROUPS, SETTINGS_NAV, resolveCategory } from './settings/pages.js';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from './ui/sheet.jsx';
 import HostPage from './settings/Host.jsx';
 import ExtensionsPage from './settings/Extensions.jsx';
 import CustomizationPage from './settings/Customization.jsx';
 import PermissionsPage from './settings/Permissions.jsx';
 import SettingsFind from './settings/Find.jsx';
 
-// Route ids App.jsx accepts. The first four are the nav; `voice` and
-// `automation` are legacy aliases that resolve onto `appearance` (General).
-// EXT added `extensions` as a category of its own rather than a block inside
-// Host: installing one is a decision about running foreign code, and it needs
-// room for a permission list and a settings form per extension.
-// PROMPT1 added `customization`: how the agents behave (the instruction blocks; later per-agent/session inheritance)
-// is not a fact about the machine, so it is not Host.
-export const SETTINGS_CATEGORIES = ['appearance', 'connections', 'host', 'extensions', 'customization', 'permissions', 'voice', 'automation'];
-export const SETTINGS_NAV = ['appearance', 'connections', 'host', 'extensions', 'customization', 'permissions'];
-const ICONS = { appearance: faSliders, connections: faLink, host: faServer, extensions: faPuzzlePiece, customization: faWandMagicSparkles, permissions: faShieldHalved };
-
-// Legacy category → {cat, section}. `automation` without a section opens the
-// heartbeat (its only user-facing control); `voice` opens the voice block.
-export function resolveCategory(category, section = '') {
-  if (category === 'voice') return { cat: 'appearance', section: section || 'voice' };
-  if (category === 'automation') return { cat: 'appearance', section: section || 'heartbeat' };
-  return { cat: SETTINGS_NAV.includes(category) ? category : 'appearance', section };
-}
+export { SETTINGS_CATEGORIES } from '../lib/route.js';
+export { SETTINGS_NAV, resolveCategory };
 
 export default function Settings({ category = 'appearance', section = '', initialAdd = false, onCategory, onClose }) {
   const t = useT();
   const desktop = useIsDesktop();
-  const { config } = useStore();
+  const { auth } = useStore();
+  const admin = !!auth?.isAdmin || auth?.authMode === 'off';
+  const [menu, setMenu] = useState(false);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const { cat, section: sec } = resolveCategory(category, section);
-  const voiceEnabled = !!config?.voiceEnabled;
 
   // While a voice hotkey is being recorded the next chord is captured (Voice.jsx owns the button, we own the
   // listener so the capture phase beats every other global key handler).
@@ -102,28 +86,38 @@ export default function Settings({ category = 'appearance', section = '', initia
     return () => clearTimeout(id);
   }, [cat, sec]);
 
+  const pick = (id) => { setMenu(false); onCategory?.(id); };
   const navItem = (id) => (
     <button
       key={id}
       type="button"
-      onClick={() => onCategory?.(id)}
+      onClick={() => pick(id)}
       aria-current={cat === id ? 'page' : undefined}
-      className={desktop
-        ? `flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-start text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring ${cat === id ? 'row-selected font-medium text-fg' : 'text-fgdim hover:bg-muted hover:text-fg'}`
-        : `relative flex h-11 shrink-0 cursor-pointer items-center gap-1.5 px-3 text-sm outline-none after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full ${cat === id ? 'font-medium text-fg after:bg-foreground' : 'text-fgdim after:bg-transparent'}`}
+      className={`flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2.5 text-start text-sm outline-none focus-visible:outline-2 focus-visible:outline-ring coarse:min-h-11 ${cat === id ? 'row-selected font-medium text-fg' : 'text-fgdim hover:bg-muted hover:text-fg'}`}
     >
-      <span className="w-4 text-center text-xs"><Icon icon={ICONS[id]} /></span>
+      <span className="w-4 text-center text-xs"><Icon icon={PAGE_ICONS[id]} /></span>
       {t(`settings.cat.${id}`)}
     </button>
   );
+  const groups = SETTINGS_GROUPS.map((g) => (
+    <div key={g.id} role="group" aria-label={t(`settings.group.${g.id}`)} data-settings-group={g.id} className="flex flex-col gap-0.5">
+      <div aria-hidden="true" className="px-2.5 pb-1 text-xs font-medium text-fgdim">{t(`settings.group.${g.id}`)}</div>
+      {g.pages.filter((id) => admin || !ADMIN_PAGES.has(id)).map(navItem)}
+    </div>
+  ));
 
   let body;
-  if (cat === 'connections') body = <Connections initialAdd={initialAdd} section={sec} />;
+  if (cat === 'voice') body = <Voice recording={recordingHotkey} setRecording={setRecordingHotkey} />;
+  else if (cat === 'notifications') body = <Notifications />;
+  else if (cat === 'accounts' || cat === 'access' || cat === 'connections') body = <Connections part={cat} initialAdd={initialAdd} section={sec} />;
+  else if (cat === 'memory') body = <><MemoryLearning first /><BrainHeartbeat /></>;
+  else if (cat === 'passwords') body = admin ? <Passwords /> : null;
   else if (cat === 'host') body = <HostPage section={sec} />;
+  else if (cat === 'health') body = <HealthPage />;
   else if (cat === 'extensions') body = <ExtensionsPage />;
   else if (cat === 'permissions') body = <PermissionsPage section={sec} />;
   else if (cat === 'customization') body = <CustomizationPage section={sec} />;
-  else body = <General section={sec} voiceEnabled={voiceEnabled} recording={recordingHotkey} setRecording={setRecordingHotkey} />;
+  else body = <General />;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-panel">
@@ -140,19 +134,29 @@ export default function Settings({ category = 'appearance', section = '', initia
       </div>
 
       {!desktop && (
-        <div className="thin-scroll flex shrink-0 overflow-x-auto border-b border-hair px-2">
-          {SETTINGS_NAV.map(navItem)}
-        </div>
+        <>
+          <button type="button" data-settings-menu onClick={() => setMenu(true)} aria-haspopup="dialog" aria-expanded={menu} className="flex h-11 shrink-0 cursor-pointer items-center gap-2 border-b border-hair px-4 text-start text-sm font-medium text-fg">
+            <span className="w-4 text-center text-xs text-fgdim"><Icon icon={PAGE_ICONS[cat]} /></span>
+            <span className="min-w-0 flex-1 truncate">{t(`settings.cat.${cat}`)}</span>
+            <span className="text-xs text-fgdim"><Icon icon={faChevronDown} /></span>
+          </button>
+          <Sheet open={menu} onOpenChange={setMenu}>
+            <SheetContent side="bottom" aria-describedby={undefined}>
+              <SheetHeader><SheetTitle>{t('settings.title')}</SheetTitle></SheetHeader>
+              <nav className="thin-scroll -mx-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">{groups}</nav>
+            </SheetContent>
+          </Sheet>
+        </>
       )}
 
       <div className="flex min-h-0 flex-1">
         {desktop && (
-          <nav className="flex w-[13rem] shrink-0 flex-col gap-0.5 border-e border-hair px-2 py-3">
-            {SETTINGS_NAV.map(navItem)}
+          <nav className="thin-scroll flex w-[13rem] shrink-0 flex-col gap-4 overflow-y-auto border-e border-hair px-2 py-3">
+            {groups}
           </nav>
         )}
         <div ref={pane} data-settings-pane className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-          <div key={cat} className="mx-auto w-full max-w-[40rem] px-4 py-5 sm:px-7">{body}</div>
+          <div key={cat} className="mx-auto w-full max-w-[40rem] px-4 py-5 sm:px-7 [&>section:first-child]:mt-0">{body}</div>
         </div>
       </div>
     </div>

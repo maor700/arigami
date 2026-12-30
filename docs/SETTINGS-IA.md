@@ -135,3 +135,20 @@ only (their routes remained).
 - A deep link to a section inside the drawer (`#/settings/host/health`, `#/settings/automation/heartbeat`) opens it.
 - `NativeMcp.jsx`, `Integrations.jsx` (the grid), `Automation.jsx`, and `Voice.jsx` remain in the repo as components/pieces — not used as pages.
 - Telemetry: the endpoint doesn't exist in DNS; `server/telemetry.ts` stops accumulating a queue against an unreachable target (see `docs/TELEMETRY.md`). Only the toggle remains in the UI.
+
+## 7. Small pages in groups (2026-12-30)
+
+The three pages had grown again: General held voice, memory and the heartbeat, Connections held accounts, passwords, remote
+access and notifications, and half of Host was in a drawer. Each page is now about one thing. The table in §6 is history.
+
+| Group | Pages (`#/settings/<page>`) |
+|---|---|
+| Preferences | `appearance` (General: look, language, sizes) · `voice` · `notifications` |
+| Agents | `accounts` (engine accounts + the default engine) · `customization` · `memory` (learning + heartbeat) · `permissions` |
+| Connections & access | `connections` (identity, the connected list, voice/phone providers) · `passwords` (admin) · `access` (remote access, users and pairing, VNC password) · `extensions` |
+| System | `host` (versions, restart, backup; drawer: details, log, telemetry, danger zone) · `health` (machine load, sessions and quotas, incidents, budgets) |
+
+- The menu, the icons and the map from old addresses are in `settings/pages.js`. **An old address must go on working**: a
+  section that moves gets a line in `MOVED`.
+- On a phone the page's name opens the same menu as a sheet; the row of chips did not hold thirteen pages.
+- "Find a setting" (`settings/Find.jsx`) lists each setting with its page.
