@@ -4,7 +4,7 @@ import { fieldDir, useT } from '../lib/i18n.js';
 import { toast } from '../lib/toast.js';
 import { isUnnamed } from './session-state/look.js';
 import { sessionLabel, Dot } from './ui.jsx';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { faFolder } from '@fortawesome/free-solid-svg-icons';
 import { Button } from './ui/button.jsx';
 import { Input, Textarea } from './ui/input.jsx';

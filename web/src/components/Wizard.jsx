@@ -9,7 +9,7 @@
 // Claude; "Run full setup" from the Setup screen reopens the full list.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT, currentLang, LANGS } from '../lib/i18n.js';
 import { serverText } from '../lib/server-text.js';
 import { setPrefs } from '../lib/prefs.js';
@@ -434,7 +434,7 @@ export default function Wizard({ onDone, onExit, onStart }) {
                 disabled={locked(i)}
                 aria-current={i === cur ? 'step' : undefined}
                 onClick={() => setIdx(i)}
-                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs outline-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 coarse:min-h-11 ${i === cur ? 'border-input bg-muted font-medium text-foreground' : s.status === 'skipped' ? 'border-dashed border-input text-fgdim' : 'border-hair text-fgdim hover:bg-muted hover:text-foreground'}`}
+                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs outline-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 tap coarse:min-h-8 ${i === cur ? 'border-input bg-muted font-medium text-foreground' : s.status === 'skipped' ? 'border-dashed border-input text-fgdim' : 'border-hair text-fgdim hover:bg-muted hover:text-foreground'}`}
               >
                 <span className={`inline-flex size-4 items-center justify-center rounded-full text-2xs ${s.status === 'ok' ? 'bg-ok text-white' : s.status === 'skipped' ? 'bg-chip text-fgdim' : 'border border-input bg-bg text-fg'}`}>
                   {s.status === 'ok' ? <Icon icon={faCheck} /> : s.status === 'skipped' ? <Icon icon={faMinus} /> : i + 1}

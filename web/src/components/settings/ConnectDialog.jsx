@@ -4,7 +4,7 @@
 // (needs a Google identity), MANUAL renders the manual.kind step component.
 import { useState } from 'react';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { toast, toastError } from '../../lib/toast.js';
 import * as setupApi from '../../lib/setup-api.js';
 import { stepFor } from '../setup/index.js';
@@ -34,7 +34,7 @@ export default function ConnectDialog({ cap, identity, owner = 'global', onClose
   };
   const seg = (v, icon, label) => (
     <button type="button" role="radio" aria-checked={mode === v} disabled={v === 'auto' && !autoAllowed} onClick={() => setMode(v)}
-      className={`flex-1 cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium outline-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40 coarse:min-h-10 ${mode === v ? 'bg-card text-foreground shadow-[0_0_0_1px_var(--hb-hair)]' : 'text-muted-foreground hover:text-foreground'}`}>
+      className={`flex-1 cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium outline-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40 tap coarse:min-h-8 ${mode === v ? 'bg-card text-foreground shadow-[0_0_0_1px_var(--hb-hair)]' : 'text-muted-foreground hover:text-foreground'}`}>
       <Icon icon={icon} /> {label}
     </button>
   );

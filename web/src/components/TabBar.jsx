@@ -268,7 +268,7 @@ export default function TabBar({ session, tabs: tabsProp, activeTabId, onActivat
                 }
               }}
               // phones: the Session tab stays pinned while the other tabs scroll under it
-              className={`${tabCls(active)} ${isSession ? 'sticky start-0 z-[1] bg-background md:relative md:z-auto md:bg-transparent md:min-w-0 md:flex-[0_1_auto]' : ''}`}
+              className={`${tabCls(active)} ${isSession ? 'sticky start-0 z-[1] bg-background md:relative md:z-auto md:bg-transparent' : ''}`}
             >
               {tab.type === 'changes' && <Diff className="size-3.5 shrink-0 text-muted-foreground" />}
               {tab.type === 'subagent' && <Bot className="size-3.5 shrink-0 text-muted-foreground" />}

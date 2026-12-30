@@ -71,7 +71,7 @@ export default function SettingsFind() {
         aria-controls={q ? `${id}-r` : undefined}
         placeholder={t('settings.find')}
         dir="auto"
-        className="h-8 w-full min-w-0 rounded-md border border-input bg-background ps-7 pe-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 coarse:h-11"
+        className="h-8 w-full min-w-0 rounded-md border border-input bg-background ps-7 pe-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 coarse:h-9"
       />
       {q && (
         <ul id={`${id}-r`} className="absolute inset-x-0 top-full z-20 mt-1 overflow-hidden rounded-md border border-border bg-popover py-1 shadow-md">

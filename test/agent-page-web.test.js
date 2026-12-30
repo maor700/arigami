@@ -63,7 +63,7 @@ test('header is ONE row: avatar, name (the details trigger), status, the tab pil
   expect(header).toContain('data-agent-more');
   for (const id of ['home', 'persona', 'memory', 'connections', 'routine', 'activity', 'runs']) expect(header).toContain(`data-agent-tab="${id}"`);
   // the mobile hamburger lives here now (App skips its own top bar over the agent page)
-  expect(header).toContain('fa-bars');
+  expect(header).toContain('lucide-menu');
   // what moved out
   expect(html).not.toContain('@nili');
   expect(html).not.toContain('You keep the garden alive.');
@@ -134,6 +134,6 @@ test('the tab bar has no hamburger: the header above it, or the agent page, carr
 test('App: the agent page counts as a main view with its own hamburger (no duplicate mobile top bar)', () => {
   const src = fs.readFileSync(web('App.jsx'), 'utf8');
   expect(src).toContain('mainHasHamburger');
-  expect(src).toMatch(/const mainHasHamburger = sessionIsMain \|\| \(!!agentOpen/);
+  expect(src).toMatch(/const mainHasHamburger = sessionIsMain \|\| settingsOpen \|\| skillsOpen \|\| brainOpen \|\| !!agentOpen/);
   expect(src).toContain('{!mainHasHamburger && (');
 });

@@ -8,7 +8,7 @@ import { api } from '../../lib/api.js';
 import { faCircleNotch, faCheck, faXmark, faArrowUpRightFromSquare, faImage } from '@fortawesome/free-solid-svg-icons';
 
 // Always rendered inside the chat card (term-accent palette), never on a panel.
-const btn = 'inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--term-accent-border)] px-2 py-0.5 text-xs text-[var(--term-accent-fg)] coarse:min-h-11 hover:bg-[var(--term-accent-border)] disabled:opacity-50';
+const btn = 'inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--term-accent-border)] px-2 py-0.5 text-xs text-[var(--term-accent-fg)] tap coarse:min-h-8 hover:bg-[var(--term-accent-border)] disabled:opacity-50';
 
 // Evidence is `/__artifacts/<id>/` (relative — works from the phone). Offer
 // "open as tab" (sandboxed iframe in the session) plus a plain relative link.

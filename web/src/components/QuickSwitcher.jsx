@@ -4,7 +4,7 @@ import { Command as CommandIcon } from 'lucide-react';
 import { Dot, sessionLabel } from './ui.jsx';
 import { needsOwner } from './session-state/look.js';
 import { useT } from '../lib/i18n.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { StatusDot } from './ui/badge.jsx';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog.jsx';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from './ui/command.jsx';

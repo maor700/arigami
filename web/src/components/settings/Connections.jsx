@@ -14,7 +14,7 @@ import { subscribePush, unsubscribePush, isPushSubscribed, pushBlocker } from '.
 import * as setupApi from '../../lib/setup-api.js';
 import { providerLabel, providerForEngine } from '../../lib/providers.js';
 import { capTitle, capFamily, manualFor } from '../setup/registry.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { faPlus, faCheck } from '@fortawesome/free-solid-svg-icons';
 import ConnectDialog from './ConnectDialog.jsx';
 import Accounts, { AccountsFooter } from './Accounts.jsx';
@@ -118,7 +118,7 @@ function ConnectedRow({ row, busy, onDisconnect }) {
         {row.detail && <span dir="ltr" className="block truncate font-mono text-xs text-fgdim">{row.detail}</span>}
       </span>
       {row.actions}
-      {onDisconnect && <button type="button" disabled={busy} onClick={onDisconnect} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('setup.connections.disconnect')}</button>}
+      {onDisconnect && <button type="button" disabled={busy} onClick={onDisconnect} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11 coarse:min-w-11">{t('setup.connections.disconnect')}</button>}
     </div>
     </Tip>
   );
@@ -352,7 +352,7 @@ export default function Connections({ part = 'connections', initialAdd = false, 
                     {(c.detail || c.connectedAt) && <span dir="ltr" className="ms-2 font-mono text-xs text-fgdim">{c.detail}{c.connectedAt ? ` · ${fmtWhen(c.connectedAt)}` : ''}</span>}
                   </span>
                   {c.ok && capFamily(c.id) !== 'repo' && capFamily(c.id) !== 'desktop' && (
-                    <button type="button" disabled={busy} onClick={() => disconnect(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('setup.connections.disconnect')}</button>
+                    <button type="button" disabled={busy} onClick={() => disconnect(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11 coarse:min-w-11">{t('setup.connections.disconnect')}</button>
                   )}
                   <button type="button" className={c.ok ? 'cursor-pointer text-xs text-fgdim hover:text-fg coarse:min-h-11' : BTN_PRIMARY} onClick={() => setDialog(c)}>
                     {c.ok ? <><Icon icon={faCheck} /> {t('setup.connections.reconnect')}</> : t('setup.connections.connect')}

@@ -18,7 +18,7 @@
 //   runs         UX1: every session born from the agent, with state and cost
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
 import { useModels } from '../lib/models.js';
 import { useStore, loadChat } from '../lib/store.js';
@@ -310,7 +310,7 @@ function ActivityTab({ agent, onOpenSession }) {
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-1.5">
         {RANGES.map((r) => (
-          <button key={r} type="button" data-range={r} aria-pressed={range === r} onClick={() => setRange(r)} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium coarse:min-h-11 ${range === r ? 'bg-muted text-fg shadow-[0_0_0_1px_var(--hb-hair)]' : 'text-fgdim hover:text-fg'}`}>{t(`agent.activity.range.${r}`)}</button>
+          <button key={r} type="button" data-range={r} aria-pressed={range === r} onClick={() => setRange(r)} className={`cursor-pointer rounded-md px-3 py-1 text-xs font-medium tap coarse:min-h-8 ${range === r ? 'bg-muted text-fg shadow-[0_0_0_1px_var(--hb-hair)]' : 'text-fgdim hover:text-fg'}`}>{t(`agent.activity.range.${r}`)}</button>
         ))}
       </div>
       <ActivityTotals totals={data.totals} budget={data.budget} />
@@ -700,7 +700,7 @@ export default function AgentView({ slug, tab: wantTab, draftName, onTab, onClos
           disabled={disabled}
           onClick={() => { if (!disabled) setTab(id); }}
           aria-current={current ? 'page' : undefined}
-          className={`flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-ring coarse:min-h-11 ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'} ${current ? 'bg-muted text-fg' : 'text-fgdim hover:text-fg'}`}
+          className={`flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-ring tap coarse:h-8 ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'} ${current ? 'bg-muted text-fg' : 'text-fgdim hover:text-fg'}`}
         >
           <span className="w-4 text-center"><Icon icon={ICONS[id]} /></span>
           {t(`agent.page.tab.${id}`)}
@@ -760,7 +760,7 @@ export default function AgentView({ slug, tab: wantTab, draftName, onTab, onClos
         {agent && !isNew && <SurfaceStatus agent={agent} sessions={sessions} triggers={triggers} />}
         <div className="ms-auto flex min-w-0 shrink items-center gap-1">
           {/* sm+: the tabs inline (scroll when tight); <sm: a switcher button */}
-          <div data-agent-tabs="pills" className="thin-scroll hidden min-w-0 items-center gap-1 overflow-x-auto sm:flex">{TABS.map((id) => navItem(id))}</div>
+          <div data-agent-tabs="pills" className="thin-scroll hidden min-w-0 items-center gap-1 overflow-x-auto sm:flex coarse:py-1.5">{TABS.map((id) => navItem(id))}</div>
           <DropdownMenu modal={false} open={pop === 'tabs'} onOpenChange={popOpen(setPop, 'tabs')}>
             <DropdownMenuTrigger asChild>
               <Button data-agent-tabs="switcher" size="sm" aria-label={t('agent.page.tabSwitcher')} className="sm:hidden">

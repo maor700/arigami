@@ -10,7 +10,7 @@ import { api } from '../lib/api.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
 import { useT } from '../lib/i18n.js';
 import { useIsDesktop } from '../lib/useMedia.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import {
   faBrain,
   faCheck,
@@ -29,6 +29,7 @@ import { Button } from './ui/button.jsx';
 import { Input } from './ui/input.jsx';
 import { Tip } from './ui/tooltip.jsx';
 import { Tabs, TabsList, TabsTrigger } from './ui/tabs.jsx';
+import RailMenuButton from './RailMenuButton.jsx';
 
 function bulletLines(content) {
   return (content || '')
@@ -115,7 +116,7 @@ function CappedDoc({ target, path, onChanged }) {
               </Button>
             </div>
           ) : (
-            <div key={i} className="flex items-start gap-1.5">
+            <div key={i} className="flex items-start gap-1.5 coarse:py-1.5">
               <span className="min-w-0 flex-1 text-sm leading-snug text-fg">{line}</span>
               <Tip label={t('dialogs.edit')}>
                 <Button
@@ -487,6 +488,7 @@ export default function BrainView({ onClose }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-hair bg-panel px-4 py-2.5">
+        <RailMenuButton />
         <span className="flex items-center gap-1.5 text-sm font-semibold text-fg">
           <Icon icon={faBrain} /> {t('brain.title')}
         </span>

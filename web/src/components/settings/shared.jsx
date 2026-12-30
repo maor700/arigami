@@ -4,16 +4,16 @@
 // Settings.jsx) and hostPost (admin-confirmed POST to /__api/host/*).
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useRef, useState } from 'react';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { faRotateRight, faChevronDown } from '@fortawesome/free-solid-svg-icons';
 import { Switch } from '../ui/switch.jsx';
 import { Badge } from '../ui/badge.jsx';
 
-const BTN_BASE = 'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border text-sm font-medium whitespace-nowrap outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 coarse:min-h-11';
-export const BTN = `${BTN_BASE} h-8 border-input bg-card px-3 text-foreground hover:bg-muted`;
-export const BTN_SM = `${BTN_BASE} h-7 border-input bg-card px-2.5 text-xs text-foreground hover:bg-muted`;
-export const BTN_PRIMARY = `${BTN_BASE} h-7 border-transparent bg-primary px-2.5 text-xs text-primary-foreground hover:bg-[var(--accent-hover)]`;
-export const BTN_DANGER = `${BTN_BASE} h-7 border-input bg-card px-2.5 text-xs text-err hover:bg-err-bg`;
+const BTN_BASE = 'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border text-sm font-medium whitespace-nowrap outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 tap coarse:min-w-11';
+export const BTN = `${BTN_BASE} h-8 coarse:h-9 border-input bg-card px-3 text-foreground hover:bg-muted`;
+export const BTN_SM = `${BTN_BASE} h-7 coarse:h-8 border-input bg-card px-2.5 text-xs text-foreground hover:bg-muted`;
+export const BTN_PRIMARY = `${BTN_BASE} h-7 coarse:h-8 border-transparent bg-primary px-2.5 text-xs text-primary-foreground hover:bg-[var(--accent-hover)]`;
+export const BTN_DANGER = `${BTN_BASE} h-7 coarse:h-8 border-input bg-card px-2.5 text-xs text-err hover:bg-err-bg`;
 export const INPUT = 'h-8 min-w-0 rounded-md border border-input bg-background px-2.5 text-sm text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 disabled:opacity-60 coarse:h-11';
 export const ROW = 'flex items-center justify-between gap-2 border-b border-hair py-2 text-sm last:border-b-0';
 export const LIST = 'mt-2 rounded-lg border border-hair px-3 py-1';
@@ -77,7 +77,7 @@ export function Segmented({ value, options, onChange, label }) {
           aria-checked={value === opt.value}
           tabIndex={opt.value === stop ? 0 : -1}
           onClick={() => onChange(opt.value)}
-          className={`inline-flex h-7 cursor-pointer items-center rounded-sm px-3 text-xs font-medium whitespace-nowrap outline-none transition-colors focus-visible:outline-2 focus-visible:outline-ring coarse:h-11 ${
+          className={`inline-flex h-7 cursor-pointer items-center rounded-sm px-3 text-xs font-medium whitespace-nowrap outline-none transition-colors focus-visible:outline-2 focus-visible:outline-ring tap coarse:h-8 ${
             value === opt.value ? 'bg-card text-foreground shadow-[0_0_0_1px_var(--hb-hair)]' : 'text-muted-foreground hover:text-foreground'
           }`}
         >

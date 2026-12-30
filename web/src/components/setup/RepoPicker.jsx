@@ -24,7 +24,7 @@ export function GithubDisconnected() {
       <div className="mb-1.5 block text-sm font-medium text-fg">{t('setup.repo.pick.label')}</div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-hair bg-muted/40 px-3 py-2.5">
         <p dir="auto" className="min-w-0 flex-1 basis-48 text-xs leading-snug text-fgdim">{t('setup.repo.pick.disconnected')}</p>
-        <Button asChild variant="outline" size="sm" className="coarse:min-h-11">
+        <Button asChild variant="outline" size="sm">
           <a href="#/settings/connections/integrations">{t('setup.repo.pick.connect')}</a>
         </Button>
       </div>

@@ -9,7 +9,7 @@ import { useT } from '../lib/i18n.js';
 import { HeadphonesIcon, PhoneCallIcon, PhoneOffIcon, SquareIcon, Volume2Icon, VolumeXIcon } from 'lucide-react';
 import { Tip, TooltipProvider } from './ui/index.js';
 
-const BOX = 'relative flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sm coarse:size-11 [&_svg]:size-4';
+const BOX = 'relative flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sm tap coarse:h-8 coarse:w-11 [&_svg]:size-4';
 const IDLE = 'border-border text-muted-foreground hover:bg-muted hover:text-foreground';
 const LIVE = 'border-destructive bg-[var(--hb-err-bg)] text-destructive';
 
@@ -115,7 +115,7 @@ export function RailCallButton({ contextSessionId, className = BOX }) {
           aria-label={active ? t('dialogs.call.hangUp') : t('dialogs.call')}
           aria-pressed={active}
           onClick={() => { unlockAudio(); toggleGlobalCall(contextSessionId); }}
-          className={`${className} border ${active ? LIVE : IDLE}`}
+          className={`${className} ${active ? `border ${LIVE}` : IDLE}`}
         >
           {active ? <PhoneOffIcon /> : <PhoneCallIcon />}
         </button>

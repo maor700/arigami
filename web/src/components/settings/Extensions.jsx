@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { useStore, loadExtensions } from '../../lib/store.js';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { toast, toastError } from '../../lib/toast.js';
 import { confirmDialog } from '../../lib/confirm.js';
 import { settingsFields, fieldValue, coerceSettings } from '../../lib/ext.js';

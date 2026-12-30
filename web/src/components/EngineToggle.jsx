@@ -57,7 +57,7 @@ export const Segmented = forwardRef(function Segmented({ value, options, onChang
             aria-checked={value === v}
             disabled={disabled || off}
             onClick={() => value !== v && onChange(v)}
-            className="inline-flex h-6 cursor-pointer items-center rounded-sm px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 aria-checked:bg-card aria-checked:text-foreground aria-checked:shadow-[0_0_0_1px_var(--hb-hair)] coarse:h-9"
+            className="inline-flex h-6 cursor-pointer items-center rounded-sm px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 aria-checked:bg-card aria-checked:text-foreground aria-checked:shadow-[0_0_0_1px_var(--hb-hair)] tap coarse:h-8"
           >
             {text}
           </button>

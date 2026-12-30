@@ -80,9 +80,9 @@ const BTN = {
   quiet: buttonVariants({ variant: 'ghost', size: 'sm' }),
   danger: buttonVariants({ variant: 'destructive', size: 'sm' }),
   option: buttonVariants({ variant: 'outline', size: 'sm' }),
-  chip: 'inline-flex items-center gap-1 rounded-md border border-[var(--term-border)] px-2 py-0.5 text-xs text-[var(--term-fg)] hover:bg-[var(--term-hover)] coarse:min-h-11',
-  pill: 'inline-flex items-center gap-1 rounded-md border border-[var(--term-border)] bg-[var(--term-accent-bg)] px-2.5 py-1 text-xs text-[var(--term-fg)] hover:bg-[var(--term-hover)] coarse:min-h-11',
-  tag: 'rounded bg-[var(--term-accent-border)] px-1.5 hover:opacity-80',
+  chip: 'inline-flex items-center gap-1 rounded-md border border-[var(--term-border)] px-2 py-0.5 text-xs text-[var(--term-fg)] hover:bg-[var(--term-hover)] tap coarse:min-h-8',
+  pill: 'inline-flex items-center gap-1 rounded-md border border-[var(--term-border)] bg-[var(--term-accent-bg)] px-2.5 py-1 text-xs text-[var(--term-fg)] hover:bg-[var(--term-hover)] tap coarse:min-h-8',
+  tag: 'tap rounded bg-[var(--term-accent-border)] px-1.5 hover:opacity-80',
 };
 export const btnClass = (variant = 'primary', extra = '') => `cursor-pointer ${BTN[variant] || BTN.primary} ${extra}`;
 

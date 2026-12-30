@@ -9,10 +9,10 @@ import { Badge } from '../ui/badge.jsx';
 import { faTriangleExclamation, faCheck, faCircleNotch } from '@fortawesome/free-solid-svg-icons';
 
 const B = 'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border text-sm font-medium outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50';
-export const BTN = `${B} min-h-9 border-transparent bg-primary px-4 py-1.5 text-primary-foreground hover:bg-[var(--accent-hover)] coarse:min-h-11`;
-export const BTN2 = `${B} min-h-9 border-input bg-card px-4 py-1.5 text-foreground hover:bg-muted coarse:min-h-11`;
-export const BTN_SM = `${B} h-7 border-transparent bg-primary px-2.5 text-xs text-primary-foreground hover:bg-[var(--accent-hover)] coarse:min-h-11`;
-export const BTN2_SM = `${B} h-7 border-input bg-card px-2.5 text-xs text-foreground hover:bg-muted coarse:min-h-11`;
+export const BTN = `${B} min-h-9 border-transparent bg-primary px-4 py-1.5 text-primary-foreground hover:bg-[var(--accent-hover)] tap`;
+export const BTN2 = `${B} min-h-9 border-input bg-card px-4 py-1.5 text-foreground hover:bg-muted tap`;
+export const BTN_SM = `${B} h-7 border-transparent bg-primary px-2.5 text-xs text-primary-foreground hover:bg-[var(--accent-hover)] tap coarse:h-8 coarse:min-w-11`;
+export const BTN2_SM = `${B} h-7 border-input bg-card px-2.5 text-xs text-foreground hover:bg-muted tap coarse:h-8 coarse:min-w-11`;
 export const INPUT = 'h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 text-sm text-fg outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 coarse:h-11';
 export const CARD = 'rounded-lg border border-hair bg-panel';
 export const BODY = 'text-sm leading-relaxed text-fgdim';

@@ -4,7 +4,7 @@ import { api } from '../../lib/api.js';
 import { tabSrc } from '../../lib/hostUrl.js';
 import { extOfTab } from '../../lib/ext.js';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { toastError } from '../../lib/toast.js';
 import { Button } from '../ui/button.jsx';
 import { useExtFrame } from './useExtFrame.js';
@@ -91,7 +91,7 @@ export default function UrlTab({ tab, active, session }) {
           onClick={() => { setLoading(true); setReloadKey((k) => k + 1); }}
           title={t('rail.reloadPreview')}
           aria-label={t('rail.reloadPreviewAria')}
-          className="flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-border px-1.5 leading-[18px] text-fgdim hover:border-ink hover:text-fg coarse:h-10 coarse:min-w-11"
+          className="flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-border px-1.5 leading-[18px] text-fgdim hover:border-ink hover:text-fg tap coarse:h-8 coarse:min-w-11"
         >
           <Icon icon={faRotateRight} />
         </button>
@@ -105,7 +105,7 @@ export default function UrlTab({ tab, active, session }) {
           rel="noreferrer"
           title={t('rail.openInNewTab')}
           aria-label={t('rail.openInNewTab')}
-          className="flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-border px-1.5 leading-[18px] text-fgdim hover:border-ink hover:text-fg coarse:h-10 coarse:min-w-11"
+          className="flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-border px-1.5 leading-[18px] text-fgdim hover:border-ink hover:text-fg tap coarse:h-8 coarse:min-w-11"
         >
           ↗
         </a>

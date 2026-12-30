@@ -10,7 +10,7 @@
 // `provider === 'native-mcp'` (server/mcp-catalog.ts). Adding a service adds a
 // card here with no code change.
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { capTitle } from '../setup/registry.js';
 import { faArrowUpRightFromSquare } from '@fortawesome/free-solid-svg-icons';
 import { Badge } from '../ui/badge.jsx';

@@ -65,7 +65,7 @@ function DelegatedLineView({ props: { event } }) {
       <AgentAvatar agent={a} size={14} />
       <span className="font-medium">{label}</span>
       {event.delivered === 'queued' && <span className="text-[var(--term-accent-dim)]">· {t('chat.delegatedQueued')}</span>}
-      {event.text && <span dir="auto" className="min-w-0 flex-1 truncate">{event.text}</span>}
+      {event.text && <span dir="auto" className="min-w-24 flex-1 truncate">{event.text}</span>}
       {(home ? !!a.slug : !!event.target) && (
         <Btn
           variant="tag"
@@ -73,7 +73,7 @@ function DelegatedLineView({ props: { event } }) {
           {...(home ? { 'data-delegated-open-home': a.slug } : { 'data-delegated-open': event.target })}
           onClick={() => (home ? openAgent(a.slug, 'home') : openSession(event.target))}
         >
-          {t(home ? 'chat.delegatedOpenHome' : 'chat.delegatedOpenSession')} →
+          {t(home ? 'chat.delegatedOpenHome' : 'chat.delegatedOpenSession')} <span className="inline-block rtl:rotate-180" aria-hidden="true">→</span>
         </Btn>
       )}
     </ReceiptLine>
@@ -106,7 +106,7 @@ function AgentAdoptLineView({ props: { event, sessionId } }) {
       {!reverted && <span className="text-[var(--term-accent-dim)]">{t('chat.agentAdoptedHint')}</span>}
       {!reverted && (
         <Btn variant="tag" className="ms-auto" data-agent-adopt-revert onClick={revert}>
-          {t('chat.agentAdoptRevert')} →
+          {t('chat.agentAdoptRevert')} <span className="inline-block rtl:rotate-180" aria-hidden="true">→</span>
         </Btn>
       )}
     </ReceiptLine>

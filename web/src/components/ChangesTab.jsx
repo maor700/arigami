@@ -246,7 +246,7 @@ function ReviewBar({ count, onSubmit, mode, desktop, side, mergeReady, approval 
     <Tabs value={target} onValueChange={pickTarget}>
       <TabsList variant="segmented">
         {['local', 'remote'].map((tg) => (
-          <TabsTrigger key={tg} value={tg} className="coarse:h-11">{tg === 'local' ? t('chat.local') : t('chat.remotePr')}</TabsTrigger>
+          <TabsTrigger key={tg} value={tg}>{tg === 'local' ? t('chat.local') : t('chat.remotePr')}</TabsTrigger>
         ))}
       </TabsList>
     </Tabs>
@@ -447,11 +447,26 @@ function rememberChanges(key, data) {
   if (CHANGES_CACHE.size > CHANGES_CACHE_MAX) CHANGES_CACHE.delete(CHANGES_CACHE.keys().next().value);
 }
 
+// [ref setter, true while the element is at least `px` wide] — true until measured
+function useWidthAtLeast(px) {
+  const [el, setEl] = useState(null);
+  const [ok, setOk] = useState(true);
+  useEffect(() => {
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(([e]) => e && setOk(e.contentRect.width >= px));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, px]);
+  return [setEl, ok];
+}
+
 // `side`: beside the chat. Every file is in one stream, and nothing leaves the panel. It is the same component as the tab, in
 // another layout, so what the reader chose and where they are go along: `onOpenTab` opens the tab at the same file.
 export default function ChangesTab({ session, active, side = false, onOpenTab }) {
   const t = useT();
-  const desktop = useIsDesktop() && !side;
+  // the list-beside-diff layout needs room of its own: a narrow tab (a tablet with the rail open) gets the phone layout
+  const [setRoot, wide] = useWidthAtLeast(720);
+  const desktop = useIsDesktop() && !side && wide;
   const [data, setData] = useState(null); // {worktree,branch,files,error} | null
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -460,7 +475,9 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   const [diff, setDiff] = useState(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const prefs = usePrefs();
-  const mode = side ? 'inline' : prefs.changesDiffLayout || (desktop ? 'split' : 'inline'); // split is too wide on phones
+  // split by default only where each side gets a readable column: the diff pane's own width decides, not the window's
+  const [setPane, roomy] = useWidthAtLeast(640);
+  const mode = side ? 'inline' : prefs.changesDiffLayout || (desktop && roomy ? 'split' : 'inline');
   const setMode = (m) => setPrefs({ changesDiffLayout: m });
   const [fileComposer, setFileComposer] = useState(false);
   const [listOpen, setListOpen] = useState(false); // mobile: file/feature list sheet
@@ -975,7 +992,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
   );
 
   return (
-    <div className="@container/changes flex min-h-0 flex-1 flex-col bg-background" data-changes-tab={side ? 'side' : ''}>
+    <div ref={setRoot} className="@container/changes flex min-h-0 flex-1 flex-col bg-background" data-changes-tab={side ? 'side' : ''}>
       <div className={`flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-background ${side ? 'px-2 py-1.5 @min-[28rem]/changes:flex-nowrap' : 'px-3 py-2 low:py-0.5'}`}>
         {!side && <h2 className="me-1 text-base font-semibold text-foreground">{t('chat.changes')}</h2>}
         {!side && !noWorktree && history.length > 1 && (
@@ -998,7 +1015,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
               {(workAvailable ? ['work', 'uncommitted', 'pr'] : ['uncommitted', 'pr']).map((m) => (
                 <Tip key={m} label={modeTip(m)}>
                   <span className="inline-flex">
-                    <TabsTrigger value={m} disabled={m === 'pr' && !prAvailable} className="coarse:h-11">{modeLabel(m)}</TabsTrigger>
+                    <TabsTrigger value={m} disabled={m === 'pr' && !prAvailable}>{modeLabel(m)}</TabsTrigger>
                   </span>
                 </Tip>
               ))}
@@ -1170,7 +1187,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
                 <button
                   type="button"
                   onClick={() => setListOpen(true)}
-                  className={`flex min-h-11 shrink-0 cursor-pointer items-center gap-2 border-b border-border bg-background px-3 text-start text-sm ${fileOpen ? 'low:hidden' : ''}`}
+                  className={`flex min-h-11 shrink-0 cursor-pointer items-center gap-2 border-b border-border bg-background px-3 text-start text-sm ${fileOpen ? 'hidden' : ''}`}
                   data-files-toggle=""
                 >
                   <span className="font-medium text-foreground tabular-nums">{t('chat.files')} · {files.length}</span>
@@ -1196,7 +1213,7 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
             )}
 
             {/* detail */}
-            <div className={`flex min-w-0 flex-col bg-background ${fsActive ? 'fixed inset-0 z-40' : 'min-h-0 flex-1'}`}>
+            <div ref={setPane} className={`flex min-w-0 flex-col bg-background ${fsActive ? 'fixed inset-0 z-40' : 'min-h-0 flex-1'}`}>
               {guide && (files.length > 0 || features.length > 0) ? (
                 <div ref={guideRef} onScroll={onStream} className="thin-scroll min-h-0 flex-1 overflow-auto" data-changes-guide="">
                   {guideFeatures.map((g) => (
@@ -1257,9 +1274,6 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
               ) : (
                 <>
                   <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-background px-3 py-1 low:py-0" data-file-bar="">
-                    {!desktop && !side && !fullscreen && (
-                      <Button variant="ghost" size="sm" className="hidden tabular-nums low:inline-flex" onClick={() => setListOpen(true)}>{t('chat.files')} · {files.length}</Button>
-                    )}
                     {fromFeature && (
                       <Tip label={t('chat.backToFeature', { title: fromFeature.title })}>
                         <Button variant="outline" size="xs" onClick={() => go(-1)} className="max-w-40">
@@ -1268,7 +1282,15 @@ export default function ChangesTab({ session, active, side = false, onOpenTab })
                         </Button>
                       </Tip>
                     )}
-                    <Truncate text={selected} className="min-w-0 flex-1 text-start font-mono text-xs text-muted-foreground"><bdi dir="ltr">{selected}</bdi></Truncate>
+                    {!desktop && !side && !fullscreen ? (
+                      // phone: the file name opens the file list, so the list needs no bar of its own
+                      <button type="button" data-file-list="" aria-label={`${t('chat.files')} · ${files.length}`} onClick={() => setListOpen(true)} className="tap flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                        <Truncate text={selected} className="min-w-0 font-mono text-xs text-muted-foreground"><bdi dir="ltr">{selected}</bdi></Truncate>
+                        <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      </button>
+                    ) : (
+                      <Truncate text={selected} className="min-w-0 flex-1 text-start font-mono text-xs text-muted-foreground"><bdi dir="ltr">{selected}</bdi></Truncate>
+                    )}
                     {diffLoading && <span className="host-spinner h-3 w-3 shrink-0" />}
                     <div className="flex shrink-0 items-center gap-1.5">
                       {fileIdx >= 0 && files.length > 1 && (

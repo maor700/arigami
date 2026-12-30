@@ -6,7 +6,7 @@ import { api } from '../../lib/api.js';
 import { useT } from '../../lib/i18n.js';
 import { toastError } from '../../lib/toast.js';
 import { capTitle } from '../setup/registry.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { faCheck } from '@fortawesome/free-solid-svg-icons';
 import { Section, StatusPill, Field, Toggle, CopyRow, ErrorLine, BTN, BTN_PRIMARY, BTN_SM, ROW, LIST, INPUT } from './shared.jsx';
 
@@ -45,9 +45,9 @@ export function VoicePhoneSection({ caps, budget, admin, busy, onConnect, onDisc
           const cap = budget?.caps?.[c.id];
           const stopped = u?.state === 'soft-stopped';
           return (
-            <div key={c.id} className={ROW} data-voice-row={c.id}>
+            <div key={c.id} className={`${ROW} flex-wrap`} data-voice-row={c.id}>
               <StatusPill status={c.ok ? 'ok' : stopped ? 'todo' : 'off'} label={c.ok ? (stopped ? t('settings.connections.voice.softStopped') : t('setup.connections.on')) : c.data?.disabled ? t('setup.connections.off') : c.data?.rejected ? t('setup.state.failed') : t('settings.connections.voice.keyStored')} />
-              <span className="min-w-0 flex-1">
+              <span className="min-w-44 flex-1">
                 <span className="block truncate">
                   <span className="font-medium">{c.title || capTitle(t, c.id)}</span>
                   <span dir="ltr" className="ms-2 font-mono text-xs text-fgdim">
@@ -58,6 +58,7 @@ export function VoicePhoneSection({ caps, budget, admin, busy, onConnect, onDisc
                 </span>
                 <span className="block truncate text-[11px] text-fgdim" data-voice-privacy>{t('settings.connections.voice.privacy')}</span>
               </span>
+              <span className="ms-auto flex items-center gap-2">
               {admin && (
                 <input
                   type="number"
@@ -73,10 +74,11 @@ export function VoicePhoneSection({ caps, budget, admin, busy, onConnect, onDisc
                   onKeyDown={(e) => e.key === 'Enter' && commitCap(c.id)}
                 />
               )}
-              <button type="button" disabled={busy} onClick={() => onDisconnect?.(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('setup.connections.disconnect')}</button>
+              <button type="button" disabled={busy} onClick={() => onDisconnect?.(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11 coarse:min-w-11">{t('setup.connections.disconnect')}</button>
               <button type="button" className={c.ok ? 'cursor-pointer text-xs text-fgdim hover:text-fg coarse:min-h-11' : BTN_PRIMARY} onClick={() => onConnect?.(c)}>
                 {c.ok ? <><Icon icon={faCheck} /> {t('setup.connections.reconnect')}</> : t('setup.connections.connect')}
               </button>
+              </span>
             </div>
           );
         })}

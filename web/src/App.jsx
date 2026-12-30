@@ -12,7 +12,7 @@ import { setCommandHandlers } from './lib/commands.js';
 import { useT, currentLang, t as tNow } from './lib/i18n.js';
 import { toast, dismissToast } from './lib/toast.js';
 import { ESC_INTERRUPT_MS, escInterruptStep, overlayOpen } from './lib/esc-interrupt.js';
-import { Icon } from './lib/icons.js';
+import { Icon } from './components/ChatIcon.jsx';
 import Rail from './components/Rail.jsx';
 import { closeRowLook, useRowLookOpen } from './lib/rowLook.js';
 import { useSeen } from './lib/useSeen.js';
@@ -956,8 +956,8 @@ function Cockpit() {
     ] : []),
   ];
 
-  // AGENT-PAGE: the agent surface's one-row header hosts the hamburger too.
-  const mainHasHamburger = sessionIsMain || (!!agentOpen && !settingsOpen && !skillsOpen && !brainOpen);
+  // Views with a header of their own host the hamburger there (agent, settings, skills, brain, new session).
+  const mainHasHamburger = sessionIsMain || settingsOpen || skillsOpen || brainOpen || !!agentOpen || (!wizardOpen && !setupOpen && !!launcher);
   // Top-bar label names the view you're IN, not the session you came from.
   const topBarTitle = settingsOpen
     ? t('settings.title')

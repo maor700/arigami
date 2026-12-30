@@ -3,6 +3,7 @@
 // in App renders the current request. Unlike window.confirm this doesn't freeze
 // the page/extension and matches the app's visual style.
 import { useSyncExternalStore } from 'react';
+import { t } from './i18n.js';
 
 let current = null; // { id, title, body, confirmLabel, cancelLabel, danger, resolve }
 const listeners = new Set();
@@ -21,10 +22,10 @@ export function confirmDialog(opts = {}) {
   return new Promise((resolve) => {
     current = {
       id: ++seq,
-      title: opts.title || 'Are you sure?',
+      title: opts.title || t('dialogs.confirmTitle'),
       body: opts.body || '',
-      confirmLabel: opts.confirmLabel || 'Confirm',
-      cancelLabel: opts.cancelLabel || 'Cancel',
+      confirmLabel: opts.confirmLabel || t('dialogs.confirmOk'),
+      cancelLabel: opts.cancelLabel || t('dialogs.cancel'),
       danger: !!opts.danger,
       resolve,
     };

@@ -24,7 +24,7 @@ import { useStore, loadAccounts } from '../../lib/store.js';
 import { UsageBar } from '../Usage.jsx';
 import { untilTime } from '../../lib/time.js';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { faWandMagicSparkles } from '@fortawesome/free-solid-svg-icons';
 import { PROVIDERS, DEFAULT_PROVIDER, providerOf, mergeCatalog, TYPE_LABEL_KEYS, windowLabel, snapshotUsage } from '../../lib/providers.js';
 import { Section, StatusPill, ErrorLine, BTN_SM, BTN_PRIMARY, BTN_DANGER, INPUT as FIELD } from './shared.jsx';
@@ -169,7 +169,7 @@ function ProviderPicker({ catalog, value, onChange }) {
               aria-checked={on}
               data-provider-choice={id}
               onClick={() => onChange(id)}
-              className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm coarse:min-h-11 ${on ? 'border-input bg-muted font-medium text-fg' : 'border-hair text-fgdim hover:bg-muted hover:text-fg'}`}
+              className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm tap coarse:min-h-9 ${on ? 'border-input bg-muted font-medium text-fg' : 'border-hair text-fgdim hover:bg-muted hover:text-fg'}`}
             >
               <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: p.dot || '#888' }} />
               {p.label}
@@ -340,7 +340,7 @@ export default function Accounts({ initialAdd = false, identity, onConnectAuto, 
 
       {addMode === null && (
         <div className="flex flex-wrap gap-2">
-          <button type="button" data-add-account onClick={() => setAddMode('choose')} className="rounded-xl border border-dashed border-input px-3 py-2 text-sm text-fgdim hover:bg-muted hover:text-fg coarse:min-h-11">
+          <button type="button" data-add-account onClick={() => setAddMode('choose')} className="rounded-xl border border-dashed border-input px-3 py-2 text-sm text-fgdim hover:bg-muted hover:text-fg tap coarse:min-h-9">
             {t('launcher.account.addAccount')}
           </button>
           {identity && onConnectAuto && (

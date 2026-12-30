@@ -12,7 +12,7 @@ import { api } from '../lib/api.js';
 import { confirmDialog } from '../lib/confirm.js';
 import { restartSession } from '../lib/store.js';
 import { engineLabel } from '../lib/engines.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
 import { StatusDot } from './ui/badge.jsx';
 import { BTN_SM, BTN_DANGER } from './settings/shared.jsx';

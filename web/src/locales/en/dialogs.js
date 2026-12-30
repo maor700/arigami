@@ -1,6 +1,8 @@
 export const strings = {
   // common
   'dialogs.cancel': 'Cancel',
+  'dialogs.confirmTitle': 'Are you sure?',
+  'dialogs.confirmOk': 'Confirm',
   'dialogs.save': 'Save',
   'dialogs.saving': 'Saving…',
   'dialogs.close': 'Close',

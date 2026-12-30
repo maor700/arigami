@@ -344,7 +344,6 @@ function QuestionCardView({ props: { sessionId, event, live, stale } }) {
             data-question-submit
             disabled={!canSubmit}
             onClick={() => submit(picked, skipped)}
-            className="coarse:min-h-11"
           >
             {t('chat.submitAnswers')}
           </Btn>

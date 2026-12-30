@@ -16,7 +16,7 @@ import { toastSuccess } from '../lib/toast.js';
 import { confirmDialog } from '../lib/confirm.js';
 import { useT } from '../lib/i18n.js';
 import { useIsDesktop } from '../lib/useMedia.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { faCaretDown, faCaretUp, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { DiffView } from './DiffView.jsx';
 import { Button } from './ui/button.jsx';
@@ -24,6 +24,7 @@ import { Textarea } from './ui/input.jsx';
 import { Badge } from './ui/badge.jsx';
 import { Tip } from './ui/tooltip.jsx';
 import { Tabs, TabsList, TabsTrigger } from './ui/tabs.jsx';
+import RailMenuButton from './RailMenuButton.jsx';
 
 const nsOf = (name) => {
   const i = name.indexOf(':');
@@ -267,7 +268,7 @@ function DetailPane({ name, aiSummary }) {
                       key={f.name}
                       type="button"
                       onClick={() => setShowFile(showFile?.name === f.name ? null : f)}
-                      className={`cursor-pointer rounded-md border px-2 py-1 font-mono text-xs coarse:min-h-11 ${
+                      className={`cursor-pointer rounded-md border px-2 py-1 font-mono text-xs tap coarse:min-h-8 ${
                         showFile?.name === f.name ? 'border-input bg-muted text-fg' : 'border-hair text-fgdim hover:bg-muted'
                       }`}
                       dir="ltr"
@@ -758,7 +759,8 @@ export default function SkillsView({ session, onClose }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-3 border-b border-hair bg-panel px-4 py-2.5">
-<span className="text-sm font-semibold text-fg">{t('dialogs.skills')}</span>
+        <RailMenuButton />
+        <span className="text-sm font-semibold text-fg">{t('dialogs.skills')}</span>
         <Tabs value={mode} onValueChange={setMode} className="ms-2">
           <TabsList variant="segmented">
             {['detail', 'graph', 'proposals'].map((mItem) => (

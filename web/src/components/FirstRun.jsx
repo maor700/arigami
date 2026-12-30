@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { createSession } from '../lib/createSession.js';
 import { getTaskDraft, setTaskDraft } from '../lib/taskDraft.js';
 import { getDraft, setDraft } from '../lib/store.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT, fieldDir, withoutIsolates } from '../lib/i18n.js';
 import { Logo } from './Logo.jsx';
 import { Button } from './ui/button.jsx';

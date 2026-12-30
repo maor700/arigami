@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { capTitle, capFamily } from '../setup/registry.js';
 import { faArrowUpRightFromSquare, faCheck } from '@fortawesome/free-solid-svg-icons';
 import { Input } from '../ui/input.jsx';
@@ -23,7 +23,7 @@ import { Section, StatusPill, ErrorLine, BTN_DANGER, BTN_SM, ROW, LIST, fmtWhen 
 // gone entirely — Composio's toolkit is WhatsApp *Business* (WABA templates,
 // per-conversation billing), while ours is the local personal bridge.
 export const FEATURED = ['gmail', 'googledrive', 'googlecalendar', 'googledocs', 'slack', 'facebook'];
-const CHIP = (on) => `shrink-0 cursor-pointer rounded-md border px-2.5 py-0.5 text-xs coarse:min-h-11 ${on ? 'border-input bg-muted font-medium text-fg' : 'border-hair text-fgdim hover:bg-muted hover:text-fg'}`;
+const CHIP = (on) => `shrink-0 cursor-pointer rounded-md border px-2.5 py-0.5 text-xs tap coarse:min-h-8 ${on ? 'border-input bg-muted font-medium text-fg' : 'border-hair text-fgdim hover:bg-muted hover:text-fg'}`;
 
 function ToolkitCard({ toolkit, busy, onConnect, onDisconnect }) {
   const t = useT();
@@ -190,7 +190,7 @@ export default function Integrations({ caps, onOpen, onDisconnect, busy, tick })
                 {(c.detail || c.connectedAt) && <span dir="ltr" className="ms-2 font-mono text-xs text-fgdim">{c.detail}{c.connectedAt ? ` · ${fmtWhen(c.connectedAt)}` : ''}</span>}
               </span>
               {c.ok && capFamily(c.id) !== 'repo' && capFamily(c.id) !== 'desktop' && (
-                <button type="button" disabled={busy} onClick={() => onDisconnect(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('setup.connections.disconnect')}</button>
+                <button type="button" disabled={busy} onClick={() => onDisconnect(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11 coarse:min-w-11">{t('setup.connections.disconnect')}</button>
               )}
               <button type="button" className={c.ok ? 'cursor-pointer text-xs text-fgdim hover:text-fg coarse:min-h-11' : BTN_SM} onClick={() => onOpen(c)}>
                 {c.ok ? <><Icon icon={faCheck} /> {t('setup.connections.reconnect')}</> : t('setup.connections.connect')}

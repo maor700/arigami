@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { PlusIcon } from 'lucide-react';
 import { CommentThread, CommentComposer } from './Comments.jsx';
 import { useT } from '../lib/i18n.js';
+import { usePrefs, setPrefs } from '../lib/prefs.js';
 
 // Render a line of code as syntax-highlighted spans (lowlight tokens) when we
 // have them, else as plain text. Whitespace is preserved by the parent's
@@ -155,6 +156,7 @@ function SideCell({ cell, kind, tokens, compact }) {
 export function DiffView({ diff, mode = 'split', comments = [], onAddComment, commentHandlers = {}, path, compact = false }) {
   const t = useT();
   const [openLi, setOpenLi] = useState(null);
+  const hintDone = usePrefs().lineCommentHintDone;
   // Parse + syntax-highlight once per (diff, path); coloring is class-based so
   // it's theme-independent (the .diff-syntax CSS palette follows the theme).
   const lines = useMemo(() => (diff == null ? [] : parseDiff(diff)), [diff]);
@@ -191,7 +193,7 @@ export function DiffView({ diff, mode = 'split', comments = [], onAddComment, co
   }
   const labelFor = (li) => lines.find((l) => l.li === li)?.label || `line ${li}`;
 
-  const TouchHint = onAddComment ? <div className="hidden border-b border-border/50 px-3 py-1 text-xs text-muted-foreground coarse:block">{t('chat.tapLineNumber')}</div> : null;
+  const TouchHint = onAddComment && !hintDone ? <div className="hidden border-b border-border/50 px-3 py-1 text-xs text-muted-foreground coarse:block">{t('chat.tapLineNumber')}</div> : null;
   const OrphanComments = orphans.length ? (
     <div className="border-b border-border/60 bg-muted/40 px-3 py-2">
       <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
@@ -201,7 +203,7 @@ export function DiffView({ diff, mode = 'split', comments = [], onAddComment, co
     </div>
   ) : null;
 
-  const add = (li, label, body) => { onAddComment?.({ kind: 'line', li, lineLabel: label }, body); setOpenLi(null); };
+  const add = (li, label, body) => { onAddComment?.({ kind: 'line', li, lineLabel: label }, body); setOpenLi(null); if (!hintDone) setPrefs({ lineCommentHintDone: true }); };
   const blockProps = { byLi, openLi, onAdd: add, handlers: commentHandlers, onClose: () => setOpenLi(null), label: labelFor };
 
   if (mode === 'split') {

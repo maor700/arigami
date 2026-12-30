@@ -92,7 +92,7 @@ export default function SessionSide({ session, side, tabs }) {
   if (!side.shown)
     return (
       <>
-        <aside data-beside="strip" aria-label={t('side.label')} className={`${BOX} flex min-h-0 flex-col items-center gap-1 overflow-hidden border-s border-border bg-background py-2`}>
+        <aside data-beside="strip" aria-label={t('side.label')} className={`${BOX} flex min-h-0 flex-col items-center gap-1 overflow-hidden border-s border-border bg-background py-2 coarse:[&_[data-slot=button]]:h-11`}>
           <Tip label={t('side.unfold')}>
             <Button ref={toggle} variant="ghost" size="icon-sm" data-side-unfold="" aria-label={t('side.unfold')} onClick={flip(() => side.select(side.current))}><PanelRightOpen className="rtl:-scale-x-100" /></Button>
           </Tip>

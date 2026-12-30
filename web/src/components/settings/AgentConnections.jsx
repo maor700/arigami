@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { capText } from '../../lib/capText.js';
 import { useT } from '../../lib/i18n.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { useStore } from '../../lib/store.js';
 import { toastError } from '../../lib/toast.js';
 import { confirmDialog } from '../../lib/confirm.js';
@@ -52,7 +52,7 @@ export function AgentConnections({ agent, data, busy = false, onConnect, onDisco
                 {capText(c, t) && <span dir="auto" title={c.detail} className="ui-start block truncate text-xs text-fgdim">{capText(c, t)}</span>}
               </span>
               {c.ok && c.resolvedFrom === owner && (
-                <button type="button" disabled={busy} onClick={() => onDisconnect?.(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11">{t('agent.conn.disconnect')}</button>
+                <button type="button" disabled={busy} onClick={() => onDisconnect?.(c)} className="cursor-pointer text-xs text-fgdim hover:text-err coarse:min-h-11 coarse:min-w-11">{t('agent.conn.disconnect')}</button>
               )}
               <button type="button" disabled={busy} className={c.ok && c.resolvedFrom === owner ? 'cursor-pointer text-xs text-fgdim hover:text-fg coarse:min-h-11' : BTN_SM} onClick={() => onConnect?.(c)}>
                 {c.ok && c.resolvedFrom === owner ? <><Icon icon={faCheck} /> {t('setup.connections.reconnect')}</> : t('agent.conn.connect')}

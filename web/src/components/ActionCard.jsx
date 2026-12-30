@@ -20,6 +20,9 @@ import { isApproveValue, approvalIsCurrent, approveEffect } from '../lib/approva
 // A review card (request_review) carries THE approve action — the same one as
 // the Changes tab's button: one label, and an already-approved state instead of
 // a second approve. `review` = {approved, effect:[key, params]} | null.
+// the host's own action kinds get a name in the UI language; an agent's tag shows as it is
+const kindLabel = (t, kind) => { const k = `chat.actionKind.${kind}`; const s = t(k); return s.includes(k) ? kind : s; };
+
 function useReviewState(sessionId, action) {
   const session = useStore().sessions.find((s) => s.id === sessionId);
   if (action?.kind !== 'review') return null;
@@ -140,7 +143,7 @@ function ActionCardView({ props: { sessionId, action } }) {
               <span dir="auto">{action.agent.name}</span>
             </span>
           )}
-          {action.kind && <span className={`rounded-md bg-[var(--term-accent-border)] px-1.5 py-px text-xs ${ACCENT.fg}`}>{action.kind}</span>}
+          {action.kind && <span className={`rounded-md bg-[var(--term-accent-border)] px-1.5 py-px text-xs ${ACCENT.fg}`}>{kindLabel(t, action.kind)}</span>}
         </>
       }
       right={
@@ -182,7 +185,7 @@ function ActionCardView({ props: { sessionId, action } }) {
       {canAuto && (
         <label data-action-auto className={`mt-2.5 flex cursor-pointer items-center gap-1.5 text-xs ${ACCENT.fg}`}>
           <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} disabled={busy} />
-          {t('chat.actionAutoApprove', { kind: action.kind, agent: action.agent.name })}
+          {t('chat.actionAutoApprove', { kind: kindLabel(t, action.kind), agent: action.agent.name })}
         </label>
       )}
       {err && <ErrorNote data-action-error label={t('chat.answerFailed')}>{err}</ErrorNote>}
@@ -258,7 +261,7 @@ export function ActionBar({ session }) {
         <span data-action-agent={action.agent.slug} className="flex shrink-0 items-center gap-1 rounded-md bg-background px-1.5 py-0.5 text-xs text-fg">
           <AgentAvatar agent={action.agent} size={14} />
           <span dir="auto">{action.agent.name}</span>
-          {action.kind && <span className="text-xs text-fgdim">· {action.kind}</span>}
+          {action.kind && <span className="text-xs text-fgdim">· {kindLabel(t, action.kind)}</span>}
         </span>
       )}
       <span dir={dirOf(String(action.prompt ?? ''))} className="min-w-0 flex-1 basis-52 text-xs leading-snug text-fg">

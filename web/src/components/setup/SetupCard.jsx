@@ -59,7 +59,7 @@ function ModeSwitch({ mode, onChange, autoAllowed, identity }) {
       aria-checked={mode === v}
       disabled={v === 'auto' && !autoAllowed}
       onClick={() => onChange(v)}
-      className={`flex-1 cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium outline-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40 coarse:min-h-11 ${mode === v ? 'bg-[var(--term-accent-border)] text-[var(--term-accent-fg)]' : 'text-[var(--term-accent-dim)] hover:text-[var(--term-accent-fg)]'}`}
+      className={`flex-1 cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium outline-none focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40 tap coarse:min-h-8 ${mode === v ? 'bg-[var(--term-accent-border)] text-[var(--term-accent-fg)]' : 'text-[var(--term-accent-dim)] hover:text-[var(--term-accent-fg)]'}`}
     >
       <Icon icon={icon} /> {label}
     </button>

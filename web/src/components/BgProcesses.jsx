@@ -5,7 +5,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../lib/api.js';
 import { Truncate } from './Truncate.jsx';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
 import { faStop, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { Button } from './ui/button.jsx';
@@ -35,7 +35,7 @@ export function ProcessChip({ session, onClick }) {
       <button
         type="button"
         onClick={onClick}
-        className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-card px-2 text-xs text-fg outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring coarse:min-h-11"
+        className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-input bg-card px-2 text-xs text-fg outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring tap coarse:min-h-8"
       >
         <span className="text-xs leading-none">❯_</span>
         <span className="font-medium tabular-nums">{running}</span>

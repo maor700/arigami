@@ -358,7 +358,7 @@ export default function Host({ section = '' }) {
                 : t('host.upToDate')
               )}
               {ver?.fetchedAt ? <span>· {t('host.ver.checkedAt', { when: relTime(ver.fetchedAt) })}</span> : null}
-              <button type="button" disabled={checking} onClick={check} className="cursor-pointer underline disabled:opacity-50 coarse:min-h-11">{checking ? t('host.checking') : t('host.check')}</button>
+              <button type="button" disabled={checking} onClick={check} className="cursor-pointer underline disabled:opacity-50 tap coarse:min-h-11">{checking ? t('host.checking') : t('host.check')}</button>
             </span>
             {canUpdate && !upgRunning && !readyJob && (
               <button type="button" disabled={disabled || blocked || !st?.allowUpgrade} onClick={update} className={BTN}>{t('host.ver.update')}</button>
@@ -430,7 +430,7 @@ export default function Host({ section = '' }) {
               : cx?.checkError ? <span className="text-xs text-err">{t('host.cli.checkError', { error: cx.checkError })}</span>
               : cx?.latest && cx?.installed ? <span className="text-xs text-fgdim">{t('host.cli.upToDate')}</span> : null}
             {cx?.installed && (
-              <button type="button" disabled={cxBusy === 'check' || cx?.checking} onClick={cxCheck} className="cursor-pointer text-xs text-fgdim underline disabled:opacity-50 coarse:min-h-11">{cxBusy === 'check' || cx?.checking ? t('host.checking') : t('host.check')}</button>
+              <button type="button" disabled={cxBusy === 'check' || cx?.checking} onClick={cxCheck} className="cursor-pointer text-xs text-fgdim underline disabled:opacity-50 tap coarse:min-h-11">{cxBusy === 'check' || cx?.checking ? t('host.checking') : t('host.check')}</button>
             )}
             {(cx?.updateAvailable || cx?.applying) && (
               <button type="button" disabled={cxBusy === 'update' || cx?.applying} onClick={cxUpdate} className={BTN}>{cxBusy === 'update' || cx?.applying ? t('host.cli.updating') : t('host.cli.updateNow')}</button>
@@ -485,7 +485,7 @@ export default function Host({ section = '' }) {
             <div className="flex flex-col items-end gap-1.5">
               <span className="flex items-center gap-2 text-xs text-fgdim">
                 {cli?.checkError ? <span className="text-err">{t('host.cli.checkError', { error: cli.checkError })}</span> : cli?.checkedAt ? t('host.cli.checkedAt', { when: relTime(cli.checkedAt) }) : cli ? t('host.cli.unknown') : ''}
-                <button type="button" disabled={cliBusy === 'check' || cli?.checking} onClick={cliCheck} className="cursor-pointer underline disabled:opacity-50 coarse:min-h-11">{cliBusy === 'check' || cli?.checking ? t('host.checking') : t('host.check')}</button>
+                <button type="button" disabled={cliBusy === 'check' || cli?.checking} onClick={cliCheck} className="cursor-pointer underline disabled:opacity-50 tap coarse:min-h-11">{cliBusy === 'check' || cli?.checking ? t('host.checking') : t('host.check')}</button>
               </span>
               {cli?.deferred && <span className={warn}>{t('host.cli.deferred', { mb: cli.deferred.availableMb, min: cli.deferred.minFreeMb })}</span>}
               {cli?.lastUpdate && (

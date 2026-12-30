@@ -9,7 +9,7 @@
 // line at the switch and one at the climb back.
 import { useT } from '../lib/i18n.js';
 import { modelDisplayName, effortLabelFor } from '../lib/engines.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { faStairs } from '@fortawesome/free-solid-svg-icons';
 
 /** 'claude-haiku-4-5-20251001' | 'haiku' → 'haiku' (the model family, lower-case). */

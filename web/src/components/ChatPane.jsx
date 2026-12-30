@@ -115,7 +115,7 @@ function RowAction({ label, onClick, children, className = '' }) {
         type="button"
         onClick={onClick}
         aria-label={label}
-        className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--term-faint)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--term-hover)] hover:text-[var(--term-fg)] focus-visible:opacity-100 coarse:size-11 coarse:opacity-100 [&_svg]:size-3.5 ${className}`}
+        className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--term-faint)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--term-hover)] hover:text-[var(--term-fg)] focus-visible:opacity-100 tap coarse:h-7 coarse:w-10 coarse:opacity-100 [&_svg]:size-3.5 ${className}`}
       >
         {children}
       </button>
@@ -1146,7 +1146,7 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
           size="icon-sm"
           onClick={jumpToBottom}
           aria-label={t('chat.jumpToLatest')}
-          className="absolute bottom-3 start-1/2 z-10 -translate-x-1/2 rounded-full shadow-card rtl:translate-x-1/2"
+          className="absolute inset-x-0 bottom-3 z-10 mx-auto rounded-full shadow-card coarse:inset-x-auto coarse:end-13 coarse:mx-0"
         >
           <ArrowDownIcon />
         </Button>

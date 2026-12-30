@@ -12,7 +12,7 @@ import { useT } from '../lib/i18n.js';
 import { CircleIcon, MicIcon } from 'lucide-react';
 import { Tip, TooltipProvider } from './ui/index.js';
 
-const BOX = 'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sm coarse:size-11 [&_svg]:size-4';
+const BOX = 'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sm tap coarse:h-8 coarse:w-11 [&_svg]:size-4';
 
 export default function MicButton({ mode = 'command', className = BOX, title }) {
   const t = useT();
@@ -38,13 +38,16 @@ export default function MicButton({ mode = 'command', className = BOX, title }) 
             : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground'
         }`}
       >
-        {rec ? <CircleIcon className="fill-current !size-3" /> : <MicIcon />}
-        <span
-          data-mic-lang
-          dir="ltr"
-          className="pointer-events-none absolute -end-0.5 -bottom-0.5 rounded-sm bg-muted px-[3px] text-[9px] leading-[11px] text-muted-foreground"
-        >
-          {lang}
+        {/* the language tag hangs off the icon, not the box, so it sits the same at every button size */}
+        <span className="relative inline-flex">
+          {rec ? <CircleIcon className="fill-current !size-3" /> : <MicIcon />}
+          <span
+            data-mic-lang
+            dir="ltr"
+            className="pointer-events-none absolute -end-2 -bottom-2 rounded-sm bg-muted px-[3px] text-[9px] leading-[11px] text-muted-foreground"
+          >
+            {lang}
+          </span>
         </span>
       </button>
     </Tip>

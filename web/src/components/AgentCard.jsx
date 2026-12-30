@@ -141,7 +141,7 @@ function AgentCardView({ props: { sessionId, event } }) {
             <label htmlFor={`${uid}-persona`} className={label}>{t('agent.card.persona')}</label>
             <textarea id={`${uid}-persona`} data-agent-field="persona" dir={fieldDir(draft.persona)} rows={5} value={draft.persona} onChange={set('persona')} className={`${field} resize-y leading-relaxed`} />
           </div>
-          <button type="button" data-agent-advanced onClick={() => setAdvanced((v) => !v)} className="flex cursor-pointer items-center gap-1 text-xs text-[var(--term-accent-dim)] hover:text-[var(--term-accent-strong)] sm:col-span-2">
+          <button type="button" data-agent-advanced onClick={() => setAdvanced((v) => !v)} className="tap flex cursor-pointer items-center gap-1 text-xs text-[var(--term-accent-dim)] hover:text-[var(--term-accent-strong)] sm:col-span-2">
             <Icon icon={advanced ? faCaretDown : faCaretRight} /> {t('agent.card.advanced')}
           </button>
           {advanced && (

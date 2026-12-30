@@ -7,7 +7,7 @@ import { setPrefs } from '../lib/prefs.js';
 import { Wave } from './ui.jsx';
 import { Button } from './ui/button.jsx';
 import { Tip } from './ui/tooltip.jsx';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
 import { overlayOpen } from '../lib/esc-interrupt.js';
 import { useStore } from '../lib/store.js';
@@ -27,6 +27,7 @@ import ExtensionsPage from './settings/Extensions.jsx';
 import CustomizationPage from './settings/Customization.jsx';
 import PermissionsPage from './settings/Permissions.jsx';
 import SettingsFind from './settings/Find.jsx';
+import RailMenuButton from './RailMenuButton.jsx';
 
 export { SETTINGS_CATEGORIES } from '../lib/route.js';
 export { SETTINGS_NAV, resolveCategory };
@@ -122,6 +123,7 @@ export default function Settings({ category = 'appearance', section = '', initia
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-panel">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hair px-4">
+        <RailMenuButton />
         <Wave />
         <span className="text-sm font-semibold text-fg">{t('settings.title')}</span>
         <span className="hidden text-xs text-fgdim sm:inline">/ {t(`settings.cat.${cat}`)}</span>

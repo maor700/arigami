@@ -51,6 +51,7 @@ import { confirmDialog } from '../lib/confirm.js';
 import { toastError } from '../lib/toast.js';
 import { onceText, onceValue } from '../lib/hostZone.js';
 import HostZone from './HostZone.jsx';
+import RailMenuButton from './RailMenuButton.jsx';
 
 // Shared launcher look. One section-label style (12px, medium, muted — no
 // uppercase/mono/tracking), one card, one inner padding so every pane lines up.
@@ -379,7 +380,7 @@ function FilterBar({
 // small icon actions. Active = neutral fill. Colour only on a set default star/pin.
 const chipCls = (active) =>
   cn(
-    'inline-flex min-h-7 items-center rounded-md border text-xs transition-colors coarse:min-h-11',
+    'inline-flex min-h-7 items-center rounded-md border text-xs transition-colors coarse:min-h-8',
     active ? 'border-foreground/25 bg-muted text-foreground' : 'border-border bg-transparent text-muted-foreground',
   );
 function PresetIconBtn({ tip, active, onClick, danger, children }) {
@@ -391,7 +392,7 @@ function PresetIconBtn({ tip, active, onClick, danger, children }) {
         aria-pressed={active == null ? undefined : !!active}
         onClick={onClick}
         className={cn(
-          'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring coarse:size-11 [&_svg]:size-3.5',
+          'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring tap coarse:h-8 coarse:w-10 [&_svg]:size-3.5',
           active ? 'text-[var(--hb-warn)]' : 'text-muted-foreground',
           danger && 'hover:text-destructive',
         )}
@@ -406,7 +407,7 @@ function PresetApply({ onClick, children }) {
     <button
       type="button"
       onClick={onClick}
-      className="min-h-7 max-w-40 cursor-pointer truncate rounded-sm px-2 text-xs font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring coarse:min-h-11"
+      className="min-h-7 max-w-40 cursor-pointer truncate rounded-sm px-2 text-xs font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring tap coarse:min-h-8"
     >
       {children}
     </button>
@@ -1956,7 +1957,7 @@ function TriggerKindSwitch({ subMode, onChange }) {
             ['linear', 'launcher.cron.subTabLinear'],
             ['cron', 'launcher.cron.subTabCron'],
           ].map(([mode, key]) => (
-            <TabsTrigger key={mode} value={mode} className="coarse:h-10">
+            <TabsTrigger key={mode} value={mode}>
               {t(key)}
             </TabsTrigger>
           ))}
@@ -2389,16 +2390,17 @@ export default function Launcher({ config, sessions, onClose, onCreated, onNeeds
       </Dialog>
       {/* header */}
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hair px-4 py-2 md:min-h-12 md:flex-nowrap md:py-0">
+        <RailMenuButton />
         <Wave />
         <span className="text-sm font-semibold">{t('launcher.header.title')}</span>
-        <Tabs value={mode} onValueChange={setMode} className="min-w-0 max-md:order-last max-md:w-full md:ms-3">
-          <TabsList variant="segmented" aria-label={t('launcher.header.title')} className="max-w-full overflow-x-auto">
-            <TabsTrigger value="ticket" className="coarse:h-10">{t('launcher.header.fromTicket')}</TabsTrigger>
-            <TabsTrigger value="empty" className="coarse:h-10">{t('launcher.header.emptySession')}</TabsTrigger>
-            <TabsTrigger value="trigger" className="coarse:h-10">{t('launcher.header.fromTrigger')}</TabsTrigger>
+        <Tabs value={mode} onValueChange={setMode} className="min-w-0 overflow-x-auto max-md:order-last max-md:w-full md:ms-3 coarse:-my-1.5 coarse:py-1.5">
+          <TabsList variant="segmented" aria-label={t('launcher.header.title')} >
+            <TabsTrigger value="ticket">{t('launcher.header.fromTicket')}</TabsTrigger>
+            <TabsTrigger value="empty">{t('launcher.header.emptySession')}</TabsTrigger>
+            <TabsTrigger value="trigger">{t('launcher.header.fromTrigger')}</TabsTrigger>
             {extModes.map((x) => (
               <Hint key={x.mode} label={x.ext}>
-                <TabsTrigger value={x.mode} className="coarse:h-10">{x.title}</TabsTrigger>
+                <TabsTrigger value={x.mode}>{x.title}</TabsTrigger>
               </Hint>
             ))}
           </TabsList>

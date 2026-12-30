@@ -103,7 +103,7 @@ export function PendingPromptsPanel({ session }) {
             <HourglassIcon className="size-3.5" />
             <span className="font-medium tabular-nums">{prompts.length}</span>
             <span className="text-muted-foreground">{t('rail.queued')}</span>
-            <ChevronDownIcon className={`size-3 text-muted-foreground transition-transform ${open ? '' : 'rotate-180'}`} />
+            <ChevronDownIcon className={`size-3.5 text-muted-foreground transition-transform ${open ? '' : 'rotate-180'}`} />
           </Button>
         </Tip>
         <Tip label={t('rail.autoPlayPromptHint', { engine: engineLabel(session.engine) })}>

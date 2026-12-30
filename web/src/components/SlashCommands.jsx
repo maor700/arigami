@@ -16,7 +16,7 @@ import { UsageBar } from './Usage.jsx';
 import McpAuth from './McpAuth.jsx';
 import { useModels } from '../lib/models.js';
 import { AgentAvatar } from './AgentCard.jsx';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { faXmark } from '@fortawesome/free-solid-svg-icons';
 
 // Open the global Accounts page (optionally straight into the add/auth flow).
@@ -301,7 +301,7 @@ function AccountsUsageTab({ session, accounts, accountUsage }) {
         onClick={() => openAccounts(false)}
         className="self-start rounded-md border border-border px-2.5 py-1 text-[11px] text-fgdim hover:border-ink hover:text-fg"
       >
-        {t('dialogs.manageAccounts')} →
+        {t('dialogs.manageAccounts')} <span className="inline-block rtl:rotate-180" aria-hidden="true">→</span>
       </button>
     </div>
   );

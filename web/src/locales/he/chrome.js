@@ -18,7 +18,7 @@ export const strings = {
 
   // App — top bar
   'chrome.topbar.brain': 'מוח',
-  'chrome.topbar.skills': 'Skills',
+  'chrome.topbar.skills': 'סקילים',
   'chrome.topbar.setup': 'הגדרה',
   'chrome.topbar.accounts': 'חשבונות',
   'chrome.topbar.newSession': 'סשן חדש',

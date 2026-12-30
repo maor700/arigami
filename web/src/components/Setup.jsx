@@ -5,7 +5,7 @@
 // (server/onboarding.ts); this component holds no provisioning logic itself.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { useT } from '../lib/i18n.js';
 import { faCheck, faRotateRight, faXmark, faArrowRight, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons';
 import { useStore } from '../lib/store.js';

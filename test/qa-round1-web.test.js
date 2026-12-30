@@ -238,13 +238,16 @@ test('diff line numbers use the muted text token, not the decorative faint one',
 
 // ---- phone targets -----------------------------------------------------------------------------------------------
 
-test('44px hit areas: switch/checkbox pseudo-areas, text buttons get a coarse min width, refresh link', () => {
+test('44px hit areas: switch/checkbox pseudo-areas, buttons stay compact with a 44px tap area, refresh link', () => {
   expect(read('components/ui/switch.jsx')).toContain('after:-inset-x-[7px] after:-inset-y-[14px]');
   expect(read('components/ui/checkbox.jsx')).toContain('after:-inset-[15px]');
   const btn = read('components/ui/button.jsx');
-  expect((btn.match(/coarse:min-w-11/g) || []).length).toBeGreaterThanOrEqual(8);
+  expect(btn).toMatch(/"tap inline-flex/); // every button carries the tap area
+  expect((btn.match(/coarse:min-w-11/g) || []).length).toBeGreaterThanOrEqual(4); // text sizes keep a 44px width
+  expect(btn).not.toContain('coarse:min-h-11'); // the visible box no longer grows to 44px
+  expect(read('index.css')).toMatch(/\.tap::after \{[^}]*inset-block: min\(0px, calc\(\(100% - 2\.75rem\) \/ 2\)\)/);
   expect(read('components/settings/shared.jsx')).toContain('coarse:min-h-11 coarse:min-w-11 coarse:justify-center');
-  expect(read('components/ui/tabs.jsx')).toContain('coarse:h-11 coarse:min-w-11');
+  expect(read('components/ui/tabs.jsx')).toContain('tap coarse:h-8 coarse:min-w-11');
 });
 
 test('settings rows wrap on a phone and the composer row can shrink its pill (Send never clips)', () => {

@@ -143,7 +143,7 @@ export default function SessionHeader({ session, managesProject, onEdit, onArchi
         >
           {project && <ProjectMark controller={project.manager} />}
           <span className="min-w-0 flex-1">
-            <span dir="auto" className="ui-start block truncate text-sm font-medium text-foreground">{sessionTitle(session)}</span>
+            <span dir="auto" className="ui-start block text-sm font-medium text-foreground max-sm:line-clamp-2 sm:truncate">{sessionTitle(session)}</span>
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
               {isOffline(store) ? <ConnState /> : <>{!waiting && <StateWord session={session} />}<span dir="auto" className="ui-start min-w-0 truncate">{now}</span></>}
             </span>

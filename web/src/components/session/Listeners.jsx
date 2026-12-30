@@ -3,7 +3,7 @@ import { Eye, TriangleAlert, X } from 'lucide-react';
 import { faStop } from '@fortawesome/free-solid-svg-icons';
 import { api } from '../../lib/api.js';
 import { useStore, listenersForSession } from '../../lib/store.js';
-import { Icon } from '../../lib/icons.js';
+import { Icon } from '../ChatIcon.jsx';
 import { useT } from '../../lib/i18n.js';
 import { badgeVariants } from '../ui/badge.jsx';
 import { Button } from '../ui/button.jsx';
@@ -190,7 +190,7 @@ export function ListenersPanel({ session, initialId, onClose }) {
                       <button
                         type="button"
                         onClick={() => cancel(sel.id)}
-                        className="ms-auto flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-[1.5px] border-danger bg-transparent px-2.5 py-1 text-[11.5px] md:text-[10.5px] font-bold text-danger hover:bg-danger/10 coarse:min-h-11"
+                        className="ms-auto flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-[1.5px] border-danger bg-transparent px-2.5 py-1 text-[11.5px] md:text-[10.5px] font-bold text-danger hover:bg-danger/10 tap coarse:min-h-8"
                       >
                         <Icon icon={faStop} className="text-[11px] md:text-[9px]" /> {t('rail.cancelLower')}
                       </button>

@@ -7,7 +7,7 @@ import { useIsDesktop } from '../lib/useMedia.js';
 import { useDockPos, saveDockPos, dockPlacement, dockWidth, clampDockPos, nudgeDock, DOCK_FALLBACK_H } from '../lib/voiceDock.js';
 import { sessionLabel } from './ui.jsx';
 import { t as tr, useT, fieldDir } from '../lib/i18n.js';
-import { Icon } from '../lib/icons.js';
+import { Icon } from './ChatIcon.jsx';
 import { faArrowUpRightFromSquare, faCheck, faGripVertical, faMicrophone, faMicrophoneSlash, faPhoneSlash, faTriangleExclamation, faVolumeHigh, faXmark } from '@fortawesome/free-solid-svg-icons';
 import { Button } from './ui/button.jsx';
 import VoiceLangPicker from './VoiceLangPicker.jsx';

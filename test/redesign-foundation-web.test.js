@@ -116,7 +116,9 @@ test('Button: neutral default, accent only for variant=primary, 44px touch sizes
   const prim = render(h(ui.Button, { variant: 'primary' }, 'Go'));
   expect(prim).toContain('bg-primary');
   expect(prim).toContain('data-variant="primary"');
-  for (const size of ['default', 'sm', 'icon', 'icon-sm']) expect(render(h(ui.Button, { size }, 'x'))).toContain('coarse:min-h-11');
+  // a finger gets a compact box plus the 44px `tap` area, not a 44px box
+  for (const size of ['default', 'sm', 'icon', 'icon-sm']) { const b = render(h(ui.Button, { size }, 'x')); expect(b).toMatch(/class="tap /); expect(b).not.toContain('coarse:min-h-11'); }
+  expect(render(h(ui.Button, { variant: 'ghost', size: 'icon-sm' }, 'x'))).toContain('coarse:w-11');
   expect(render(h(ui.Button, { size: 'touch' }, 'x'))).toContain('h-11');
   expect(render(h(ui.Button, { size: 'icon-touch' }, 'x'))).toContain('size-11');
   // className wins over the variant (tailwind-merge)

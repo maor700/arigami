@@ -324,6 +324,8 @@ export const strings = {
   'chat.leaveComment': 'השאר תגובה…',
   'chat.comment': 'תגובה',
   'chat.cancel': 'ביטול',
+  'chat.actionKind.outbound': 'הודעה יוצאת',
+  'chat.actionKind.review': 'סקירה',
   'chat.saveHint': '⌘↵ לשמירה',
 
   // --- the project view: the state a plan gives a task ---

@@ -147,6 +147,7 @@ export default function ComposerPill({ session }) {
   const dot = PERM_DOT[perm];
   // the effort rides in the label only when one was chosen (a default effort adds no information)
   const moving = session.switchingEngine;
+  const showEffort = !moving && effort && effort !== 'default';
   const summary = moving ? t('rail.engine.moving', { engine: engineLabel(moving) }) : effort && effort !== 'default' ? `${modelLabel} · ${effortLabel}` : modelLabel;
 
   return (
@@ -156,8 +157,10 @@ export default function ComposerPill({ session }) {
         <PopoverTrigger asChild>
           <Button ref={triggerRef} variant="ghost" size="sm" data-composer-pill aria-label={`${summary} · ${permLabel}`} className="max-w-[11rem] min-w-0 shrink gap-1.5 px-2 font-normal">
             {moving ? <span className="host-spinner size-3" /> : dot ? <StatusDot status={dot} /> : <SlidersHorizontalIcon className="size-3.5" />}
-            <span dir="auto" className="truncate">{summary}</span>
-            <ChevronDownIcon className="size-3 opacity-60" />
+            <span dir="auto" className="truncate">{showEffort ? modelLabel : summary}</span>
+            {/* the effort gives way first, so a narrow row still shows the whole model name */}
+            {showEffort && <span dir="auto" className="min-w-0 shrink-[1000] truncate">· {effortLabel}</span>}
+            <ChevronDownIcon className="size-3.5 opacity-60" />
           </Button>
         </PopoverTrigger>
       </Tip>

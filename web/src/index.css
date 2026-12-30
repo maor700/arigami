@@ -962,6 +962,27 @@ body {
     min-width: 1.0625rem;
     min-height: 1.0625rem;
   }
+
+  /* A button right beside a field takes the field's 44px, so the row stays one height. */
+  :is(input, [data-slot='select-trigger']):not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']) + [data-slot='button'],
+  [data-slot='button']:has(+ :is(input, [data-slot='select-trigger']):not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'])) {
+    height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}
+
+/* Touch: a control keeps its visible size and this transparent ::after makes its tap area 44px.
+   Layered, so a position utility on the control still wins. */
+@layer components {
+  @media (pointer: coarse) {
+    .tap { position: relative; }
+    .tap::after {
+      content: '';
+      position: absolute;
+      inset-block: min(0px, calc((100% - 2.75rem) / 2));
+      inset-inline: min(0px, calc((100% - 2.75rem) / 2));
+    }
+  }
 }
 
 /* Hebrew: letter-spacing pulls the joined letters of a word apart ("ז י כ ר ו ן"), so wide-tracked

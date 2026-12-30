@@ -5,7 +5,7 @@ import { api } from '../../lib/api.js';
 import { toastError } from '../../lib/toast.js';
 import { DEFAULT_ENGINE, normalizeEngine } from '../../lib/engines.js';
 import { snapshotUsage, providerForEngine } from '../../lib/providers.js';
-import { useT } from '../../lib/i18n.js';
+import { useT, dirOf } from '../../lib/i18n.js';
 import { UsageMini } from '../Usage.jsx';
 import { MachineMini } from '../Machine.jsx';
 import MicButton from '../MicButton.jsx';
@@ -47,7 +47,7 @@ function ProfileMenu({ active, onOpenSkills, onOpenBrain, onOpenSetup, onOpenSet
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" aria-label={t('rail.profileSettings')} data-profile-menu className="w-full min-w-0 justify-start gap-2 px-1.5 text-muted-foreground">
               <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-semibold text-foreground">{initial}</span>
-              <span className="min-w-0 flex-1 truncate text-start text-xs">{label}</span>
+              <span dir={dirOf(label)} className="ui-start min-w-0 flex-1 truncate text-xs">{label}</span>
               <ChevronDown className="size-3.5 shrink-0" />
             </Button>
           </DropdownMenuTrigger>
@@ -133,7 +133,7 @@ export default function RailFooter({ sessions, selectedId, serverCount, config, 
               composer mic dictates; this one goes through the router. */}
           <MicButton
             mode="command"
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-xs text-muted-foreground hover:bg-muted hover:text-foreground coarse:size-11"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-xs text-muted-foreground hover:bg-muted hover:text-foreground tap coarse:h-8 coarse:w-11 [&_svg]:size-4"
           />
           {screenAvailable && (
             <Tip label={t('rail.screen')}>

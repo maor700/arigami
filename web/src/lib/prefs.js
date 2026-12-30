@@ -40,6 +40,7 @@ const DEFAULTS = {
   sessionDefaultPresetId: '', // id of the preset applied when the launcher opens, any tab
   sessionDefaultPresetByMode: { ticket: '', empty: '', trigger: '' }, // per-launcher-tab override
   autonomyWarningDismissed: false, // "don't show again" for the autonomous-trigger warning
+  lineCommentHintDone: false, // the touch hint "tap a line number to comment" goes once a line comment was added
   launcherPermissionMode: '', // the launcher's last-picked permission mode ('' = never picked → bypassPermissions)
   usageExpanded: false, // rail usage panel: collapsed = one 5h-session line, expanded = full session+week charts
   changesDiffLayout: '', // Changes tab diff: '' (split on desktop, inline on a phone) | 'split' | 'inline'
@@ -198,6 +199,7 @@ function sanitize(raw) {
     sessionDefaultPresetId: typeof p.sessionDefaultPresetId === 'string' ? p.sessionDefaultPresetId : '',
     sessionDefaultPresetByMode: sanitizeByMode(p.sessionDefaultPresetByMode),
     autonomyWarningDismissed: p.autonomyWarningDismissed === true,
+    lineCommentHintDone: p.lineCommentHintDone === true,
     launcherPermissionMode: ['default', 'acceptEdits', 'plan', 'bypassPermissions'].includes(p.launcherPermissionMode) ? p.launcherPermissionMode : '',
     usageExpanded: p.usageExpanded === true,
     changesDiffLayout: ['split', 'inline'].includes(p.changesDiffLayout) ? p.changesDiffLayout : '',

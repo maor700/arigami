@@ -135,7 +135,7 @@ export const strings = {
   'launcher.plan.permissions': 'הרשאות',
   'launcher.plan.creating': 'יוצר…',
   'launcher.plan.createSession': 'יצירת סשן ←',
-  'launcher.plan.doItLater': 'מאוחר יותר — הוספה ל-Pending',
+  'launcher.plan.doItLater': 'מאוחר יותר — הוספה למשימות הממתינות',
   'launcher.plan.emptyInstead': 'התחלת סשן ריק במקום',
 
   // session options (skill / model / effort)
@@ -161,7 +161,7 @@ export const strings = {
   'launcher.empty.createEmpty': 'התחל ←',
   'launcher.empty.advanced': 'מתקדם',
   'launcher.empty.advancedHint': 'שם · הרשאות · סקיל, מודל ומאמץ',
-  'launcher.empty.addedToPending': 'נוסף ל-Pending',
+  'launcher.empty.addedToPending': 'נוסף למשימות הממתינות',
   'launcher.empty.notCreated': 'הסשן לא נוצר. כדאי לנסות שוב.',
   'launcher.folder.label': 'תיקייה',
   'launcher.folder.default': 'תיקיית ברירת המחדל',
@@ -178,7 +178,7 @@ export const strings = {
   'launcher.engine.signed-out': '{engine} לא מחובר',
   'launcher.engine.keeps': 'אפשר לחבר, או לבחור מנוע אחר. מה שנכתב כאן נשמר.',
   'launcher.empty.promptFirst': 'מה הסשן הזה צריך לעשות?',
-  'launcher.empty.addToPending': 'הוספה ל-Pending',
+  'launcher.empty.addToPending': 'הוספה למשימות הממתינות',
   'launcher.empty.deferTitle': 'נדרש פרומפט התחלה או מיומנות נבחרת כדי לדחות',
 
   // relative time
@@ -213,7 +213,7 @@ export const strings = {
   'launcher.trigger.untitled': 'טריגר ללא שם',
   'launcher.trigger.firesBefore': 'מופעל על כרטיסים שנכנסים לסינון הזה',
   'launcher.trigger.after': 'אחרי',
-  'launcher.trigger.firesAfter': 'שיצרתם אותו — לתור המשימות Pending.',
+  'launcher.trigger.firesAfter': 'שיצרתם אותו — לתור המשימות הממתינות.',
   'launcher.trigger.createTrigger': 'יצירת טריגר ←',
   'launcher.trigger.listHeading': 'טריגרים · {n}',
   'launcher.trigger.emptyList': 'אין טריגרים עדיין. צרו אחד למעלה כדי לעקוב אחרי סינון Linear.',
