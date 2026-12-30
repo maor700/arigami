@@ -76,7 +76,11 @@ test('B5: the rail scrolls the selected session row into view', () => {
 
 test('B26: phone-sized inputs are 16px (no iOS auto-zoom), desktop keeps the compact size', () => {
   const sv = src('components/Composer.jsx'); // the composer moved out of SessionView (chat redesign)
-  expect(sv).toMatch(/resize-none bg-transparent[^"]*text-\[16px\][^"]*sm:text-\[14px\]/);
+  expect(sv).toMatch(/resize-none bg-transparent[^"]*chat-scaled/); // its sizes are in index.css, scaled by the chat text size
+  const css = src('index.css');
+  expect(css).toMatch(/\n\.chat-scaled\s*{[^}]*font-size: calc\(16px \*/);
+  expect(css).toMatch(/min-width: 40rem\)\s*{\s*\.chat-scaled\s*{[^}]*font-size: calc\(14px \*/);
+  expect(css).toMatch(/pointer: coarse\)\s*{\s*textarea\.chat-scaled\s*{[^}]*max\(1,[^}]*font-size: calc\(16px \*/);
   expect(sv).not.toMatch(/resize-none bg-transparent[^"]*text-\[11\.5px\]/);
   const rail = src('components/rail/RailSearch.jsx');
   expect(rail).toMatch(/className="ps-8 pe-9 text-base sm:text-sm"/); // the rail search field: 16px on a phone

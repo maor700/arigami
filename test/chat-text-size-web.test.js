@@ -94,6 +94,10 @@ test('wiring: --chat-scale on <html>, scaled transcript/composer/menus, header m
   expect(css).toMatch(/\.term-events\s*{[^}]*zoom: var\(--chat-scale/);
   expect(css).toMatch(/\.chat-scaled-pop\s*{[^}]*92vw/);
   expect(read('components/Composer.jsx')).toContain('chat-scaled');
+  // WebKit applies `zoom` twice to a placeholder's width: the empty field must scale without it, and never scroll.
+  expect(css).toMatch(/\.chat-scaled\s*{[^}]*font-size: calc\(16px \* var\(--field-scale\)\)/);
+  expect(css).not.toMatch(/\.chat-scaled\s*{[^}]*zoom:/);
+  expect(read('components/Composer.jsx')).toContain('placeholder-shown:overflow-hidden');
   expect(read('components/SlashCommands.jsx').match(/chat-scaled-pop/g).length).toBe(2);
   expect(read('components/session/HeaderMenu.jsx')).toContain('<ChatTextSizeSub />');
   expect(read('main.jsx')).toContain('installChatTextShortcuts()');

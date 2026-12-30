@@ -535,16 +535,28 @@ body {
 /* Chat rows outside the viewport skip layout+paint entirely; `auto` keeps the
    real row size once rendered so scroll math stays stable. */
 /* CHAT TEXT SIZE: prefs.applyBranding sets --chat-scale on <html> (= chat
-   text px / 15). The renderers are sized in px, so the transcript, the composer
-   field and the slash/mention menus scale as one unit with `zoom` — line-height
-   follows, and the separate --ui-scale (rem) is untouched. */
+   text px / 15). The renderers are sized in px, so the transcript and the
+   slash/mention menus scale as one unit with `zoom` — line-height follows, and
+   the separate --ui-scale (rem) is untouched. */
 .term-events {
   max-width: 48rem;
   margin-inline: auto;
   zoom: var(--chat-scale, 1);
 }
+/* The composer field scales by its own lengths, not by `zoom`: WebKit (Safari 26,
+   the Mac app) applies `zoom` twice to the width of a placeholder, so an empty
+   field got a horizontal scrollbar. */
 .chat-scaled {
-  zoom: var(--chat-scale, 1);
+  --field-scale: var(--chat-scale, 1);
+  min-height: calc(2.5rem * var(--field-scale));
+  max-height: calc(10rem * var(--field-scale));
+  padding: calc(0.75rem * var(--field-scale)) calc(0.875rem * var(--field-scale)) calc(0.25rem * var(--field-scale));
+  font-size: calc(16px * var(--field-scale));
+}
+@media (min-width: 40rem) {
+  .chat-scaled {
+    font-size: calc(14px * var(--field-scale));
+  }
 }
 /* A floating menu keeps its 92vw cap after zoom: divide it back out. */
 .chat-scaled-pop {
@@ -553,8 +565,9 @@ body {
 }
 /* Phones: the composer field never drops under 16px (iOS auto-zoom), it only grows. */
 @media (pointer: coarse) {
-  .chat-scaled {
-    zoom: max(1, var(--chat-scale, 1));
+  textarea.chat-scaled {
+    --field-scale: max(1, var(--chat-scale, 1));
+    font-size: calc(16px * var(--field-scale));
   }
 }
 .term-events > * {
