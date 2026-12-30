@@ -66,8 +66,11 @@ test('native driver: browserLaunch STRIPS an ambient DISPLAY/XAUTHORITY/WAYLAND_
   const out = inChild(
     "const {createNativeDriver}=await import('./server/lib/screen-driver-native.ts');" +
     "const d=createNativeDriver();" +
-    "const {env,extraArgs}=await d.browserLaunch('s1');" +
-    "emit({display: env.DISPLAY, xauth: env.XAUTHORITY, wayland: env.WAYLAND_DISPLAY, extraArgs});",
+    "const {env,extraArgs,hidden}=await d.browserLaunch('s1',{window:true});" +
+    "const h=await d.browserLaunch('s1');" +
+    "const {cfg}=await import('./server/lib/config.ts');cfg.screen.browserWindow='window';" +
+    "const c=await d.browserLaunch('s1');" +
+    "emit({display: env.DISPLAY, xauth: env.XAUTHORITY, wayland: env.WAYLAND_DISPLAY, extraArgs, hidden, h: {display: h.env.DISPLAY, args: h.extraArgs, hidden: h.hidden}, setting: c.hidden});",
     { DISPLAY: ':99', XAUTHORITY: '/tmp/fake-xauth', WAYLAND_DISPLAY: 'wayland-0' }
   );
   expect(out.display).toBeUndefined();
@@ -76,6 +79,10 @@ test('native driver: browserLaunch STRIPS an ambient DISPLAY/XAUTHORITY/WAYLAND_
   expect(out.extraArgs).not.toContain('--start-maximized');
   expect(out.extraArgs.some((a: string) => a.startsWith('--window-size='))).toBe(true);
   expect(out.extraArgs.some((a: string) => a.startsWith('--window-position='))).toBe(true);
+  expect(out.hidden).toBe(false);
+  // With nobody asking for a window there is none, and the setting turns that around.
+  expect(out.h).toEqual({ args: ['--headless=new', '--window-size=1280,900'], hidden: true });
+  expect(out.setting).toBe(false);
 });
 
 test('native driver: peek/childEnv/viewer carry no per-session display state', () => {

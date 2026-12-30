@@ -1,11 +1,46 @@
 // Settings › General: how the app looks and reads, on this device (theme, language, sizes, direction, accent colour).
 // The origami logo chooser stays out of the UI (SETTINGS-IA §1.1 #4).
+import { useEffect, useState } from 'react';
+import { api } from '../../lib/api.js';
+import { toastError } from '../../lib/toast.js';
 import { usePrefs, setPrefs, UI_SCALE_IDS } from '../../lib/prefs.js';
 import { DEFAULT_ACCENT } from '../../lib/logos.js';
 import { LANGS, LANG_IDS } from '../../lib/langs.js';
 import { useT } from '../../lib/i18n.js';
-import { Field, Segmented, Section, BTN_SM, INPUT } from './shared.jsx';
+import { Field, Segmented, Section, Toggle, BTN_SM, INPUT } from './shared.jsx';
 import ChatTextSize from './ChatTextSize.jsx';
+
+/** The browser an agent works in: how it is shown here, and whether it has a window on the computer that runs Arigami. */
+function AgentBrowser() {
+  const prefs = usePrefs();
+  const t = useT();
+  const [win, setWin] = useState(null); // 'hidden' | 'window'; null = never hidden on this host
+  useEffect(() => {
+    api.get('/screen/settings').then((r) => setWin(r?.browserWindow || null)).catch(() => {});
+  }, []);
+  const save = async (v) => {
+    const was = win;
+    setWin(v);
+    try {
+      await api.put('/screen/settings', { browserWindow: v });
+    } catch (e) {
+      setWin(was);
+      toastError(e);
+    }
+  };
+  return (
+    <Section id="agent-browser" title={t('float.title')}>
+      <Field label={t('settings.floatBrowser')} hint={t('settings.floatBrowser.hint')}>
+        <Toggle on={prefs.floatBrowser} onChange={(on) => setPrefs({ floatBrowser: on })} />
+      </Field>
+      {win && (
+        <Field label={t('settings.browserWindow')} hint={t('settings.browserWindow.hint')}>
+          <Segmented value={win} onChange={save} options={['hidden', 'window'].map((v) => ({ value: v, label: t(`settings.browserWindow.${v}`) }))} />
+        </Field>
+      )}
+    </Section>
+  );
+}
 
 export default function General() {
   const prefs = usePrefs();
@@ -84,6 +119,7 @@ export default function General() {
           </span>
         </Field>
       </Section>
+      <AgentBrowser />
     </>
   );
 }

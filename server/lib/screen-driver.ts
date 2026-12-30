@@ -69,7 +69,8 @@ export interface ScreenDriver {
   /** Env vars a spawned process (the session's own `claude`) needs to reach this session's desktop, if any. Async twin of `peek()` for callers that CAN await — not used by claude.js today (see report). */
   childEnv(sessionId: string): Promise<NodeJS.ProcessEnv>;
   /** Env + extra argv a BROWSER launch needs (DISPLAY today; a macOS driver may need neither). */
-  browserLaunch(sessionId: string): Promise<{ env: NodeJS.ProcessEnv; extraArgs: string[] }>;
+  /** `window` asks for a window on the owner's screen; only a driver that would otherwise hide the browser looks at it, and says `hidden` when it did. */
+  browserLaunch(sessionId: string, opts?: { window?: boolean }): Promise<{ env: NodeJS.ProcessEnv; extraArgs: string[]; hidden?: boolean }>;
   /** One frame of this session's desktop (its own if allocated, else the shared fallback). */
   capture(sessionId: string): Promise<CaptureResult>;
   /** Type into whatever has focus on this session's desktop, when no CDP tab is available. */

@@ -34,6 +34,10 @@
 //   Server -> client, one TEXT message per frame, JSON:
 //     { "type": "frame", "data": "<base64 jpeg>", "width": number,
 //       "height": number, "ts": <ms epoch> }
+//     { "type": "page", "url": "…", "title": "…" } — the tab in the picture,
+//       on connect and whenever it changes. The picture follows the browser's
+//       front tab (a link that opens a new one, a tab that closes): a hidden
+//       browser has no tab strip to switch with.
 //     { "type": "error", "message": "<human-readable>" } — sent at most
 //       once (no Chrome tab for this session, CDP unreachable, …),
 //       immediately followed by the server closing the socket.
@@ -42,10 +46,11 @@
 //     { "type":"mouse", "action":"move"|"down"|"up"|"wheel", x, y, ... }
 //     { "type":"key", "action":"down"|"up", key, code, keyCode, ... }
 //     { "type":"text", "text":"…" }   ← insertText, for IME/paste/unicode
+//     { "type":"nav", "action":"back"|"forward"|"reload"|"go", url? }
 //   Anything unrecognized is dropped silently — a newer client talking to an
 //   older host degrades to view-only rather than erroring the socket.
-//   One Page.startScreencast CDP session per WebSocket connection; closing
-//   or erroring either socket tears down the other.
+//   One Page.startScreencast CDP session per WebSocket connection, on one tab
+//   at a time. The viewer's socket closes when the browser is gone.
 //
 // Trust model: identical to /__vnc's. That bridge pipes raw RFB both ways
 // with no server-side view-only enforcement either — whoever can open the
@@ -55,7 +60,8 @@
 // before the upgrade is dispatched.
 import { WebSocketServer, WebSocket } from 'ws';
 import { cfg } from './state.js';
-import { frontPage } from './lib/chrome-cdp.js';
+import { frontPage, type ChromeTab } from './lib/chrome-cdp.js';
+import { addHostClient, browserState, touch } from './lib/chrome.js';
 
 const wss = new WebSocketServer({ noServer: true });
 
@@ -172,69 +178,151 @@ export function inputToCdp(msg: any): { method: string; params: Record<string, u
   return null;
 }
 
+/** What the owner typed in the address line → a web address, or null. Only http(s): `file:` or `chrome:` is not a page. */
+export function webAddress(typed: unknown): string | null {
+  const t = String(typed ?? '').trim();
+  if (!t || /\s/.test(t)) return null;
+  const local = /^(localhost|127\.|\[::1\])/i.test(t);
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `${local ? 'http' : 'https'}://${t}`);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+const FOLLOW_MS = 1000;
+const GONE_AFTER = 15; // a browser that restarts (it gets a window) is back sooner
+
 /** Bridge an already-upgraded viewer socket to `sessionId`'s Chrome screencast. Exported so screen-driver-native.ts's attachViewer can drive it the same way the raw /__screencast upgrade handler below does. */
 export async function bridgeToScreencast(ws: WebSocket, sessionId: string | null): Promise<void> {
   if (!sessionId) return sendError(ws, 'native-window screencast requires ?session=<id>');
-  let page;
-  try {
-    page = await frontPage(sessionId);
-  } catch (e) {
-    return sendError(ws, (e as Error).message);
+  let page: ChromeTab | null = null;
+  // A browser that has just been started has no tab yet; the picture is asked for the moment it starts.
+  for (let i = 0; !page; i++) {
+    try {
+      page = await frontPage(sessionId);
+    } catch (e) {
+      if (i >= 40 || !browserState(sessionId).open || ws.readyState !== 1 /* OPEN */) return sendError(ws, (e as Error).message);
+      await new Promise((r) => setTimeout(r, 250));
+    }
   }
   if (ws.readyState !== 1 /* OPEN */) return; // client gone while we awaited the tab lookup
 
-  const cdp = new WebSocket(page.webSocketDebuggerUrl!);
+  let tab: ChromeTab = page;
+  let cdp: WebSocket | null = null;
   let cdpId = 1;
-  const send = (method: string, params: Record<string, unknown> = {}) => {
-    try { cdp.send(JSON.stringify({ id: cdpId++, method, params })); } catch {}
-  };
   let closed = false;
+  let paused = false;
+  let gone = 0; // looks in a row that found no tab
+  const waiting = new Map<number, (r: any) => void>();
+  const send = (method: string, params: Record<string, unknown> = {}, then?: (r: any) => void) => {
+    if (cdp?.readyState !== 1 /* OPEN */) return;
+    const id = cdpId++;
+    if (then) waiting.set(id, then);
+    try { cdp.send(JSON.stringify({ id, method, params })); } catch {}
+  };
+  const tell = (msg: Record<string, unknown>) => {
+    if (ws.readyState === 1 /* OPEN */) try { ws.send(JSON.stringify(msg)); } catch {}
+  };
+
+  const attach = () => {
+    const c = new WebSocket(tab.webSocketDebuggerUrl!);
+    cdp = c;
+    waiting.clear();
+    c.onopen = () => {
+      if (cdp !== c) return;
+      send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 800, everyNthFrame: 1 });
+    };
+    c.onmessage = (ev: any) => {
+      let msg: any;
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (cdp !== c) return;
+      if (msg.id) {
+        const then = waiting.get(msg.id);
+        waiting.delete(msg.id);
+        then?.(msg.result);
+        return;
+      }
+      if (msg.method !== 'Page.screencastFrame') return;
+      const { data, metadata, sessionId: cdpSessionId } = msg.params || {};
+      tell({ type: 'frame', data, width: metadata?.deviceWidth, height: metadata?.deviceHeight, ts: Date.now() });
+      // Ack unconditionally, even if the viewer socket is gone: this is the
+      // signal Chrome waits for before producing the next frame, and
+      // withholding it because a slow client hasn't drained yet would stall
+      // the capture pipeline for a reason Chrome has no way to detect itself.
+      send('Page.screencastFrameAck', { sessionId: cdpSessionId });
+    };
+    // A tab that closed: the next look finds the one now in front.
+    c.onerror = c.onclose = () => { if (cdp === c) cdp = null; };
+  };
+  const detach = () => {
+    const c = cdp;
+    cdp = null;
+    try { c?.close(); } catch {}
+  };
+
+  const look = async () => {
+    if (closed || paused) return;
+    const now = await frontPage(sessionId).catch(() => null);
+    if (closed || paused) return;
+    if (!now) {
+      if (++gone >= GONE_AFTER) cleanup();
+      return;
+    }
+    gone = 0;
+    const moved = now.id !== tab.id;
+    if (moved || now.url !== tab.url || now.title !== tab.title) tell({ type: 'page', url: now.url, title: now.title });
+    tab = now;
+    if (moved) detach();
+    if (!cdp) attach();
+  };
+  const timer = setInterval(() => void look(), FOLLOW_MS);
+  timer.unref?.();
+  const forget = addHostClient(sessionId, {
+    pause() { paused = true; detach(); },
+    resume() { paused = false; void look(); },
+  });
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    clearInterval(timer);
+    forget();
     send('Page.stopScreencast');
-    try { cdp.close(); } catch {}
+    detach();
     try { ws.close(); } catch {}
   };
 
-  cdp.onopen = () => {
-    send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 800, everyNthFrame: 1 });
-  };
-  cdp.onmessage = (ev: any) => {
-    let msg: any;
-    try { msg = JSON.parse(String(ev.data)); } catch { return; }
-    if (msg.method !== 'Page.screencastFrame') return;
-    const { data, metadata, sessionId: cdpSessionId } = msg.params || {};
-    if (ws.readyState === 1 /* OPEN */) {
-      try {
-        ws.send(JSON.stringify({
-          type: 'frame',
-          data,
-          width: metadata?.deviceWidth,
-          height: metadata?.deviceHeight,
-          ts: Date.now(),
-        }));
-      } catch {}
-    }
-    // Ack unconditionally, even if the viewer socket is gone: this is the
-    // signal Chrome waits for before producing the next frame, and
-    // withholding it because a slow client hasn't drained yet would stall
-    // the capture pipeline for a reason Chrome has no way to detect itself.
-    send('Page.screencastFrameAck', { sessionId: cdpSessionId });
-  };
+  tell({ type: 'page', url: tab.url, title: tab.title });
+  attach();
+
   // Viewer -> page. Fire-and-forget over the SAME CDP socket the frames come
   // in on: an input event whose reply we waited for would serialize the whole
   // stream behind a round trip, and there is nothing useful in the reply.
   // Ordering is preserved because it is one socket.
   ws.on('message', (raw: any) => {
-    if (closed || cdp.readyState !== 1 /* OPEN */) return;
+    if (closed) return;
     let msg: any;
     try { msg = JSON.parse(String(raw)); } catch { return; }
+    if (msg?.type === 'nav') {
+      touch(sessionId);
+      const step = msg.action === 'back' ? -1 : msg.action === 'forward' ? 1 : 0;
+      if (step) send('Page.getNavigationHistory', {}, (h) => {
+        const e = h?.entries?.[h.currentIndex + step];
+        if (e) send('Page.navigateToHistoryEntry', { entryId: e.id });
+      });
+      else if (msg.action === 'reload') send('Page.reload');
+      else if (msg.action === 'go') {
+        const url = webAddress(msg.url);
+        if (url) send('Page.navigate', { url });
+      }
+      return;
+    }
     const call = inputToCdp(msg);
-    if (call) send(call.method, call.params);
+    if (!call) return;
+    touch(sessionId); // the owner at work in it counts as use (chrome.ts idle closer)
+    send(call.method, call.params);
   });
-  cdp.onerror = () => cleanup();
-  cdp.onclose = () => cleanup();
   ws.on('close', cleanup);
   ws.on('error', cleanup);
 }

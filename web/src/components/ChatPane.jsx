@@ -11,6 +11,7 @@ import ScreenView from './ScreenView.jsx';
 import OpenUICard from './OpenUICard.jsx';
 import ChatMarks from './ChatMarks.jsx';
 import QuoteSelection from './QuoteSelection.jsx';
+import FloatingBrowser from './FloatingBrowser.jsx';
 import { HostCard } from '../openui/host.jsx';
 import { joinAgentLines } from '../lib/subagents.js';
 import { usePrefs, termViewFrom } from '../lib/prefs.js';
@@ -1137,6 +1138,7 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
     </div>
     <ChatMarks key={sessionId} sessionId={sessionId} events={events} scrollRef={scrollRef} away={away} />
     {!session?.archived && <QuoteSelection key={`q:${sessionId}`} scrollRef={scrollRef} />}
+    {session && !session.archived && <FloatingBrowser key={`b:${sessionId}`} session={session} />}
     {away && (
       <Tip label={t('chat.jumpToLatest')}>
         <Button

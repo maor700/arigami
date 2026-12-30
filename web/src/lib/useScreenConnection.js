@@ -39,7 +39,7 @@ const loadRFB = () => import('@novnc/novnc').then((m) => m.default);
 import { api } from './api.js';
 import { ScreencastConnection } from './screencastClient.js';
 
-export const SCREEN_PRIORITY = { panel: 1, card: 2, modal: 3 };
+export const SCREEN_PRIORITY = { float: 0, panel: 1, card: 2, modal: 3 };
 
 function wsUrl(path) {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -103,6 +103,7 @@ function newConn() {
     transport: null, // 'rfb' | 'screencast', once known
     scope: null, // 'desktop' | 'browser' — how much of the machine this shows
     interactive: true, // whether input reaches the machine over this transport
+    page: null, // {url, title} of the tab in the picture — screencast only
     host: null, // the element the transport renders into; reparented to the owner
     status: 'idle', // idle | connecting | connected | disconnected | error
     errorDetail: '',
@@ -182,6 +183,7 @@ function connect(c, sessionId) {
     r.viewOnly = true;
     r.addEventListener('connect', () => { if (c.rfb === r) setStatus(c, 'connected'); });
     r.addEventListener('disconnect', () => { if (c.rfb === r) setStatus(c, 'disconnected'); });
+    r.addEventListener('page', (e) => { if (c.rfb === r) { c.page = e.detail; emit(c); } });
     // The screencast bridge reports its own failures in-band (no Chrome tab
     // for this session, CDP unreachable) and then closes — without this the
     // close alone would show a bare "disconnected" and hide the actual reason,
@@ -455,6 +457,8 @@ function register(scope, sessionId, el, priority, viewOnly, mirror) {
   if (!c.ro) c.ro = new ResizeObserver((entries) => onResize(c, entries));
   c.ro.observe(el);
   if (c.teardownTimer) { clearTimeout(c.teardownTimer); c.teardownTimer = null; }
+  // A picture that ended (the browser closed) starts anew for whoever comes to look.
+  if (c.rfb && (c.status === 'disconnected' || c.status === 'error')) disconnect(c);
   connect(c, sessionId);
   assign(c);
   return x;
@@ -487,8 +491,14 @@ function snapshot(c) {
         // human to discover it when a file picker never appears.
         viewScope: c.scope,
         interactive: c.interactive,
+        page: c.page,
       }
-    : { status: 'idle', errorDetail: '', errorKind: '', ownerId: null, transport: null, viewScope: null, interactive: true };
+    : { status: 'idle', errorDetail: '', errorKind: '', ownerId: null, transport: null, viewScope: null, interactive: true, page: null };
+}
+
+/** Back / forward / reload / go to an address, in the browser of a session whose picture is on the screen now. */
+export function screenNav(sessionId, action, url) {
+  conns.get(scopeKey(sessionId))?.rfb?.nav?.(action, url);
 }
 
 // Test/debug hook: how many live consumers share a desktop's (single)

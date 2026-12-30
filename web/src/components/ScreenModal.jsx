@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import ScreenView from './ScreenView.jsx';
+import BrowserBar from './BrowserBar.jsx';
 import { SCREEN_PRIORITY, typeIntoScreen } from '../lib/useScreenConnection.js';
 import { answerScreenRequest, cancelScreenRequest, loadSharedDesktop, openScreenRequest, releaseSharedDesktop, setScreenModal, useStore } from '../lib/store.js';
 import * as setupApi from '../lib/setup-api.js';
@@ -79,6 +80,7 @@ export default function ScreenModal({ context, onClose }) {
   // F6: opened from an identity Setup card (no screen-request) — Done verifies
   // the Google sign-in on the host and resolves the card as done.
   const setupCtx = !context?.requestId && context?.setupId ? context : null;
+  const [page, setPage] = useState(null); // the tab in the picture, on a host that streams the browser alone
   const onStatusChange = useCallback((st) => setStatus(st), []);
 
   // Resolve the request live from the store so an answer arriving from
@@ -323,7 +325,10 @@ export default function ScreenModal({ context, onClose }) {
           </div>
         )}
 
-        <ScreenView priority={SCREEN_PRIORITY.modal} viewOnly={!interactive} sessionId={screenSessionId} zoomable className="min-h-0 flex-1" onStatusChange={onStatusChange} />
+        {page && screenSessionId && (
+          <BrowserBar sessionId={screenSessionId} page={page} interactive={interactive} hidden={!!s.browsers[screenSessionId]?.hidden} onWindow={onClose} />
+        )}
+        <ScreenView onPageChange={setPage} priority={SCREEN_PRIORITY.modal} viewOnly={!interactive} sessionId={screenSessionId} zoomable className="min-h-0 flex-1" onStatusChange={onStatusChange} />
 
         {typeShown && (
           <div className="flex items-center gap-2 border-t border-border px-3 py-1.5 md:px-4 md:py-2" title={t('screen.typeIntoHint')} data-screen-type="">

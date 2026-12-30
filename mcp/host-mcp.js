@@ -1290,9 +1290,14 @@ export async function createArigamiServer(env = process.env) {
         'Ensure this session has its own desktop + Chrome (allocating both on first use) and open a url in it, or just focus the existing browser if url is omitted. ' +
         'Returns {ok, url, title, screenshot:{url,ts}|null} — a screenshot card is posted in the chat (this is the "first page loaded" moment the machine-work skill asks for). ' +
         'Reuses the SAME running Chrome across calls (never spawns a second instance) — subsequent navigation is browser_navigate. ' +
-        'Refused outside the agent\'s `domains` allowlist, same as open_tab.',
-      inputSchema: obj({ url: { type: 'string', description: 'Omit to just ensure/focus the browser without navigating' }, ...SID_PROP }),
-      run: (a) => api('POST', `/__api/sessions/${sid(a)}/browser/open`, { url: a.url }),
+        'Refused outside the agent\'s `domains` allowlist, same as open_tab. ' +
+        '`hidden: true` in the answer: on the owner\'s own computer the browser has no window — they watch and drive it in the cockpit. If a site refuses a hidden browser, or needs the computer itself (a passkey, a file dialog), call again with window:true.',
+      inputSchema: obj({
+        url: { type: 'string', description: 'Omit to just ensure/focus the browser without navigating' },
+        window: { type: 'boolean', description: 'Only where the browser is hidden: true restarts it as a real window on the owner\'s screen (same logins and tabs), false hides it again' },
+        ...SID_PROP,
+      }),
+      run: (a) => api('POST', `/__api/sessions/${sid(a)}/browser/open`, { url: a.url, window: a.window }),
     },
     {
       name: 'browser_navigate',
@@ -1320,9 +1325,10 @@ export async function createArigamiServer(env = process.env) {
       inputSchema: obj({
         x: { type: 'number' }, y: { type: 'number' },
         text: { type: 'string', description: 'Find-and-click by visible text instead of coordinates' },
+        accept_dialog: { type: 'boolean', description: 'Hidden browser only: accept the confirm/prompt box this click opens. Without it the box is dismissed, and `dialogs` in the answer says what it asked' },
         ...SID_PROP,
       }),
-      run: (a) => api('POST', `/__api/sessions/${sid(a)}/browser/click`, { x: a.x, y: a.y, text: a.text }),
+      run: (a) => api('POST', `/__api/sessions/${sid(a)}/browser/click`, { x: a.x, y: a.y, text: a.text, acceptDialog: a.accept_dialog }),
     },
     {
       name: 'browser_type',

@@ -66,12 +66,13 @@ export default function ScreenView({
   sessionId = null,
   zoomable = false,
   onStatusChange,
+  onPageChange, // ({url, title} | null) — the tab in the picture, where the transport knows it
 }) {
   const t = useT();
   const rootRef = useRef(null);
   const containerRef = useRef(null); // the owner's host div gets parented here
   const mirrorRef = useRef(null); // non-owner: painted from the shared canvas
-  const { status, errorDetail, errorKind, isOwner, viewScope } = useScreenConnection({
+  const { status, errorDetail, errorKind, isOwner, viewScope, page } = useScreenConnection({
     containerRef,
     mirrorRef,
     priority,
@@ -86,6 +87,10 @@ export default function ScreenView({
   useEffect(() => {
     onStatusChange?.(status, detail);
   }, [status, detail, onStatusChange]);
+
+  useEffect(() => {
+    onPageChange?.(page || null);
+  }, [page, onPageChange]);
 
   // `blank` — connected, but the frame is uniformly dark (see isBlankFrame).
   const [blank, setBlank] = useState(false);
@@ -134,7 +139,7 @@ export default function ScreenView({
       {/* On a host with no desktop server the view IS the browser window —
           badge it, in the interactive view only (the card and the panel are
           small enough that a chip over them is noise). */}
-      {status === 'connected' && viewScope === 'browser' && !viewOnly && (
+      {status === 'connected' && viewScope === 'browser' && !viewOnly && !page && (
         <div
           title={t('rail.screenBrowserScopeHint')}
           className="pointer-events-none absolute end-2 top-2 rounded-sm border border-white/20 bg-black/60 px-1.5 py-0.5 text-2xs font-medium text-white/70"

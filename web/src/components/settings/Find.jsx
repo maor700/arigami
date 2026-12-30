@@ -16,6 +16,7 @@ export const SETTINGS_INDEX = [
   ['settings.uiScale', 'appearance', 'chrome', 'interface size zoom large small'],
   ['settings.fontSize', 'appearance', 'chrome', 'chat text size font bigger smaller'],
   ['settings.accent', 'appearance', 'chrome', 'colour color brand'],
+  ['float.title', 'appearance', 'agent-browser', 'browser chrome floating window hidden picture agent web'],
   ['remote.title', 'access', 'remote', 'remote access phone mobile iphone android tailscale vpn tunnel https outside network qr'],
   ['settings.pushTitle', 'notifications', 'notifications', 'notifications push alerts browser iphone home screen'],
   ['settings.notify.whatsapp', 'notifications', 'notifications', 'whatsapp jid notify target owner number'],

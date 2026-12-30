@@ -125,6 +125,10 @@ export class ScreencastConnection extends EventTarget {
       this.dispatchEvent(new CustomEvent('screencasterror', { detail: { message: msg.message || '' } }));
       return;
     }
+    if (msg.type === 'page') {
+      this.dispatchEvent(new CustomEvent('page', { detail: { url: msg.url || '', title: msg.title || '' } }));
+      return;
+    }
     if (msg.type !== 'frame' || !msg.data) return;
     // Keep only the newest frame: decoding is async, and a viewer that cannot
     // keep up must fall behind by dropping frames, never by queueing them —
@@ -166,6 +170,11 @@ export class ScreencastConnection extends EventTarget {
     // description of where the pointer is than the one we skipped.
     if (this._ws.bufferedAmount > 1 << 20) return;
     try { this._ws.send(JSON.stringify(msg)); } catch {}
+  }
+
+  /** The browser's own buttons: 'back' | 'forward' | 'reload' | 'go' (with a url). Dropped in Watch, like all input. */
+  nav(action, url) {
+    this._send({ type: 'nav', action, ...(url ? { url } : {}) });
   }
 
   _point(e) {

@@ -47,6 +47,17 @@ export const strings = {
   'chat.screenReason.other': 'נדרשת התערבות',
   // session side panel (ScreenSidePanel.jsx) + header chip
   'screen.panelTitle': 'מכונה',
+  // the agent's browser over the chat (FloatingBrowser.jsx) and its bar when enlarged (BrowserBar.jsx)
+  'float.title': 'הדפדפן של הסוכן',
+  'float.show': 'הצג את הדפדפן',
+  'float.shrink': 'מזער',
+  'float.close': 'סגור את התצוגה (הדפדפן ממשיך לרוץ)',
+  'float.again': 'הצג מעל הצ\'אט',
+  'float.back': 'אחורה',
+  'float.forward': 'קדימה',
+  'float.reload': 'טען מחדש',
+  'float.address': 'כתובת',
+  'float.window': 'פתח כחלון על המחשב עצמו',
   'screen.enlarge': 'הגדל',
   'chat.orchApprove': 'אישור',
   'chat.orchDeny': 'דחייה',

@@ -120,6 +120,31 @@ export function cloneProfile(src: string, dest: string): void {
 
 const running = new Map<string, ChildProcess>();
 
+// ---- is it open, and can it be seen --------------------------------------------
+
+/**
+ * What the cockpit shows about a session's browser. `hidden` = it has no window (screen-driver-native.ts); `windowed` =
+ * its window is on the owner's own screen. Neither = it is on the session's own virtual desktop.
+ */
+export type BrowserState = { open: boolean; hidden: boolean; windowed: boolean; at: number };
+const launched = new Map<string, { hidden: boolean; windowed: boolean; at: number }>();
+const wantsWindow = new Set<string>();
+let onChange: (sessionId: string, st: BrowserState) => void = () => {};
+
+/** Called on each start and end of a session's browser. */
+export function onBrowserChange(fn: typeof onChange): void {
+  onChange = fn;
+}
+export function browserState(sessionId: string): BrowserState {
+  const l = launched.get(sessionId);
+  return { open: isChromeRunning(sessionId), hidden: !!l?.hidden, windowed: !!l?.windowed, at: l?.at || 0 };
+}
+/** From its next start on, this session's browser is a real window (or hidden again). */
+export function setWantsWindow(sessionId: string, on: boolean): void {
+  if (on) wantsWindow.add(sessionId);
+  else wantsWindow.delete(sessionId);
+}
+
 // B2/§7.4: the browser binary is abstracted behind CHROME_BIN — google-chrome
 // on amd64, chromium on arm64 (the Docker image and install.sh both set it).
 // Off Linux (or when nothing on PATH matches), lib/platform.ts's
@@ -220,7 +245,7 @@ export async function openChrome(sessionId: string, url?: string): Promise<{ dis
   try { fs.rmSync(path.join(profileDir, 'DevToolsActivePort'), { force: true }); } catch {}
   disablePasswordSaving(profileDir);
   const args = sessionChromeArgs(profileDir, url);
-  const { env, extraArgs } = await driver.browserLaunch(sessionId);
+  const { env, extraArgs, hidden } = await driver.browserLaunch(sessionId, { window: wantsWindow.has(sessionId) });
   const child = spawn(chromeBin(), chromeExtraFlags().concat(extraArgs, args), {
     env: chromeEnv(env),
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -228,9 +253,11 @@ export async function openChrome(sessionId: string, url?: string): Promise<{ dis
   supervise(child, `browser:${sessionId}`);
   child.on('exit', (code, signal) => onChromeExit(sessionId, child, profileDir, code, signal));
   running.set(sessionId, child);
+  launched.set(sessionId, { hidden: !!hidden, windowed: !hidden && driver.id !== 'x11', at: Date.now() });
   touch(sessionId);
   const prev = lastStop.get(sessionId);
-  chromeLog(`[chrome] started the browser of ${sessionId} (pid ${child.pid}) — ${prev ? `reopened after: ${prev}` : 'first open'}`);
+  chromeLog(`[chrome] started the browser of ${sessionId} (pid ${child.pid}) — ${prev ? `reopened after: ${prev}` : 'first open'}${hidden ? ' (hidden)' : ''}`);
+  onChange(sessionId, browserState(sessionId));
   return { display, pid: child.pid!, alreadyRunning: false };
 }
 
@@ -275,6 +302,7 @@ function onChromeExit(sessionId: string, child: ChildProcess, profileDir: string
   }
   if (running.get(sessionId) !== child && running.has(sessionId)) return; // a newer Chrome already owns the profile
   running.delete(sessionId);
+  onChange(sessionId, { ...browserState(sessionId), open: false });
   // A dead port in DevToolsActivePort reads as ECONNREFUSED; no file reads as "call browser_open".
   try { fs.rmSync(path.join(profileDir, 'DevToolsActivePort'), { force: true }); } catch {}
 }
@@ -378,6 +406,32 @@ export function keepForActivity(now: CdpActivity | null, before: CdpActivity | u
   return null;
 }
 
+/**
+ * A DevTools client of the HOST's own (the cockpit's live view, the dialog watcher). It says nothing about use, but
+ * Chrome counts it like any other, so it lets go of the page while the idle closer asks.
+ */
+export interface HostClient { pause(): void; resume(): void }
+const hostClients = new Map<string, Set<HostClient>>();
+export function addHostClient(sessionId: string, client: HostClient): () => void {
+  const set = hostClients.get(sessionId) || new Set<HostClient>();
+  hostClients.set(sessionId, set.add(client));
+  return () => {
+    set.delete(client);
+    if (!set.size && hostClients.get(sessionId) === set) hostClients.delete(sessionId);
+  };
+}
+async function withoutHostClients<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const mine = [...(hostClients.get(sessionId) || [])];
+  if (!mine.length) return fn();
+  for (const c of mine) c.pause();
+  await new Promise((r) => setTimeout(r, 200)); // Chrome notices a closed socket a moment later
+  try {
+    return await fn();
+  } finally {
+    for (const c of mine) c.resume();
+  }
+}
+
 export function startIdleCloser(
   humanBusy: (sessionId: string) => boolean,
   portOf: (sessionId: string) => number | null,
@@ -392,8 +446,10 @@ export function startIdleCloser(
     try {
       for (const id of seen.keys()) if (!running.has(id)) seen.delete(id);
       for (const id of [...running.keys()]) {
+        // Used lately: it stays up whatever Chrome says, so the host's own clients are not disturbed to ask.
+        if (hostClients.has(id) && Date.now() - (lastUse.get(id) ?? 0) < IDLE_MS) continue;
         const port = portOf(id);
-        const now = port ? await probe(port) : null;
+        const now = port ? await withoutHostClients(id, () => probe(port)) : null;
         if (keepForActivity(now, seen.get(id))) touch(id);
         if (now) seen.set(id, now);
       }

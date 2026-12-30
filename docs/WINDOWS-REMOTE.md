@@ -37,6 +37,14 @@ is the bar.
 
 ### The native-window driver — macOS and Windows
 
+> **Since 30.12.2026 the browser has no window by default** (`--headless=new`), so an agent does not open windows over
+> what the owner is doing. The cockpit shows it: a small live view over the chat (`FloatingBrowser.jsx`), the machine
+> card, and the enlarged view with back / forward / reload / address (`BrowserBar.jsx`). `screen.browserWindow: "window"`
+> (Settings → General), `browser_open({window:true})` or the button in the enlarged view give it a real window — a
+> restart with the same profile and tabs. The host answers alert / confirm boxes of a hidden browser
+> (`lib/hidden-dialogs.ts`), since an open one freezes the page.
+
+
 There is no X server to fake: the session's Chrome is a real window on a real
 screen. So the driver talks CDP to that Chrome and nothing else.
 

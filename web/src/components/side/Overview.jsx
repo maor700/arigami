@@ -7,8 +7,9 @@ const NONE = [];
 
 export function CardList({ session, skip = NONE }) {
   const extensions = useStoreValue((s) => s.extensions);
+  const browser = useStoreValue((s) => s.browsers[session.id]);
   const { asked } = useSideState();
-  return cardsOf(session, { extensions, skip, asked: asked?.session === session.id ? asked.card : null }).map(({ id, title, closed, Body, Tools, props }) => (
+  return cardsOf(session, { extensions, skip, browser, asked: asked?.session === session.id ? asked.card : null }).map(({ id, title, closed, Body, Tools, props }) => (
     <SideCard key={id} id={id} title={title} closed={closed} extra={Tools && <Tools session={session} {...props} />}>
       <Body session={session} {...props} />
     </SideCard>

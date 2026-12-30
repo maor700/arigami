@@ -87,6 +87,11 @@ let state = {
   //     global view (rail icon); {sessionId, requestId} = opened by "Take
   //     over" on a request_screen card, so the modal shows Done / Cancel.
   screen: { controlRequestId: null, modal: false },
+  // sessionId → {open, hidden, at}: the session's own browser (GET /screen/status once, then 'browser' over WS).
+  browsers: {},
+  // The session whose machine card is in sight: its small floating view would show the same picture twice.
+  machineSeen: null,
+  floatClosed: {}, // sessionId → true: the owner closed the floating view of this session's browser
   // The shared desktop's lease (server/lib/shared-desktop.ts): who holds it, who waits, whether the owner is on it.
   // GET /__api/shared-desktop once, then 'shared-desktop' over WS. null = not loaded.
   sharedDesktop: null,
@@ -827,6 +832,22 @@ export async function loadSharedDesktop() {
   }
 }
 
+export async function loadBrowser(sessionId) {
+  try {
+    const r = await api.get(`/screen/status?session=${encodeURIComponent(sessionId)}`);
+    if (r?.browser) setState({ browsers: { ...state.browsers, [sessionId]: r.browser } });
+  } catch {
+    /* no screen on this host, or an older one */
+  }
+}
+export function setFloatClosed(sessionId, closed) {
+  setState({ floatClosed: { ...state.floatClosed, [sessionId]: closed } });
+}
+export function setMachineSeen(sessionId, seen) {
+  const next = seen ? sessionId : state.machineSeen === sessionId ? null : state.machineSeen;
+  if (next !== state.machineSeen) setState({ machineSeen: next });
+}
+
 /** The owner takes the shared desktop back from the agent holding it. */
 export async function releaseSharedDesktop() {
   await api.post('/shared-desktop/release', {});
@@ -1457,6 +1478,11 @@ function handleEvent(msg) {
     case 'shared-desktop': {
       const lease = msg.lease ?? payload?.lease;
       if (lease) setState({ sharedDesktop: lease });
+      return;
+    }
+    case 'browser': {
+      const b = msg.browser ?? payload?.browser;
+      if (sid && b) setState({ browsers: { ...state.browsers, [sid]: b } });
       return;
     }
     case 'health': {

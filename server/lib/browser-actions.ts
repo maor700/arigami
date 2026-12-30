@@ -19,7 +19,8 @@
 // SAME running Chrome (the one the human may be signing in to Google on) is
 // what these tools talk to over chrome-cdp.ts.
 import fs from 'node:fs';
-import { openChrome, closeChromeGracefully, isChromeRunning, touch, chromeSessionDir } from './chrome.js';
+import { openChrome, closeChromeGracefully, isChromeRunning, touch, chromeSessionDir, browserState, setWantsWindow } from './chrome.js';
+import { answerDialogs, takeDialogs, type SeenDialog } from './hidden-dialogs.js';
 import { cdpPort, frontPage, pageNavigate, pageEvaluate, pageClick, pageScroll, pageScreenshot, typeIntoDesktop, type ChromeTab } from './chrome-cdp.js';
 import * as screens from '../screenshots.js';
 
@@ -145,11 +146,31 @@ async function currentPage(sessionId: string): Promise<{ url: string; title: str
   return { url: page.url, title: page.title };
 }
 
-export interface OpenResult { ok: true; url: string; title: string; screenshot: { url: string; ts: number } | null }
+/**
+ * Give this session's browser a real window, or hide it again. Only a restart changes that, so a running one closes
+ * cleanly and comes back with the same profile and its tabs. Nothing happens where a browser is never hidden (Linux:
+ * each session has its own desktop).
+ */
+export async function setWindow(sessionId: string, on: boolean): Promise<{ ok: true; hidden: boolean }> {
+  setWantsWindow(sessionId, on);
+  const st = browserState(sessionId);
+  if (st.open && (on ? st.hidden : st.windowed)) {
+    const was = await frontPage(sessionId).catch(() => null);
+    await closeChromeGracefully(sessionId, cdpPort(sessionId), on ? 'it gets a window' : 'its window is hidden');
+    await openChrome(sessionId);
+    let page = null;
+    for (let i = 0; i < 40 && !(page = await frontPage(sessionId).catch(() => null)); i++) await new Promise((r) => setTimeout(r, 250));
+    if (was && page && /^https?:/.test(was.url) && !/^https?:/.test(page.url)) await pageNavigate(sessionId, was.url).catch(() => {});
+  }
+  return { ok: true, hidden: browserState(sessionId).hidden };
+}
+
+export interface OpenResult { ok: true; url: string; title: string; hidden?: true; screenshot: { url: string; ts: number } | null }
 
 /** Ensure the session has a desktop + Chrome (its own profile, agent-seeded per A2), optionally navigate, screenshot. */
-export async function open(sessionId: string, url?: string): Promise<OpenResult> {
+export async function open(sessionId: string, url?: string, opts: { window?: boolean } = {}): Promise<OpenResult> {
   touch(sessionId);
+  if (opts.window !== undefined) await setWindow(sessionId, opts.window);
   const wasRunning = isChromeRunning(sessionId);
   await openChrome(sessionId, wasRunning ? undefined : url);
   if (wasRunning && url) await pageNavigate(sessionId, url);
@@ -159,7 +180,7 @@ export async function open(sessionId: string, url?: string): Promise<OpenResult>
     for (let i = 0; i < 20 && !(await frontPage(sessionId).catch(() => null)); i++) await new Promise((r) => setTimeout(r, 250));
   }
   const page = await currentPage(sessionId).catch(() => ({ url: url || '', title: '' }));
-  return { ok: true, url: page.url, title: page.title, screenshot: await shot(sessionId, 'Page loaded') };
+  return { ok: true, url: page.url, title: page.title, ...(browserState(sessionId).hidden ? { hidden: true as const } : {}), screenshot: await shot(sessionId, 'Page loaded') };
 }
 
 export interface NavigateResult { ok: true; url: string; title: string }
@@ -181,9 +202,9 @@ export async function snapshot(sessionId: string, caption = 'Snapshot'): Promise
   return { ok: true, url: page.url, title: page.title, text, screenshot: await shot(sessionId, caption), ...gate };
 }
 
-export interface ClickResult { ok: true; x: number; y: number }
+export interface ClickResult { ok: true; x: number; y: number; dialogs?: SeenDialog[] }
 
-export async function click(sessionId: string, opts: { x?: number; y?: number; text?: string }): Promise<ClickResult> {
+export async function click(sessionId: string, opts: { x?: number; y?: number; text?: string; acceptDialog?: boolean }): Promise<ClickResult> {
   await ready(sessionId);
   let { x, y } = opts;
   if ((x === undefined || y === undefined) && opts.text) {
@@ -194,8 +215,15 @@ export async function click(sessionId: string, opts: { x?: number; y?: number; t
   if (x === undefined || y === undefined) throw new Error('pass {x,y} or {text}');
   // VAULT3: a field the host filled from the vault is not a click target — a hidden <select> would open and show its choice
   if (await pageEvaluate(sessionId, clickGuardJs(x, y)).catch(() => false)) throw new Error('that element holds a value the host filled from the vault — it is hidden on purpose and not a click target; press the page\'s own button instead');
-  await pageClick(sessionId, x, y);
-  return { ok: true, x, y };
+  answerDialogs(sessionId, opts.acceptDialog === true);
+  try {
+    await pageClick(sessionId, x, y);
+    if (browserState(sessionId).hidden) await new Promise((r) => setTimeout(r, 150)); // a dialog opens just after the click
+  } finally {
+    answerDialogs(sessionId, false);
+  }
+  const dialogs = takeDialogs(sessionId);
+  return { ok: true, x, y, ...(dialogs.length ? { dialogs } : {}) };
 }
 
 export interface TypeResult { ok: true; via: 'cdp' | 'xinput' }

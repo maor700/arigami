@@ -110,7 +110,7 @@ function Details({ session }) {
 const CORE = {
   brief: { title: 'side.card.brief', Body: BriefCard, Tools: BriefTools },
   statuses: { title: 'side.card.statuses', Body: StatusLines, when: ({ session }) => !!session.statuses?.length },
-  machine: { title: 'screen.panelTitle', Body: MachineCard, Tools: MachineTools, when: ({ session, asked }) => !!session.metadata?.screen?.vncPort || hasOpenScreenRequest(session) || asked === 'machine' },
+  machine: { title: 'screen.panelTitle', Body: MachineCard, Tools: MachineTools, when: ({ session, asked, browser }) => !!session.metadata?.screen?.vncPort || !!browser?.open || hasOpenScreenRequest(session) || asked === 'machine' },
   agents: { title: 'side.card.subagents', Body: SubAgentsCard, when: ({ session, asked }) => !!session.subagents?.length || asked === 'agents' },
   outputs: { title: 'side.card.outputs', Body: ({ session }) => <OutputList session={session} outputs={publishedBy(session)} />, when: ({ session }) => !!session.artifacts?.length },
   details: { title: 'side.card.details', Body: Details, closed: true },
@@ -150,7 +150,7 @@ function ExtCardBody({ session, card }) {
 }
 
 /** Every card this session shows now, in order. `skip`: what the view around them says already. `asked`: a card the owner opened by hand. */
-export function cardsOf(session, { extensions = [], skip = [], asked = null } = {}) {
+export function cardsOf(session, { extensions = [], skip = [], asked = null, browser = null } = {}) {
   const own = [
     ...(session.panelCards || []).map((card) => ({ id: `agent:${session.id}:${card.id}`, title: card.title, Body: AgentCardBody, Tools: AgentCardTools, props: { card } })),
     ...extensions.filter(isActive).flatMap((e) => (e.cards || []).map((c) => ({ id: `ext:${e.name}:${c.id}`, title: c.title, Body: ExtCardBody, props: { card: { ...c, ext: e.name } } }))),
@@ -158,6 +158,6 @@ export function cardsOf(session, { extensions = [], skip = [], asked = null } = 
   return ORDER.filter((id) => !skip.includes(id)).flatMap((id) => {
     if (id === 'own') return own;
     const { title, when, ...card } = CORE[id];
-    return !when || when({ session, asked }) ? [{ id, ...card, title: tNow(title) }] : [];
+    return !when || when({ session, asked, browser }) ? [{ id, ...card, title: tNow(title) }] : [];
   });
 }

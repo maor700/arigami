@@ -47,6 +47,17 @@ export const strings = {
   'chat.screenReason.other': 'Needs you',
   // session side panel (ScreenSidePanel.jsx) + header chip
   'screen.panelTitle': 'Machine',
+  // the agent's browser over the chat (FloatingBrowser.jsx) and its bar when enlarged (BrowserBar.jsx)
+  'float.title': "Agent's browser",
+  'float.show': 'Show the browser',
+  'float.shrink': 'Shrink',
+  'float.close': 'Close this view (the browser keeps running)',
+  'float.again': 'Show it over the chat',
+  'float.back': 'Back',
+  'float.forward': 'Forward',
+  'float.reload': 'Reload',
+  'float.address': 'Address',
+  'float.window': 'Open it as a window on this computer',
   'screen.enlarge': 'Enlarge',
   'chat.orchApprove': 'Approve',
   'chat.orchDeny': 'Deny',

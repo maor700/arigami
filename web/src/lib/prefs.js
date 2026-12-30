@@ -48,6 +48,9 @@ const DEFAULTS = {
   rowLayout: defaultLayout(), // what a session row shows and where (lib/rowLayout.js, edited in RowLayoutDialog.jsx)
   listOrder: 'manual', // the sessions list: 'manual' (sections, as the owner ordered them) | 'status' (grouped by session.status)
   briefFields: { goal: true, done: true, decided: true, open: true, next: true }, // what the full summary shows; the short one always shows
+  floatBrowser: true, // the agent's browser as a small window over the chat (FloatingBrowser.jsx)
+  floatBrowserAt: '', // the corner it was dragged to: 'bottom-end' | 'bottom-start' | 'top-end' | 'top-start' ('' = by screen)
+  floatBrowserMin: null, // shrunk to its title bar: true | false (null = by screen)
   accent: '', // brand accent hex (#rrggbb); '' = built-in default (jade)
   logo: DEFAULT_LOGO, // origami logo preset: 'star' (brand) | 'crane' | 'fold' | 'plane' | 'boat'
   // 'auto' (browser language: Hebrew on a he browser, else English) | 'en' | 'he' —
@@ -203,6 +206,9 @@ function sanitize(raw) {
     rowLayout: sanitizeLayout(p.rowLayout),
     listOrder: p.listOrder === 'status' ? 'status' : 'manual',
     briefFields: Object.fromEntries(Object.keys(DEFAULTS.briefFields).map((k) => [k, p.briefFields?.[k] !== false])),
+    floatBrowser: p.floatBrowser !== false,
+    floatBrowserAt: /^(bottom|top)-(start|end)$/.test(p.floatBrowserAt) ? p.floatBrowserAt : '',
+    floatBrowserMin: typeof p.floatBrowserMin === 'boolean' ? p.floatBrowserMin : null,
     accent: /^#[0-9a-fA-F]{6}$/.test(p.accent) ? p.accent : '',
     // No UI exposes a logo picker (Appearance.jsx keeps it out — SETTINGS-IA
     // §1.1 #4), so a stored `logo` can only be a leftover from a browser that

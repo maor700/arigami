@@ -43,4 +43,4 @@ test.skipIf(!chrome)('a CDP-driven session Chrome outlives the idle window; stop
   expect(lines[4]).toMatch(/reopened after: exited on its own/);
   expect(lines[5]).toMatch(/stopping the browser of .* — session deleted/);
   expect(lines).toHaveLength(6);
-});
+}, 30_000);

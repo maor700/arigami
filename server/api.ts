@@ -42,6 +42,7 @@ import * as chrome from './lib/chrome.js';
 import * as reap from './reap.js';
 import * as ticketProvision from './ticket-provision.js';
 import * as browserActions from './lib/browser-actions.js';
+import { unwatchDialogs, watchDialogs } from './lib/hidden-dialogs.js';
 import * as sharedDesktop from './lib/shared-desktop.js';
 import * as caps from './capabilities.js';
 import * as panelCards from './panel-cards.js';
@@ -3363,6 +3364,12 @@ sharedDesktop.wire({
   },
   changed: (st) => broadcast({ type: 'shared-desktop', lease: st }),
 });
+// The cockpit's small view of a session's browser comes and goes with the browser.
+chrome.onBrowserChange((sessionId, browser) => {
+  if (browser.open && browser.hidden) watchDialogs(sessionId);
+  else unwatchDialogs(sessionId);
+  broadcast({ type: 'browser', sessionId, browser });
+});
 if (process.platform === 'linux') sharedDesktop.setDisplay(String(cfg.screen?.display || ':99'));
 
 const shq = (v: string | number): string =>
@@ -5831,16 +5838,23 @@ export async function handle(
         driver: driver.id,
         ...(viewer ? { viewer } : {}),
         ...(st.perSession != null ? { perSession: st.perSession } : {}),
-        ...(sessionId ? { display: st.display, own: st.own } : {}),
+        ...(sessionId ? { display: st.display, own: st.own, browser: chrome.browserState(sessionId) } : {}),
       });
     }
     // Settings → screen: the VNC-auth password. Never echoed back — the UI
     // only learns whether one is set. Empty string clears it.
     if (p === '/__api/screen/settings' && m === 'GET') {
-      return json(res, { hasVncPassword: !!cfg.screen?.vncPassword });
+      // browserWindow: null where a session's browser is never hidden (each session has its own desktop there).
+      const browserWindow = pickDriver().id === 'native-window' ? cfg.screen?.browserWindow || 'hidden' : null;
+      return json(res, { hasVncPassword: !!cfg.screen?.vncPassword, browserWindow });
     }
     if (p === '/__api/screen/settings' && m === 'PUT') {
-      const body = (await readBody(req)) as { vncPassword?: unknown };
+      const body = (await readBody(req)) as { vncPassword?: unknown; browserWindow?: unknown };
+      if (body.browserWindow != null) {
+        if (body.browserWindow !== 'hidden' && body.browserWindow !== 'window') return badRequest(res, "browserWindow must be 'hidden' or 'window'");
+        const next = updateScreenConfig({ browserWindow: body.browserWindow });
+        return json(res, { ok: true, hasVncPassword: !!next.vncPassword, browserWindow: next.browserWindow });
+      }
       if (body.vncPassword != null && typeof body.vncPassword !== 'string')
         return badRequest(res, 'vncPassword must be a string');
       const next = updateScreenConfig({ vncPassword: (body.vncPassword as string) || '' });
@@ -8967,9 +8981,18 @@ export async function handle(
         if (!v.allow) return json(res, { error: v.reason }, 403);
       }
       try {
-        return json(res, await browserActions.open(id, url));
+        return json(res, await browserActions.open(id, url, typeof body?.window === 'boolean' ? { window: body.window } : {}));
       } catch (e) {
         return json(res, { ok: false, error: `browser open failed: ${(e as Error).message}` }, 503);
+      }
+    }
+    // A hidden browser gets a window on the owner's screen, or goes back into hiding.
+    if (sub === 'browser/window' && m === 'POST') {
+      const body = (await readBody(req).catch(() => ({}))) as any;
+      try {
+        return json(res, await browserActions.setWindow(id, body?.window !== false));
+      } catch (e) {
+        return json(res, { ok: false, error: (e as Error).message }, 503);
       }
     }
     // Chrome helper (T8 §3): opens (or reports already-open) this session's
@@ -9014,7 +9037,7 @@ export async function handle(
     if (sub === 'browser/click' && m === 'POST') {
       const body = (await readBody(req)) as any;
       try {
-        return json(res, await browserActions.click(id, { x: body?.x, y: body?.y, text: body?.text }));
+        return json(res, await browserActions.click(id, { x: body?.x, y: body?.y, text: body?.text, acceptDialog: body?.acceptDialog === true }));
       } catch (e) {
         return json(res, { ok: false, error: (e as Error).message }, 400);
       }

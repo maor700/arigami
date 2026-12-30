@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import ScreenView from '../ScreenView.jsx';
 import { SCREEN_PRIORITY } from '../../lib/useScreenConnection.js';
 import { api } from '../../lib/api.js';
-import { openScreenRequest, openScreenTakeover, setScreenModal, useStore } from '../../lib/store.js';
+import { openScreenRequest, openScreenTakeover, setFloatClosed, setMachineSeen, setScreenModal, useStore } from '../../lib/store.js';
 import { useT } from '../../lib/i18n.js';
-import { MaximizeIcon, MonitorIcon, PlusIcon } from 'lucide-react';
+import { MaximizeIcon, MonitorIcon, PictureInPicture2Icon, PlusIcon } from 'lucide-react';
 import { Button, StatusDot, Tip } from '../ui/index.js';
 
 // T8c / BROWSE1: this card must show the SESSION's own machine, never the
@@ -18,12 +18,12 @@ import { Button, StatusDot, Tip } from '../ui/index.js';
 // one instead. A pending request_screen already means the host allocated one
 // server-side (see server/vnc.ts's own ensureDesktop), so that case skips
 // straight to connected.
-function useOwnDesktop(sessionId, hasRequest) {
-  const [own, setOwn] = useState(hasRequest ? true : null); // null = unknown yet
+function useOwnDesktop(sessionId, known) {
+  const [own, setOwn] = useState(known ? true : null); // null = unknown yet
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!sessionId) return;
-    if (hasRequest) { setOwn(true); return; }
+    if (known) { setOwn(true); return; }
     let stop = false;
     api.get(`/screen/status?session=${encodeURIComponent(sessionId)}`)
       // `perSession:false` (the winvnc driver — a Windows machine with ONE
@@ -35,7 +35,7 @@ function useOwnDesktop(sessionId, hasRequest) {
       .then((r) => { if (!stop) setOwn(r?.perSession === false ? true : !!r?.own); })
       .catch(() => { if (!stop) setOwn(false); });
     return () => { stop = true; };
-  }, [sessionId, hasRequest]);
+  }, [sessionId, known]);
   const allocate = useCallback(async () => {
     if (!sessionId || busy) return;
     setBusy(true);
@@ -85,24 +85,38 @@ function useInSight() {
 }
 
 /** A request makes it a take-over: the modal is interactive, so the watch-mode snapshots must pause. */
-const enlarge = (session, req, control = false) => (req ? openScreenTakeover(session.id, req.requestId) : setScreenModal({ sessionId: session.id, control }));
+export const enlarge = (session, req, control = false) => (req ? openScreenTakeover(session.id, req.requestId) : setScreenModal({ sessionId: session.id, control }));
 
 export function MachineTools({ session }) {
   const t = useT();
-  const req = openScreenRequest(useStore(), session.id);
+  const s = useStore();
+  const req = openScreenRequest(s, session.id);
   return (
-    <Tip label={t('screen.enlarge')}>
-      <Button variant="ghost" size="icon-xs" data-machine-enlarge="" onClick={() => enlarge(session, req)} aria-label={t('screen.enlarge')}><MaximizeIcon /></Button>
-    </Tip>
+    <>
+      {s.floatClosed[session.id] && (
+        <Tip label={t('float.again')}>
+          <Button variant="ghost" size="icon-xs" data-machine-float="" onClick={() => setFloatClosed(session.id, false)} aria-label={t('float.again')}><PictureInPicture2Icon /></Button>
+        </Tip>
+      )}
+      <Tip label={t('screen.enlarge')}>
+        <Button variant="ghost" size="icon-xs" data-machine-enlarge="" onClick={() => enlarge(session, req)} aria-label={t('screen.enlarge')}><MaximizeIcon /></Button>
+      </Tip>
+    </>
   );
 }
 
 export default function MachineCard({ session }) {
   const t = useT();
-  const req = openScreenRequest(useStore(), session.id);
-  const { own, busy, allocate } = useOwnDesktop(session.id, !!req);
+  const s = useStore();
+  const req = openScreenRequest(s, session.id);
+  const browser = s.browsers[session.id];
+  const { own, busy, allocate } = useOwnDesktop(session.id, !!req || !!browser?.open);
   const [status, setStatus] = useState('connecting');
   const [ref, inSight] = useInSight();
+  useEffect(() => {
+    setMachineSeen(session.id, !!own && inSight);
+    return () => setMachineSeen(session.id, false);
+  }, [session.id, own, inSight]);
   const word = { connecting: t('rail.screenConnecting'), disconnected: t('rail.screenDisconnected'), error: t('rail.screenError') }[status];
   return (
     <div ref={ref} data-machine-card="">
@@ -119,11 +133,12 @@ export default function MachineCard({ session }) {
             </p>
           )}
           <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg border border-border">
-            {own && inSight && <ScreenView priority={SCREEN_PRIORITY.panel} viewOnly sessionId={session.id} onStatusChange={setStatus} className="h-full w-full" />}
+            {own && inSight && <ScreenView key={browser?.hidden || browser?.windowed ? browser.at : 0} priority={SCREEN_PRIORITY.panel} viewOnly sessionId={session.id} onStatusChange={setStatus} className="h-full w-full" />}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
             <Button variant={req ? 'primary' : 'outline'} size="sm" data-machine-take="" onClick={() => enlarge(session, req, true)}>{t('screen.takeControl')}</Button>
-            <Button variant="link" size="xs" data-screen-view-shared onClick={() => setScreenModal(true)} className="text-xs text-muted-foreground">{t('screen.viewShared')}</Button>
+            {/* a computer whose browsers are hidden, or on its own screen, has no shared desktop */}
+            {!browser?.hidden && !browser?.windowed && <Button variant="link" size="xs" data-screen-view-shared onClick={() => setScreenModal(true)} className="text-xs text-muted-foreground">{t('screen.viewShared')}</Button>}
             {own && inSight && word && <span className="ms-auto truncate text-xs text-muted-foreground">{word}</span>}
           </div>
         </>

@@ -1,6 +1,10 @@
 // The native-window ScreenDriver — for macOS/Windows (and any compiled
-// desktop build), where there is no X server to fake: a session's Chrome
-// window is a REAL window on the end user's REAL screen, so there is no
+// desktop build), where there is no X server to fake. A session's Chrome runs
+// HIDDEN by default (`--headless=new`, the same browser with no window), so an
+// agent at work does not open windows over what the owner is doing; the owner
+// sees and drives it in the cockpit. When a site refuses a hidden browser, or
+// the owner prefers it (cfg.screen.browserWindow), it is a real window on their
+// real screen. Either way there is no
 // "desktop" for this driver to allocate, capture pixels from off a fake
 // framebuffer, or synthesize input into. Every method here either does
 // nothing (nothing to spawn, nothing to tear down) or talks CDP to the
@@ -60,7 +64,7 @@ export function createNativeDriver(): ScreenDriver {
       return {};
     },
 
-    async browserLaunch(_sessionId) {
+    async browserLaunch(_sessionId, opts) {
       // Deliberately DELETE DISPLAY/XAUTHORITY/WAYLAND_DISPLAY rather than
       // just not setting them: process.env is ambient — this host process
       // may itself be running with a stray DISPLAY (a systemd unit's env, a
@@ -77,9 +81,11 @@ export function createNativeDriver(): ScreenDriver {
       delete env.DISPLAY;
       delete env.XAUTHORITY;
       delete env.WAYLAND_DISPLAY;
+      const hidden = !opts?.window && cfg.screen?.browserWindow !== 'window';
       return {
         env,
-        extraArgs: ['--window-size=1280,900', '--window-position=48,48'],
+        extraArgs: hidden ? ['--headless=new', '--window-size=1280,900'] : ['--window-size=1280,900', '--window-position=48,48'],
+        hidden,
       };
     },
 
