@@ -270,3 +270,23 @@ test('snippet keeps the text as text, cuts at a word and never splits a characte
 test('plain strips marks that a reader does not see', () => {
   expect(plain('# Title\n\n**bold** `code`\t⁧עברית⁩  #42 snake_case')).toBe('Title bold code עברית #42 snake_case');
 });
+
+test('prompts: every live message of the owner in one chat, also after an edit, and none of another chat', async () => {
+  const p = place();
+  p.say('a', 'user', { text: 'first **thing**' });
+  p.say('a', 'assistant-text', { text: 'done' });
+  p.say('a', 'user', { text: 'a typo' });
+  p.say('a', 'assistant-text', { text: 'what?' });
+  p.say('a', 'rewind', { toSeq: 2 });
+  p.say('a', 'user', { text: 'the same without a typo' });
+  p.say('a', 'user', { text: '[host] a notice' });
+  p.say('a', 'user', { text: '[Message from session x]\n\nhello' });
+  p.say('a', 'user', { text: 'x'.repeat(500) });
+  p.say('b', 'user', { text: 'elsewhere' });
+  const x = await p.index();
+  const got = x.prompts('a')!;
+  expect(got.slice(0, 2)).toEqual([{ seq: 1, ts: 1001, text: 'first thing' }, { seq: 6, ts: 1006, text: 'the same without a typo' }]);
+  expect(got.map((g) => g.seq)).toEqual([1, 6, 9]);
+  expect(got[2].text).toHaveLength(201);
+  expect(x.prompts('nope')).toBeNull();
+});

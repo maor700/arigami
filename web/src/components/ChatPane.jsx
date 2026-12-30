@@ -9,6 +9,8 @@ import { EditMessage, ForkedLine, MessageActions, Versions } from './EditMessage
 import { isEditEvent, summarizeEdits } from '../lib/editDiff.js';
 import ScreenView from './ScreenView.jsx';
 import OpenUICard from './OpenUICard.jsx';
+import ChatMarks from './ChatMarks.jsx';
+import QuoteSelection from './QuoteSelection.jsx';
 import { HostCard } from '../openui/host.jsx';
 import { joinAgentLines } from '../lib/subagents.js';
 import { usePrefs, termViewFrom } from '../lib/prefs.js';
@@ -185,7 +187,7 @@ function UserMsg({ event, sessionId, busy, readOnly }) {
     // Align the block to the side that matches its text — Hebrew/RTL → right,
     // English/LTR → left — regardless of the app language. Setting the row's dir
     // to the text direction makes `items-start` resolve to that physical side.
-    <div ref={row} dir={d} data-user-msg className="group my-4 flex flex-col items-start">
+    <div ref={row} dir={d} data-user-msg={event.seq || ''} className="group my-4 flex flex-col items-start">
       <span className="sr-only">{t('chat.you')}</span>
       <div
         dir={d}
@@ -1133,6 +1135,8 @@ export default function ChatPane({ sessionId, events: rows, working, action, loa
         )}
       </div>
     </div>
+    <ChatMarks key={sessionId} sessionId={sessionId} events={events} scrollRef={scrollRef} away={away} />
+    {!session?.archived && <QuoteSelection key={`q:${sessionId}`} scrollRef={scrollRef} />}
     {away && (
       <Tip label={t('chat.jumpToLatest')}>
         <Button

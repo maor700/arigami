@@ -31,6 +31,7 @@ import { HARD_CAP, shouldStream, fileToBase64, uploadAttachment, pendingAttachme
 import { useT, fieldDir } from '../lib/i18n.js';
 import { SlashPalette, CapabilitiesPanel, buildSlashItems, MentionPalette, TeamPanel } from './SlashCommands.jsx';
 import { useSkills, skillSlashItems, agentCommandItems, resolveSubmission, mentionQuery, completeMention, buildMentionItems } from '../lib/composer.js';
+import { insertQuote } from '../lib/chatMarks.js';
 import { extSlashItems } from '../lib/ext.js';
 import { openAgent } from './DelegatedLine.jsx';
 import { contextColor } from './ui.jsx';
@@ -269,6 +270,24 @@ export function ChatFooter({ session }) {
     window.addEventListener('host:quote', onQuote);
     return () => window.removeEventListener('host:quote', onQuote);
   }, []);
+  // Marked text (QuoteSelection) goes into the draft itself, at the caret, so each quote can have its own answer under it.
+  useEffect(() => {
+    const onText = (e) => {
+      const el = taRef.current;
+      const draft = getDraft(session.id).text;
+      const next = insertQuote(draft, el && el.value === draft ? el.selectionEnd : draft.length, e.detail?.text);
+      setText(next.text);
+      requestAnimationFrame(() => {
+        const box = taRef.current;
+        if (!box) return;
+        box.focus();
+        box.setSelectionRange(next.caret, next.caret);
+        if (next.caret === box.value.length) box.scrollTop = box.scrollHeight;
+      });
+    };
+    window.addEventListener('host:quote-text', onText);
+    return () => window.removeEventListener('host:quote-text', onText);
+  }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
   // Accept a palette item: host "inspect" commands open the panel; real

@@ -8,6 +8,7 @@ import { isWin, which, shellArgs, toPosixPath, HOME } from './lib/platform.js';
 import * as state from './state.js';
 import { noteFacts } from './session-facts.js';
 import * as ownStates from './own-states.js';
+import { chatPrompts } from './chat-index.js';
 import * as sections from './sections.js';
 import { KIND_OF_GROUP } from './session-state.js';
 import * as brief from './session-brief.js';
@@ -9458,6 +9459,8 @@ export async function handle(
       const evs = claude.chatSince(id, Number(u.searchParams.get('since')) || 0);
       return json(res, clip ? (claude as any).clipEvents(evs, clip) : evs);
     }
+    // The owner's messages of the whole chat, also the part that the page did not load: the marks beside the chat.
+    if (sub === 'prompts' && m === 'GET') return json(res, { prompts: chatPrompts(id) });
     if (sub === 'cleanup' && m === 'GET') {
       // `preview` is what a delete will actually do; the rest is the legacy
       // plan shape older clients read.

@@ -25,10 +25,13 @@ const MAX_QUERY = 200;
 const KINDS = ['user', 'assistant-text', 'rewind'];
 const MAX_GROUPS = 20;
 const MAX_HITS = 3;
+const PROMPT_CHARS = 200;
 /** A row is `file number * 2^32 + seq`: the rows of one chat are one range, and a hit names its chat without a join. */
 const FILE = 2 ** 32;
 
 export interface ChatHit { seq: number; eventId: string; by: 'owner' | 'agent'; ts: number; before: string; match: string; after: string }
+/** One message of the owner, as a mark beside the chat shows it. */
+export interface ChatPrompt { seq: number; ts: number; text: string }
 export interface ChatGroup { sessionId: string; count: number; hits: ChatHit[] }
 export interface ChatResults {
   groups: ChatGroup[];
@@ -307,6 +310,22 @@ export function createChatIndex({ file, chatDir, sessions, log = (m) => console.
     }
   }
 
+  /** Every live message of the owner in one chat, oldest first. Null: the index cannot answer (yet). */
+  function prompts(id: string): ChatPrompt[] | null {
+    if (!db) return null;
+    try {
+      const f = db.query('SELECT n FROM files WHERE session = ?').get(id) as { n: number } | null;
+      if (!f || (building && pending.has(id))) return null;
+      const path = pathTo(db.query('SELECT seq, toSeq FROM rewinds WHERE n = ? ORDER BY seq').all(f.n) as { seq: number; toSeq: number }[], Infinity);
+      return (db.query('SELECT rowid, ts, text FROM said WHERE rowid BETWEEN ? AND ? AND owner = 1 ORDER BY rowid').values(f.n * FILE, (f.n + 1) * FILE - 1) as [number, number, string][])
+        .map(([row, ts, text]) => ({ seq: row % FILE, ts, text: text.length > PROMPT_CHARS ? `${whole(text.slice(0, PROMPT_CHARS))}…` : text }))
+        .filter((p) => inPath(path, p.seq));
+    } catch (e) {
+      fail(e as Error);
+      return null;
+    }
+  }
+
   function changed(id: string): void {
     pending.add(id);
     plan(SETTLE_MS);
@@ -332,7 +351,7 @@ export function createChatIndex({ file, chatDir, sessions, log = (m) => console.
   }
 
   start();
-  return { search, changed, forget, close, idle: () => !timer && !pending.size };
+  return { search, prompts, changed, forget, close, idle: () => !timer && !pending.size };
 }
 
 export const CHAT_INDEX_FILE = path.join(ARIGAMI_DIR, 'chat-index', 'chats.sqlite');
@@ -343,5 +362,6 @@ export function startChatIndex(o: Pick<ChatIndexOptions, 'chatDir' | 'sessions'>
 }
 export const chatChanged = (id: string, kind: string): void => { if (KINDS.includes(kind)) live?.changed(id); };
 export const forgetChatIndex = (id: string): void => live?.forget(id);
+export const chatPrompts = (id: string): ChatPrompt[] | null => live?.prompts(id) ?? null;
 export const searchChats = (query: string, visible: (sessionId: string) => boolean): ChatResults =>
   live?.search(query, visible) ?? { groups: [], more: 0, building: false, failed: true };
