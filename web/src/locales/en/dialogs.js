@@ -95,6 +95,7 @@ export const strings = {
   'dialogs.scPrevSession': 'Previous session',
   'dialogs.scNextSession': 'Next session',
   'dialogs.scCommandPalette': 'Command palette (search sessions + commands)',
+  'dialogs.scReload': 'Reload the page',
   'dialogs.scFocusSearch': 'Focus search',
   'dialogs.scNewEmptySession': 'New empty session (default settings)',
   'dialogs.scFocusComposer': 'Focus the message composer',

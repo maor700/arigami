@@ -95,6 +95,7 @@ export const strings = {
   'dialogs.scPrevSession': 'הסשן הקודם',
   'dialogs.scNextSession': 'הסשן הבא',
   'dialogs.scCommandPalette': 'פלטת פקודות (חיפוש סשנים + פקודות)',
+  'dialogs.scReload': 'טעינת הדף מחדש',
   'dialogs.scFocusSearch': 'מיקוד בחיפוש',
   'dialogs.scNewEmptySession': 'סשן ריק חדש (הגדרות ברירת מחדל)',
   'dialogs.scFocusComposer': 'מיקוד בתיבת ההודעה',

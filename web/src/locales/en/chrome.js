@@ -9,6 +9,7 @@ export const strings = {
   'chrome.screenError.crashHint': 'The rest of Arigami still works.',
   'chrome.screenError.retry': 'Try again',
   'chrome.screenError.close': 'Close',
+  'chrome.newVersion': 'A new version is ready. The page reloads when you finish here.',
   'chrome.reload.filesTitle': 'Reload the page?',
   'chrome.reload.filesBody': 'You have a file attached to a message that you did not send. The text stays, but you must attach the file again.',
   'chrome.reload.ok': 'Reload',

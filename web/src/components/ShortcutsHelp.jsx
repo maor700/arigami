@@ -1,4 +1,5 @@
 import { useT } from '../lib/i18n.js';
+import { shellInfo } from '../lib/shell.js';
 import { Kbd } from './ui/kbd.jsx';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog.jsx';
 
@@ -15,6 +16,7 @@ const buildGroups = (t) => [
       [[`${MOD}`, '⇧', '↓'], t('dialogs.scNextSession')],
       [[`${MOD}`, 'J'], t('rail.scNextNeedsYou')],
       [[`${MOD}`, 'K'], t('dialogs.scCommandPalette')],
+      ...(shellInfo() ? [[[`${MOD}`, 'R'], t('dialogs.scReload')]] : []),
       [['/'], t('dialogs.scFocusSearch')],
     ],
   },

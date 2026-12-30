@@ -1135,7 +1135,9 @@ function connect() {
         if (!resync && state.syncing) setState({ syncing: false }); // a wake probe answered
         return;
       }
+      const boot = cursor?.boot;
       cursor = nextCursor(cursor, msg);
+      if (boot && cursor?.boot && cursor.boot !== boot) window.dispatchEvent(new Event('host:restarted')); // freshPage.js
       fanoutWire(msg);
       handleEvent(msg);
     }
