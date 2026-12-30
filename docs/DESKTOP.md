@@ -678,7 +678,9 @@ first launch:
 #### Update and uninstall
 
 The app does not update itself. Settings → Host shows a newer version with a
-link to the installer of the same kind that is installed.
+link to the installer of the same kind that is installed. On a Mac: open the
+new `.dmg`, quit Arigami, drag the app to Applications and choose Replace. The
+new copy is not signed by Apple either, so macOS can ask for **Open Anyway** again.
 
 Conversations, accounts and work folders are in `~/.arigami-desktop`
 (`%USERPROFILE%\.arigami-desktop` on Windows), and an update keeps them. An

@@ -11,7 +11,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # tray-icon is a non-default Cargo feature in Tauri v2 — required for the
 # TrayIconBuilder/menu APIs main.rs uses.
-tauri = { version = "2", features = ["tray-icon"] }
+# macos-private-api: WKWebView has no element.requestFullscreen() without it (the
+# full-screen button of the take-over). It rules out the Mac App Store only; the
+# app ships as a .dmg. tauri.conf.json's macOSPrivateApi must say the same.
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 url = "2"

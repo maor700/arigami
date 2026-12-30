@@ -141,7 +141,13 @@ test('the machine card keeps take over, enlarge and the shared machine; modal ke
   const panel = read('components/side/MachineCard.jsx');
   for (const needle of ['openScreenTakeover', 'enlarge', "t('screen.viewShared')", 'allocate']) expect(panel).toContain(needle);
   const modal = read('components/ScreenModal.jsx');
-  for (const needle of ['typeIt', 'done', 'cancel', 'toggleFullscreen', 'setupDone', "e.key === 'Escape' && !document.fullscreenElement"]) expect(modal).toContain(needle);
+  for (const needle of ['typeIt', 'done', 'cancel', 'toggleFullscreen', 'setupDone', "e.key !== 'Escape' || document.fullscreenElement"]) expect(modal).toContain(needle);
+  // the Mac app had no Fullscreen API and the button did nothing: the panel fills the window instead
+  expect(modal).toContain('requestFullscreen().catch(() => setFilled(true))');
+  expect(modal).toContain('else setFilled(true);');
+  const tauri = (f) => fs.readFileSync(new URL(`../desktop/src-tauri/${f}`, import.meta.url), 'utf8');
+  expect(tauri('Cargo.toml')).toMatch(/^tauri = .*"macos-private-api"/m); // tauri-build refuses one without the other
+  expect(JSON.parse(tauri('tauri.conf.json')).app.macOSPrivateApi).toBe(true);
 });
 
 test('the project view keeps open, stop, retry, merge and the permission answer of a task', () => {

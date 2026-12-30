@@ -42,7 +42,10 @@ export default function ScreenModal({ context, onClose }) {
   const s = useStore();
   const shellRef = useRef(null); // modal panel — target of the Fullscreen API
   const [status, setStatus] = useState('connecting');
-  const [fullscreen, setFullscreen] = useState(false);
+  const [nativeFs, setNativeFs] = useState(false);
+  // No Fullscreen API for an element (an older Mac app, an iPhone) or it was refused: the panel fills the window.
+  const [filled, setFilled] = useState(false);
+  const fullscreen = nativeFs || filled;
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [setupErr, setSetupErr] = useState(null);
@@ -135,7 +138,7 @@ export default function ScreenModal({ context, onClose }) {
   }, [onClose]);
 
   useEffect(() => {
-    const onFsChange = () => setFullscreen(!!document.fullscreenElement);
+    const onFsChange = () => setNativeFs(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -143,14 +146,20 @@ export default function ScreenModal({ context, onClose }) {
   useEffect(() => {
     // Esc closes the modal — but while fullscreen, the browser's own Esc
     // handling exits fullscreen first; only close on a second Esc after that.
-    const onKey = (e) => { if (e.key === 'Escape' && !document.fullscreenElement) onClose(); };
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || document.fullscreenElement) return;
+      if (filled) setFilled(false);
+      else onClose();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, filled]);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else shellRef.current?.requestFullscreen().catch(() => {});
+    else if (filled) setFilled(false);
+    else if (shellRef.current?.requestFullscreen) shellRef.current.requestFullscreen().catch(() => setFilled(true));
+    else setFilled(true);
   };
 
   // CHAT1: a Done that did not land (the request already closed — timed out,
@@ -207,11 +216,11 @@ export default function ScreenModal({ context, onClose }) {
   // On a phone the shell is the whole screen (no backdrop margin, no rounded
   // card, one header row) so the desktop gets every pixel; pinch zooms it.
   return createPortal(
-    <div className="fixed inset-x-0 top-0 z-50 flex h-[var(--app-height)] items-center justify-center bg-black/50 md:p-6" onMouseDown={onClose}>
+    <div className={`fixed inset-x-0 top-0 z-50 flex h-[var(--app-height)] items-center justify-center bg-black/50 ${filled ? '' : 'md:p-6'}`} onMouseDown={onClose}>
       <div
         ref={shellRef}
         data-screen-modal=""
-        className="flex h-full w-full max-w-full flex-col overflow-hidden bg-popover pb-[env(safe-area-inset-bottom,0px)] text-popover-foreground md:h-[86vh] md:w-[1100px] md:rounded-xl md:border md:border-border md:pb-0 md:shadow-dialog"
+        className={`flex h-full w-full max-w-full flex-col overflow-hidden bg-popover pb-[env(safe-area-inset-bottom,0px)] text-popover-foreground md:pb-0 ${filled ? '' : 'md:h-[86vh] md:w-[1100px] md:rounded-xl md:border md:border-border md:shadow-dialog'}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex min-h-10 items-center gap-x-2.5 gap-y-1.5 border-b border-border px-3 py-1 md:min-h-12 md:flex-wrap md:px-4 md:py-2">
@@ -261,6 +270,7 @@ export default function ScreenModal({ context, onClose }) {
             variant="ghost"
             size="icon"
             onClick={toggleFullscreen}
+            className={document.documentElement?.requestFullscreen ? '' : 'max-md:hidden'} // the panel already fills a phone
             title={fullscreen ? t('chat.exitFullscreen') : t('chat.fullscreen')}
             aria-label={fullscreen ? t('chat.exitFullscreen') : t('chat.fullscreen')}
           >
