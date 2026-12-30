@@ -22,6 +22,7 @@ const ALLOW = [
   ['server/lib/sso.ts', '/json/version'], // SSO1: My browser's loopback DevTools port — opens the agent's own tab there
   ['server/lib/sso.ts', '/json/close/'], // SSO1: closes that tab when the window ends
   ['server/lib/chrome.ts', '/json/version'], // idle close: Browser.close over the session Chrome's loopback DevTools port
+  ['server/lib/hidden-dialogs.ts', '/json/version'], // a hidden session Chrome's loopback DevTools port, to answer its dialog boxes — host-internal
   ['server/lib/login-vault.ts', '/json/version'], // the vault Chrome's loopback DevTools port — host-internal
   ['server/lib/site-state.ts', '/json/version'], // browser-level DevTools socket for the login hand-over — host-internal
   ['server/index.ts', '[host] arigami up on'], // boot log line
