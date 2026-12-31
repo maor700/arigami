@@ -134,7 +134,7 @@ check() {
   done < <(find "$app" -type f -print0)
   [ "$n" -ge 2 ] || fail "found $n programs in the app, expected the window and the server"
   # What macOS remembers a permission by.
-  codesign -d -r- "$app" 2>&1 | grep '^designated' || true
+  codesign -d -r- "$app" 2>&1 | grep 'designated =>' || true
 
   if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then echo "::notice::$(basename "$dmg"): ad-hoc signature, not notarized"; return 0; fi
   if [ -n "${TEST_CERT:-}" ]; then echo "::notice::$(basename "$dmg"): test certificate, not notarized"; return 0; fi
