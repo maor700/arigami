@@ -116,7 +116,8 @@ billed minutes. So:
 | installers on *every* automated release | set the `DESKTOP_INSTALLERS` repository variable to `true` |
 | to spend less | **Run workflow** with `targets` = the lines you need (`linux-x64`, `windows-x64`, `macos-arm64`, `macos-x64`) — `macos-x64` (Intel) is the priciest |
 | to stop paying multipliers at all | make the repo public: no multipliers, no quota |
-| to test the workflow from a branch | push a `v0.0.0-ci-test` tag (or `v0.0.0-ci-linux-x64`, `…-ci-linux-x64+windows-x64` for a subset): no version gate, no images, files on a "delete me" pre-release. Delete it after: `gh release delete v0.0.0-ci-test --cleanup-tag --yes` |
+| to test the workflow from a branch | `gh workflow run desktop.yml --ref <branch> -f targets=…`: files are run artifacts, nothing is published. Or push a `v0.0.0-ci-test` tag (or `v0.0.0-ci-linux-x64`, `…-ci-linux-x64+windows-x64` for a subset): no version gate, no images, files on a public "delete me" pre-release. Delete it after: `gh release delete v0.0.0-ci-test --cleanup-tag --yes` |
+| to try a signed Mac build before a release | `gh workflow run desktop.yml --ref <branch> -f targets=macos-arm64,macos-x64 -f mac_try=true`: signs, notarizes, checks, installs it as a download and runs a session. docs/DESKTOP.md "Signing" |
 
 Without that variable an automated release publishes images and a Release, and
 no installers — which is also why the version bot's step for it is a separate,
@@ -127,9 +128,11 @@ Two things the workflow refuses to do. It will not build when the tag and
 version nobody released are worse than no installers). And it will not pretend
 to be signed: every artifact is unsigned, so macOS Gatekeeper and Windows
 SmartScreen warn on first launch — until the signing secrets exist, at which
-point the same workflow signs (and notarizes, on macOS) by itself.
-docs/DESKTOP.md lists the secrets (`APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`,
-`APPLE_ID`…, `WINDOWS_CERTIFICATE`…).
+point the same workflow signs (and notarizes, on macOS) by itself, and a signed Mac
+build fails rather than publish a `.dmg` that Gatekeeper would not accept.
+docs/DESKTOP.md lists the secrets (`APPLE_CERTIFICATE`, `APPLE_ID`…,
+`WINDOWS_CERTIFICATE`…) and what has been tried so far: the Mac path with a
+test certificate, nothing yet with Apple.
 
 ## How an existing install finds out
 

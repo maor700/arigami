@@ -42,8 +42,8 @@
 #           the certificate; a value that does not match it fails the build
 #   Windows WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD
 # Until then macOS Gatekeeper and Windows SmartScreen warn on first launch.
-# The signing paths are wired but have never run — nobody has the certificates
-# yet — so treat their first real run as a test. docs/DESKTOP.md has the table.
+# The Mac path has run with a test certificate (`mac_test_cert`), never with
+# Apple; the Windows path has never run. docs/DESKTOP.md has the table.
 name: Desktop installers
 on:
   push:

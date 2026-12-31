@@ -608,9 +608,8 @@ The sidecar's stdout/stderr still go to a log file via
 `app.path().app_log_dir()` — that is the place to look when it will not start.
 Verified live: `~/.local/share/io.arigami.desktop/logs/arigami-server.log` on
 Linux and `%LOCALAPPDATA%\io.arigami.desktop\logs\arigami-server.log` on
-Windows (both keyed by the bundle *identifier*, not "Arigami"). macOS's exact
-path is still unverified, so don't take "~/Library/Logs/Arigami/" on faith;
-`find ~/Library/Logs -iname arigami-server.log` if it isn't where you expect.
+Windows, and `~/Library/Logs/io.arigami.desktop/arigami-server.log` on macOS
+(all keyed by the bundle *identifier*, not "Arigami").
 
 ### The same thing, in CI
 
@@ -632,38 +631,105 @@ release only does when the `DESKTOP_INSTALLERS` repository variable is `true`.
 `linux-x64`, `windows-x64`, `macos-arm64`, `macos-x64`) so one platform can be
 built alone. docs/RELEASING.md has the full table.
 
-To exercise the workflow from a branch (GitHub only offers **Run workflow**
-for files on the default branch), push a CI-test tag: `v0.0.0-ci-test` builds
-everything, `v0.0.0-ci-linux-x64` one line, `v0.0.0-ci-linux-x64+windows-x64`
-two. Such a tag skips the version gate, is ignored by release.yml (no images),
-and lands its files on a pre-release titled "delete me". Delete the tag and
-the pre-release when done (`gh release delete <tag> --cleanup-tag --yes`).
+To exercise the workflow from a branch, start it on that branch:
+`gh workflow run desktop.yml --ref <branch> -f targets=macos-arm64`. The files
+are run artifacts and nothing is published. A CI-test tag does the same and
+publishes: `v0.0.0-ci-test` builds everything, `v0.0.0-ci-linux-x64` one line,
+`v0.0.0-ci-linux-x64+windows-x64` two. Such a tag skips the version gate, is
+ignored by release.yml (no images), and lands its files on a public pre-release
+titled "delete me". Delete the tag and the pre-release when done
+(`gh release delete <tag> --cleanup-tag --yes`).
 
-#### Signing — wired, off until the secrets exist
+#### Signing — on by itself when the secrets exist
 
 Every platform builds unsigned until these repository secrets exist; the
 workflow turns signing on by itself when they do (no edit needed):
 
 | Secret | What |
 | --- | --- |
-| `APPLE_CERTIFICATE` | the Developer ID Application certificate, `.p12` exported from Keychain, base64 |
+| `APPLE_CERTIFICATE` | the Developer ID Application certificate with its private key: a `.p12` exported from Keychain, base64 |
 | `APPLE_CERTIFICATE_PASSWORD` | the `.p12`'s password |
-| `APPLE_SIGNING_IDENTITY` | its name, `Developer ID Application: Name (TEAMID)` |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Apple ID + an **app-specific** password + team id — adds notarization (all three, or none) |
+| `APPLE_ID`, `APPLE_PASSWORD` | the Apple ID of the developer account and an **app-specific** password, for notarization. Needed with the certificate: a signed build that cannot be notarized fails |
+| `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID` | optional. Both are read from the certificate, and a value that does not match it fails the build |
 | `WINDOWS_CERTIFICATE` | the code-signing `.pfx`, base64 |
 | `WINDOWS_CERTIFICATE_PASSWORD` | its password |
 
-What the workflow does with them: on macOS the certificate goes into a
-throwaway keychain, the sidecar (`resources-staged/arigami-server`, a Bun
-compiled binary the bundler would otherwise leave unsigned inside
-`Resources/`) is signed with hardened-runtime + the JIT entitlements Bun
-documents, then the Tauri bundler signs the `.app`/`.dmg` with
-`APPLE_SIGNING_IDENTITY` and notarizes when the `APPLE_ID` trio is there. On
-Windows the `.pfx` is imported into the runner's user store, the sidecar
+**macOS**, in the order the workflow runs it (`desktop/macos/sign.sh`):
+
+1. The app is compiled before the certificate is on the machine, so no npm
+   package and no Rust build script runs next to it.
+2. `keychain`: the `.p12` goes into a throwaway keychain, and the signing name
+   and team id are read from it.
+3. `sidecar`: the server (`resources-staged/arigami-server`, a Bun program the
+   bundler leaves untouched inside `Resources/`) is signed with the hardened
+   runtime and `desktop/macos/sidecar.entitlements`: Bun's three for its JIT,
+   and `disable-library-validation` because the server loads the extensions a
+   person installs.
+4. `tauri bundle` signs the app with the hardened runtime, has Apple notarize
+   it, staples the ticket, and builds and signs the `.dmg`.
+5. `notarize-dmg`: the `.dmg` is notarized and stapled too. The bundler does
+   not do that. The wait for Apple ends after 45 minutes with the submission id.
+6. `check` mounts the finished `.dmg` and fails the build unless
+   `codesign --verify --deep --strict` passes; every program inside is for the
+   right processor, signed with our certificate, hardened and timestamped; the
+   server has its entitlements; `stapler validate` passes for the app and the
+   `.dmg`; and `spctl` answers `accepted`, `source=Notarized Developer ID`.
+
+A Mac job may take 120 minutes, because it waits for Apple twice.
+
+To try a signed build before a release (artifacts only, nothing is published):
+
+```bash
+gh workflow run desktop.yml --ref <branch> -f targets=macos-arm64,macos-x64 -f mac_try=true
+```
+
+`mac_try` runs `desktop/macos/try.sh` on the build machine: the last release
+is installed and runs a session, then the new `.dmg` replaces it the way a
+download does (quarantine mark, copy to /Applications, opened by Launch
+Services), and it must keep the sign-in and the session and run a new one.
+Screenshots, what macOS asked and the server log are in the `mac-try-*`
+artifacts. The engine in those sessions is a stand-in for the Claude Code CLI,
+which needs a person's account. `mac_test_cert=true` signs with a self-signed
+certificate made on the spot, to run steps 2, 3, 4 and 6 without the secrets;
+Apple does not know it, so the download must be blocked, and the trial fails if
+it is not.
+
+What has run, on both processors (2026-12-31), with the test certificate
+(runs 52968987131 and 52972406791):
+
+- Steps 1 to 3, the signing in step 4, and step 6 without its timestamp and
+  notarization lines.
+- macOS blocked the quarantined download ("Arigami" Not Opened).
+- Without the quarantine mark the signed, hardened app started over the last
+  release, kept the sign-in, the session and every file in
+  `~/.arigami-desktop`, and ran a new session.
+- The arm64 file built on the Intel Mac (the retry path) passed the same check,
+  at the second attempt: the first stopped while the bundler made the `.dmg`
+  (`hdiutil: couldn't eject … Resource busy`), which is the runner, not signing.
+
+And without any certificate (run 52971063926): all four platforms build as
+before, and the trial gives the same results for the ad-hoc Mac app.
+
+What has never run, because it needs the real certificate: opening a `.p12`
+from Apple, the timestamp on the app (codesign adds one by itself only for a
+Developer ID certificate), both notarizations, both staples, Gatekeeper's
+answer, and the first-open question on a notarized download. The first signed
+trial shows them.
+
+**Permissions after the first signed version.** macOS remembers a permission
+(microphone, files in Documents, control of another app) by the app's
+designated requirement. For an ad-hoc build that is the hash of the program
+(`cdhash H"…"`), a new one in every version. For a Developer ID build it is the
+identifier `io.arigami.desktop` and the team of the certificate, the same in
+every version. So the update from an unsigned to a signed version can ask once
+more for what was granted before, and later updates do not. `check` prints the
+requirement. The trial needed no permission, so the questions themselves were
+not seen: only a Mac that has granted some shows them.
+
+**Windows**: the `.pfx` is imported into the runner's user store, the sidecar
 `.exe` is signed with `signtool`, and the bundler signs the app + `.msi`/`.exe`
 via `bundle.windows.certificateThumbprint` (passed as `--config`, timestamped
-at DigiCert). Both paths are untested — nobody has the certificates yet — so
-expect the first signed run to need a look.
+at DigiCert). Untested: nobody has that certificate yet.
 
 Without the secrets the Mac app has an ad-hoc signature (`signingIdentity: "-"`
 in `tauri.conf.json`, and `desktop/build.sh` for the server file). It proves
@@ -679,8 +745,8 @@ first launch:
 
 The app does not update itself. Settings → Host shows a newer version with a
 link to the installer of the same kind that is installed. On a Mac: open the
-new `.dmg`, quit Arigami, drag the app to Applications and choose Replace. The
-new copy is not signed by Apple either, so macOS can ask for **Open Anyway** again.
+new `.dmg`, quit Arigami, drag the app to Applications and choose Replace. As
+long as the releases are unsigned, macOS can ask for **Open Anyway** again.
 
 Conversations, accounts and work folders are in `~/.arigami-desktop`
 (`%USERPROFILE%\.arigami-desktop` on Windows), and an update keeps them. An
@@ -992,13 +1058,11 @@ dialog.
   (there is a window manager on `:99` after all, and `wmctrl`/`xdotool` are
   installed): the main window hides, an extra `machine-N` window closes for
   real, and closing the last window on "this computer" stops the sidecar.
-- **macOS code signing of the nested sidecar binary is wired, not proven.**
-  For a local/dev `cargo tauri build` it is a non-issue. For Developer ID
-  signing + notarization, an unsigned Mach-O inside `Resources/` fails
-  notarization, so `.github/workflows/desktop.yml`'s "sign the sidecar" step
-  codesigns it (hardened runtime + Bun's JIT entitlements) before the bundler
-  signs the `.app` — see "Signing" above. That step has never run for real:
-  no certificate exists yet.
+- **macOS signing is proven up to Apple's door.** With a throwaway certificate
+  both `.dmg`s were signed, checked, installed over the last release and run
+  under the hardened runtime, the sidecar inside `Resources/` included. What
+  needs the real certificate has never run: notarization, stapling and
+  Gatekeeper's answer. See "Signing" above.
 - **Orphaned sidecars on quit — fixed, in two layers.** `quit_now()` only
   ever covered the app's *own* exits (the menu item, the tray, a signal
   through `ctrlc`). macOS's Dock → Quit and anything else that leaves through
