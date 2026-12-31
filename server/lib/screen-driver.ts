@@ -124,6 +124,16 @@ export function pickDriver(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
   return x11Driver();
 }
 
+/**
+ * Can this host show a session's screen at all: live, as a screenshot, handed over? `cfg.screen.enabled` answers for
+ * the virtual desktop (Xvfb + x11vnc), which macOS and Windows do not have: it is off there by default, and written so
+ * into their config.json. The browser needs none of it, so there the view is on unless ARIGAMI_SCREEN_ENABLED=0. With
+ * the switch alone deciding, a browser that runs hidden would be seen nowhere.
+ */
+export function screenViewOn(env: NodeJS.ProcessEnv = process.env, driverId: ScreenDriver['id'] = pickDriver(env).id): boolean {
+  return !!cfg.screen?.enabled || (driverId === 'native-window' && env.ARIGAMI_SCREEN_ENABLED !== '0');
+}
+
 // Lazy import + singleton: screen-driver-x11.ts pulls in desktops.ts/vnc.ts,
 // which have their own module-level state (the `alive`/`pending` maps) —
 // keeping construction behind a function (rather than constructing at
@@ -133,6 +143,7 @@ import { createX11Driver } from './screen-driver-x11.js';
 import { createNativeDriver } from './screen-driver-native.js';
 import { createWinVncDriver } from './screen-driver-winvnc.js';
 import { isCompiledBinary } from './resource-root.js';
+import { cfg } from './config.js';
 let _x11: ScreenDriver | null = null;
 function x11Driver(): ScreenDriver {
   if (!_x11) _x11 = createX11Driver();

@@ -37,7 +37,7 @@ import { webhooks, isInboundWebhookPath, CUSTOM_ID_RE } from './webhooks.js';
 // ScreenDriver interface — see server/lib/screen-driver.ts. Every per-session
 // desktop operation below goes through pickDriver() instead.
 import * as desktops from './lib/desktops.js';
-import { pickDriver } from './lib/screen-driver.js';
+import { pickDriver, screenViewOn } from './lib/screen-driver.js';
 import * as chrome from './lib/chrome.js';
 import * as reap from './reap.js';
 import * as ticketProvision from './ticket-provision.js';
@@ -4881,7 +4881,7 @@ export async function handle(
     }
     if (p === '/__mcp/screen-request' && m === 'POST') {
       // S1: no desktop → the tool asks instead of failing.
-      if (!cfg.screen?.enabled) return json(res, caps.needsSetup('desktop', 'drive a browser / hand you the screen'));
+      if (!screenViewOn()) return json(res, caps.needsSetup('desktop', 'drive a browser / hand you the screen'));
       const body = (await readBody(req)) as any;
       if (!bindsCaller(req, res, body)) return;
       return await handleScreenRequest(res, body);
@@ -8985,7 +8985,7 @@ export async function handle(
     if (sub === 'screenshot' && m === 'POST') {
       const body = (await readBody(req)) as any;
       const caption = body.caption ? String(body.caption).slice(0, 300) : undefined;
-      if (!cfg.screen?.enabled) return json(res, { ok: false, error: 'screen share disabled', ...caps.needsSetup('desktop', 'take a screenshot') });
+      if (!screenViewOn()) return json(res, { ok: false, error: 'screen share disabled', ...caps.needsSetup('desktop', 'take a screenshot') });
       try {
         const r = await screens.takeScreenshot(id, { caption });
         // Same screen as the previous screenshot → no new card (T9); the

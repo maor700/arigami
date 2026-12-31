@@ -41,6 +41,8 @@ try {
   out.args = (await pickDriver().browserLaunch(id)).extraArgs;
   const { screenshot, ...opened } = await actions.open(id, `${base}/one`);
   out.opened = opened;
+  out.shot = !!screenshot;
+  out.desktopOn = (await import('../server/lib/config.js')).cfg.screen.enabled;
   out.state = chrome.browserState(id);
 
   const ws = new WebSocket(`${base.replace('http', 'ws')}/__screencast?session=${id}`);

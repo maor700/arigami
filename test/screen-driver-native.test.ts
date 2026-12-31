@@ -85,6 +85,17 @@ test('native driver: browserLaunch STRIPS an ambient DISPLAY/XAUTHORITY/WAYLAND_
   expect(out.setting).toBe(false);
 });
 
+test('a session\'s browser can be seen where there is no virtual desktop, unless the screen is turned off outright', () => {
+  const dir = tmpDir('arigami-view-');
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ screen: { enabled: false } }));
+  const out = inChild(
+    "const {screenViewOn}=await import('./server/lib/screen-driver.ts');" +
+    "emit({mac: screenViewOn({},'native-window'), off: screenViewOn({ARIGAMI_SCREEN_ENABLED:'0'},'native-window'), linux: screenViewOn({},'x11')});",
+    { ARIGAMI_DIR: dir, ARIGAMI_SCREEN_ENABLED: undefined as any }
+  );
+  expect(out).toEqual({ mac: true, off: false, linux: false });
+});
+
 test('native driver: peek/childEnv/viewer carry no per-session display state', () => {
   const out = inChild(
     "const {createNativeDriver}=await import('./server/lib/screen-driver-native.ts');" +

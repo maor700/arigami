@@ -12,6 +12,7 @@ import net from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import { cfg } from './state.js';
 import { screenTarget, ensureDesktop } from './lib/desktops.js';
+import { screenViewOn } from './lib/screen-driver.js';
 
 // noVNC's RFB class opens the socket with `new WebSocket(url, ['binary'])`
 // and expects the server to select that subprotocol back — without it some
@@ -96,7 +97,7 @@ wss.on('connection', (ws: WebSocket, req: any) => {
 });
 
 export function handleUpgrade(req: any, socket: any, head: Buffer): void {
-  if (!cfg.screen?.enabled) {
+  if (!screenViewOn()) {
     socket.destroy();
     return;
   }

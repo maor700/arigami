@@ -1,6 +1,7 @@
 // A session's browser on the owner's own computer runs with no window: the picture follows its front tab, the owner
 // drives it, boxes nobody can see are answered, and the idle closer still sees that nobody uses it.
 import { test, expect } from 'bun:test';
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from './_tmp.js';
@@ -23,9 +24,11 @@ test('the address line takes web addresses only', () => {
 
 test.skipIf(!chrome)('a hidden browser, end to end', () => {
   const dir = tmpDir('arigami-hb-');
+  // As on macOS and Windows: no virtual desktop, and config.json says so.
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ screen: { enabled: false } }));
   const r = spawnSync(process.execPath, [path.join(import.meta.dir, '_hidden-browser.ts')], {
     cwd: path.join(import.meta.dir, '..'),
-    env: { ...process.env, ARIGAMI_DIR: dir, ARIGAMI_PORT: '', ARIGAMI_WA_AUTOSTART: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SCREEN_ENABLED: '1', ARIGAMI_SCREEN_DRIVER: 'native-window', ARIGAMI_BROWSER_IDLE_MS: '2500', CHROME_BIN: chrome!, CHROME_NO_SANDBOX: '1', TMPDIR: '/tmp' },
+    env: { ...process.env, ARIGAMI_DIR: dir, ARIGAMI_PORT: '', ARIGAMI_WA_AUTOSTART: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa'), ARIGAMI_SCREEN_ENABLED: undefined, ARIGAMI_SCREEN_DRIVER: 'native-window', ARIGAMI_BROWSER_IDLE_MS: '2500', CHROME_BIN: chrome!, CHROME_NO_SANDBOX: '1', TMPDIR: '/tmp' },
     encoding: 'utf8',
     timeout: 80_000,
   });
@@ -34,6 +37,8 @@ test.skipIf(!chrome)('a hidden browser, end to end', () => {
   const o = JSON.parse(line.slice(7));
   if (process.env.SHOW) console.log(JSON.stringify(o, null, 1));
   expect(o.error).toBeUndefined();
+  expect(o.desktopOn).toBe(false);
+  expect(o.shot).toBe(true);
   expect(o.args).toContain('--headless=new');
   expect(o.opened).toMatchObject({ ok: true, hidden: true });
   expect(o.state).toMatchObject({ open: true, hidden: true, windowed: false });

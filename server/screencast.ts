@@ -59,8 +59,8 @@
 // visible consumer send input), and the real gate is the auth check that runs
 // before the upgrade is dispatched.
 import { WebSocketServer, WebSocket } from 'ws';
-import { cfg } from './state.js';
 import { frontPage, type ChromeTab } from './lib/chrome-cdp.js';
+import { screenViewOn } from './lib/screen-driver.js';
 import { addHostClient, browserState, touch } from './lib/chrome.js';
 
 const wss = new WebSocketServer({ noServer: true });
@@ -333,7 +333,7 @@ wss.on('connection', (ws: WebSocket, req: any) => {
 });
 
 export function handleUpgrade(req: any, socket: any, head: Buffer): void {
-  if (!cfg.screen?.enabled) {
+  if (!screenViewOn()) {
     socket.destroy();
     return;
   }

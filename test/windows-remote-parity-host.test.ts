@@ -84,6 +84,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${port}`;
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ screen: { enabled: false } }));
   const stub = path.join(dir, 'claude-stub.sh');
   fs.writeFileSync(stub, '#!/bin/sh\nexec sleep 3600\n', { mode: 0o755 });
   host = spawn('bun', ['server/index.ts'], {
@@ -98,7 +99,7 @@ beforeAll(async () => {
       // ARIGAMI_BIND=0.0.0.0 (the real host binds wide), and an unauthenticated
       // host refuses to start on anything but loopback.
       ARIGAMI_BIND: '127.0.0.1',
-      ARIGAMI_SCREEN_ENABLED: '1',
+      ARIGAMI_SCREEN_ENABLED: undefined, // as on a real Mac or Windows: config.json below turns the virtual desktop off
       ARIGAMI_SCREEN_DRIVER: 'native-window', // ← the whole point of this file
       ARIGAMI_GLOBAL_DESKTOP: '0', // never touch the real :99 from a test
       ARIGAMI_CLAUDE_BIN: stub,
@@ -141,6 +142,17 @@ test('screen/status declares the transport, so the cockpit stops assuming RFB on
   // …and it is honest that the reach is the browser window, not the desktop.
   expect(st.viewer.scope).toBe('browser');
 });
+
+test('request_screen opens its card there too: the owner answers it on the live view, with no virtual desktop', async () => {
+  const sid = await newSession();
+  const ask = httpJson(`${base}/__mcp/screen-request`, { method: 'POST', body: { session_id: sid, prompt: 'solve the captcha' } }).catch(() => null);
+  const s = await until(async () => {
+    const r = (await httpJson(`${base}/__api/sessions/${sid}`)).json;
+    return (r?.session || r)?.claude?.screenRequest ? r : null;
+  }, 10000);
+  expect((s.session || s).claude.screenRequest.requestId).toBeTruthy();
+  void ask;
+}, 20000);
 
 test('screen/status without a session: still names the driver, and offers no control it cannot deliver', async () => {
   const st = (await httpJson(`${base}/__api/screen/status`)).json;
