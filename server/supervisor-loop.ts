@@ -13,6 +13,7 @@
 //      the "waiting for you" queue
 //
 // The loop never restarts the host and never touches anything outside a session.
+import { askToSignIn } from './engine-signin.js';
 import {
   cfg,
   getSession,
@@ -343,12 +344,12 @@ async function run(s: Session, d: Decision): Promise<void> {
     }
     case 'refresh-auth': {
       if (s.engine === 'codex') {
-        receipt(id, '⤷ Codex is not signed in (or its login expired) — reconnect it in Settings › Connections › Accounts (Codex)');
+        await askToSignIn(id);
         incident(id, d, 'skipped', { engine: 'codex' });
         return;
       }
       if (s.engine === 'gemini') {
-        receipt(id, '⤷ Gemini is not signed in (or its login expired) — run `agy` once on the host and log in with Google');
+        await askToSignIn(id);
         incident(id, d, 'skipped', { engine: 'gemini' });
         return;
       }

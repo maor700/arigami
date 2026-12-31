@@ -1,6 +1,7 @@
 // Codex over `codex app-server`: one long-lived JSON-RPC process per session (docs/ENGINES.md). server/codex.ts (exec) stays as the fallback.
 // Verified against codex-cli 0.153.4; raw runs in test/fixtures/codex-app/.
 
+import { codexSignedOut } from './engine-signin.js';
 import { HOME } from './lib/platform.js';
 import { cfg, getSession, setClaude, untildify } from './state.js';
 import { broadcast } from './bus.js';
@@ -28,6 +29,7 @@ import {
   textOfContent,
   reapGivenUpHostTool,
   onLimitText,
+  onSignedOutText,
   onTurnEnd,
 } from './codex.js';
 import { appendChat, describeAttachment, noteMcpResult, noteMcpStartup, updateUsage, noteTurnUsage, recordTurn, ensureRunning, notePoint, startOver } from './claude.js';
@@ -642,7 +644,7 @@ function onTurnCompleted(id: string, st: AppState, turn: any): void {
   setClaude(id, { state: 'idle' });
   if (status === 'failed') {
     const text = String(turn?.error?.message || 'codex turn failed');
-    if (!st.errs.has(text)) {
+    if (!onSignedOutText(id, turn?.error?.codexErrorInfo === 'unauthorized' ? `401 ${text}` : text) && !st.errs.has(text)) {
       st.errs.add(text);
       appendChat(id, { kind: 'error', text, isError: true });
     }
@@ -742,7 +744,7 @@ function appHandleEvent(id: string, raw: unknown): void {
         console.warn(`[codex-app] ${id}: ${msg} (retrying)`);
         break;
       }
-      if (st.errs.has(msg)) break;
+      if (st.errs.has(msg) || codexSignedOut(msg)) break; // the failed turn that follows opens the sign-in card
       st.errs.add(msg);
       appendChat(id, { kind: 'error', text: msg, isError: true });
       break;

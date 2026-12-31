@@ -87,12 +87,14 @@ test('an engine that does not take the token is restarted once, and the chat doe
   expect(out.chat.join('\n')).toContain('restarted the session with the current token');
 }, 30_000);
 
-test('when the refresh itself fails, the human is told', () => {
-  const out = run("refuse=true;const id=open();valid('nobody');cl.sendMessage(id,'one');await until(()=>chat(id).some((t)=>/re-authenticate/.test(t||'')));emit(chat(id).join('\\n'))");
-  expect(out).toContain('token refresh failed');
+const ASKED = "await until(()=>st.getSession(id).claude.setupRequest);const card=cl.getChat(id,0).find((e)=>e.kind==='setup');emit({capability:card.capability,label:card.signIn.label,renewable:card.signIn.renewable,errors:cl.getChat(id,0).filter((e)=>e.kind==='error').length})";
+
+test('when the refresh itself fails, the chat asks for a new sign-in', () => {
+  const out = run("refuse=true;const id=open();valid('nobody');cl.sendMessage(id,'one');" + ASKED);
+  expect(out).toEqual({ capability: 'claude', label: 'main', renewable: true, errors: 0 });
 }, 30_000);
 
-test('an account that cannot be refreshed still shows the error of the engine', () => {
-  const out = run("ac.removeAccount(main);const fixed=ac.addTokenAccount({label:'fixed',token:'sk-ant-oat01-fixed-1',trusted:true}).id;ac.setActive(fixed);const id=open();valid('nobody');cl.sendMessage(id,'one');await until(()=>chat(id).some((t)=>/OAuth token revoked/.test(t||'')));emit(true)");
-  expect(out).toBe(true);
+test('an account that cannot be refreshed asks for a new sign-in too', () => {
+  const out = run("ac.removeAccount(main);const fixed=ac.addTokenAccount({label:'fixed',token:'sk-ant-oat01-fixed-1',trusted:true}).id;ac.setActive(fixed);const id=open();valid('nobody');cl.sendMessage(id,'one');" + ASKED);
+  expect(out).toEqual({ capability: 'claude', label: 'fixed', renewable: true, errors: 0 });
 }, 30_000);

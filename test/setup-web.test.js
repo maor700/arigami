@@ -13,7 +13,7 @@ isolate(); // restore globalThis/process.env after this file (bun test shares th
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const web = (p) => path.join(ROOT, 'web/src', p);
 
-let React, render, i18n, prefs, setup, SetupCard, derivePhase, defaultMode, store, registry;
+let React, render, i18n, prefs, setup, SetupCard, EngineConnect, derivePhase, defaultMode, store, registry;
 
 beforeAll(async () => {
   const mem = new Map();
@@ -39,6 +39,7 @@ beforeAll(async () => {
   prefs = await import(web('lib/prefs.js'));
   setup = await import(web('components/setup/index.js'));
   registry = await import(web('components/setup/registry.js'));
+  ({ default: EngineConnect } = await import(web('components/setup/EngineConnect.jsx')));
   ({ default: SetupCard, derivePhase, defaultMode } = await import(web('components/setup/SetupCard.jsx')));
   store = await import(web('lib/store.js'));
 });
@@ -234,4 +235,28 @@ test('WhatsApp QR shows install and startup failures instead of a silent retry b
     expect(failed).toContain('crash-loop');
     expect(failed).not.toContain('setup.qr.');
   }
+});
+
+test('the sign-in card of the session\'s own engine: an expired sign-in shows only that engine, also while the host counts it as connected', () => {
+  prefs.setPrefs({ language: 'en' });
+  const signIn = { engine: 'claude', accountId: 'acc_1', label: 'main', renewable: true };
+  const card = (event) => render(h(SetupCard, { sessionId: 's1', event: { kind: 'setup', requestId: 'r9', capability: 'claude', why: '', mode: 'manual', state: 'pending', autoCapable: true, identity: { email: 'user@example.test' }, ...event } }));
+  const expired = card({ signIn, detail: 'OAuth token revoked' });
+  expect(expired).toContain('Your Claude sign-in expired');
+  expect(expired).toContain('continues from your last message');
+  expect(expired).toContain('OAuth token revoked');
+  expect(expired.match(/data-engine="/g)).toHaveLength(1);
+  expect(expired).not.toContain('role="radiogroup"'); // no agent can run the automatic way while its engine is signed out
+  const missing = card({ signIn: { ...signIn, accountId: null, renewable: false } });
+  expect(missing).toContain('Connect Claude to continue');
+  expect(missing.match(/data-engine="/g)).toHaveLength(3); // nothing is known to be connected: any engine is a start
+  expect(card({ signIn, state: 'skipped' })).toContain('Your next message asks again');
+});
+
+test('EngineConnect: a session that needs its own engine gets only that one when another is connected, and an expired one is not green', () => {
+  const [on, off] = [{ ok: true, data: { cli: true } }, { ok: false, data: { cli: true } }];
+  const html = render(h(EngineConnect, { engines: { claude: off, codex: on, gemini: off }, needs: 'claude' }));
+  expect(html.match(/data-engine="[a-z]+"/g)).toEqual(['data-engine="claude"']);
+  expect(html).not.toContain('optional');
+  expect(render(h(EngineConnect, { engines: { claude: on }, only: 'claude', renew: { accountId: 'acc_1', renewable: true } }))).toContain('data-connected="false"');
 });

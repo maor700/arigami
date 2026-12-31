@@ -40,7 +40,7 @@ export class SwitchRefused extends Error {
 export function notNow(s: Session): SwitchRefused | null {
   const c = s.claude;
   if (s.switchingEngine) return new SwitchRefused('switching', 'the session is already switching its engine');
-  if (s.action || s.credentialRequest || c.screenRequest || c.setupRequest || c.state === 'awaiting-input')
+  if (s.action || s.credentialRequest || c.screenRequest || (c.setupRequest && !c.setupRequest.signIn) || c.state === 'awaiting-input')
     return new SwitchRefused('waiting', 'a card in this session waits for the owner: answer it first');
   if (c.state !== 'idle' && c.state !== 'dead') return new SwitchRefused('working', 'the agent is working: wait for the end of the turn or stop it');
   return null;
@@ -232,6 +232,7 @@ async function moveTo(s: Session, to: EngineId, model: string | null): Promise<S
     fromEffort: before.claude.effort || null,
     fromTokens,
   });
+  import('./api.js').then((a) => a.closeSignInCard(id, 'skipped')).catch(() => {});
   if (summary && !summary.ok) claude.appendChat(id, { kind: 'system', text: `⤷ ${nameOf(to)} could not write a summary. It got the list of your messages instead.` });
   if (!shape) return s;
 

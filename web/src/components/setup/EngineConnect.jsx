@@ -17,6 +17,7 @@ import * as setupApi from '../../lib/setup-api.js';
 import OAuthCodeStep from './OAuthCodeStep.jsx';
 import { BTN, BTN2, ErrorBox, Spinner } from './shared.jsx';
 import { Badge } from '../ui/badge.jsx';
+import { cn } from '../../lib/utils.js';
 import { faCheck, faRotateRight } from '@fortawesome/free-solid-svg-icons';
 
 export const ENGINE_SPECS = [
@@ -76,10 +77,10 @@ function InstallStep({ spec, onChanged }) {
   );
 }
 
-function EngineCard({ spec, cap, others, sessionId, owner, onChanged, onDone }) {
+function EngineCard({ spec, cap, others, renew, sessionId, owner, onChanged, onDone }) {
   const t = useT();
   const [phase, setPhase] = useState('idle'); // idle | waiting | error — from the OAuth step
-  const ok = !!cap?.ok;
+  const ok = !!cap?.ok && !renew; // the host still counts an expired sign-in as connected
   const cli = cap?.data?.cli !== false || !!cap?.data?.autoInstall;
   const step = ok ? 4 : phase === 'waiting' ? 2 : phase === 'error' ? 1 : 1;
     return (
@@ -114,6 +115,7 @@ function EngineCard({ spec, cap, others, sessionId, owner, onChanged, onDone }) 
                 manual={{ kind: 'oauth', flow: spec.flow, token: spec.token !== false }}
                 sessionId={sessionId}
                 owner={owner}
+                accountId={renew?.renewable ? renew.accountId : undefined}
                 signInLabel={t(`setup.engine.${spec.id}.connect`)}
                 neutral
                 onPhase={setPhase}
@@ -132,8 +134,9 @@ function EngineCard({ spec, cap, others, sessionId, owner, onChanged, onDone }) 
  * Every engine, side by side. `engines` ({claude, codex, gemini}: {ok, data:{cli}}) may be
  * passed in (the Setup screen already holds them); otherwise this polls the host
  * itself, so a sign-in that finishes in another window turns the card green.
+ * `only` = one engine. `needs` = the engine of the session that asks. `renew` = the account whose sign-in stopped working: {accountId, renewable}.
  */
-export default function EngineConnect({ engines: given, onChanged, onDone, sessionId, owner, intro = true }) {
+export default function EngineConnect({ engines: given, onChanged, onDone, sessionId, owner, intro = true, only, needs, renew }) {
   const t = useT();
   const [own, setOwn] = useState(null);
   const poll = !given;
@@ -152,16 +155,21 @@ export default function EngineConnect({ engines: given, onChanged, onDone, sessi
   changedRef.current = onChanged;
   const changed = useCallback(() => { if (poll) refresh(); changedRef.current?.(); }, [poll, refresh]);
   const engines = given || own;
+  const others = (id) => ENGINE_SPECS.filter((o) => o.id !== id && engines?.[o.id]?.ok).map((o) => o.name).join(', ');
+  // A session that needs its own engine gets no choice, unless this is the first engine on this host.
+  const single = only || (needs && others(needs) ? needs : null);
+  const specs = single ? ENGINE_SPECS.filter((e) => e.id === single) : ENGINE_SPECS;
   return (
     <div>
-      {intro && <p className="mb-3 text-sm leading-relaxed text-fgdim">{t('setup.engine.intro')}</p>}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {ENGINE_SPECS.map((spec) => (
+      {intro && !single && <p className="mb-3 text-sm leading-relaxed text-fgdim">{t('setup.engine.intro')}</p>}
+      <div className={cn('grid gap-3', !single && 'sm:grid-cols-2 xl:grid-cols-3')}>
+        {specs.map((spec) => (
           <EngineCard
             key={spec.id}
             spec={spec}
             cap={engines?.[spec.id]}
-            others={ENGINE_SPECS.filter((o) => o.id !== spec.id && engines?.[o.id]?.ok).map((o) => o.name).join(', ')}
+            renew={renew}
+            others={!single && others(spec.id)}
             sessionId={sessionId}
             owner={owner}
             onChanged={changed}

@@ -25,6 +25,7 @@ import { cfg, CHAT_DIR, getSession, patchSession, setClaude, setBg, listSessions
 import { broadcast } from './bus.js';
 import { chatChanged } from './chat-index.js';
 import { expirePendingPermissions, expirePendingScreenRequests, detachPendingSetupRequests } from './api.js';
+import { askToSignIn } from './engine-signin.js';
 import { tokenForSession, quarantine, nextAvailable, getActiveId, getAccount, setActive, resolveRefreshToken, onTokenRotated, claudeBaseEnv, claudeAuthEnv } from './accounts.js';
 import { refreshOne } from './oauth-login.js';
 import { getMemoryBootstrap } from './memory.js';
@@ -613,6 +614,7 @@ export function appendChat(id, ev) {
     if (getSession(id)?.claude?.startsFrom) setClaude(id, { startsFrom: null });
   }
   noteRewind(t.rewinds, ev);
+  if (ev.kind === 'result' && !ev.isError && getSession(id)?.claude?.setupRequest?.signIn) import('./api.js').then((a) => a.closeSignInCard(id, 'done')).catch(() => {});
   const line = JSON.stringify(ev) + '\n';
   t.events.push(ev);
   t.sizes.push(line.length);
@@ -2097,17 +2099,10 @@ export function storedTokenIsNewer({ childSig, storedToken, expiresAt, now = Dat
   return stillGood && tokenSig(storedToken) !== childSig;
 }
 
-/** True when tryAuthRecover restarts the session and replays the turn, so the CLI's error is not for the human. */
+/** True when tryAuthRecover answers the failure, with a restart or a sign-in card, so the CLI's error is not for the human. */
 function authRecoverable(id, text) {
   if (!AUTH_RE.test(text) || authRecovering.has(id) || isCodexSession(id) || isGeminiSession(id)) return false;
-  return !!resolveRefreshToken(getSession(id)?.claude?.accountId || getActiveId());
-}
-
-async function openClaudeSetupCard(id, why) {
-  const [api, caps] = await Promise.all([import('./api.js'), import('./capabilities.js')]);
-  const cap = caps.getCapability('claude');
-  if (!cap) return;
-  api.openSetupCard(id, cap, why, 'manual', 'not signed in');
+  return !!(getSession(id)?.claude?.accountId || getActiveId());
 }
 
 /**
@@ -2142,9 +2137,7 @@ async function tryAuthRecover(id, text) {
     return;
   }
   if (!resolveRefreshToken(accountId)) {
-    // Nothing to refresh: open the Connect-Claude card right here in the chat
-    // (paste the code / a token) instead of a dead-end error.
-    openClaudeSetupCard(id, '').catch(() => {}); // no reason line: the card itself says what to do, in the UI language
+    askToSignIn(id, { text }).catch(() => {});
     return;
   }
   authRecovering.add(id);
@@ -2167,7 +2160,7 @@ async function tryAuthRecover(id, text) {
     }
     const ok = await refreshOne(accountId);
     if (!ok) {
-      appendChat(id, { kind: 'error', text: 'Authentication error — token refresh failed. Please re-authenticate this account.' });
+      askToSignIn(id, { text }).catch(() => {});
       recordIncident(id, 'refresh-auth', { accountId }, 'failed', 'token expired');
       return;
     }
@@ -2880,11 +2873,29 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
       return true;
     }
   }
-  const p = ensureRunning(id); // respawns with --resume after an exit
+  let p;
+  try {
+    p = ensureRunning(id); // respawns with --resume after an exit
+  } catch (e) {
+    if (!e.signedOut) throw e;
+    if (!hidden) appendUserMessage(id, text, isSaved ? attachments : saveAttachments(id, attachments), { label });
+    askToSignIn(id).catch(() => {}); // the message is sent after the sign-in
+    return true;
+  }
   const saved = isSaved ? attachments : saveAttachments(id, attachments);
   if (!p.told) tellMissed(p);
   const point = at || (p.preamble ? null : pointOf(id)); // what stands in front of the message is not in the conversation before it
-  const said = hidden ? null : appendChat(id, {
+  const said = hidden ? null : appendUserMessage(id, text, saved, { label, point });
+  setClaude(id, { state: 'working' });
+  pickEngine(getSession(id)).writeMessage(p, { text: composeTurnText(p, text), attachments: saved });
+  p.sent.push(text);
+  if (!p.spoke) p.sentFiles.push(saved);
+  if (said) p.firstSeq ??= said.seq;
+  return true;
+}
+
+function appendUserMessage(id, text, saved, { label = '', point = null } = {}) {
+  return appendChat(id, {
     kind: 'user',
     text,
     ...(label && label !== text ? { label } : {}),
@@ -2913,12 +2924,6 @@ export function sendMessage(id, text, attachments = [], { system = false, admitt
         }
       : {}),
   });
-  setClaude(id, { state: 'working' });
-  pickEngine(getSession(id)).writeMessage(p, { text: composeTurnText(p, text), attachments: saved });
-  p.sent.push(text);
-  if (!p.spoke) p.sentFiles.push(saved);
-  if (said) p.firstSeq ??= said.seq;
-  return true;
 }
 
 // CHAT1: the old answerToolResult (a tool_result written onto stdin for an

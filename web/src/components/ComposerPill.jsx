@@ -97,7 +97,8 @@ export default function ComposerPill({ session }) {
     window.addEventListener('arigami:open-composer-pill', onOpen);
     return () => { un(); window.removeEventListener('arigami:open-composer-pill', onOpen); };
   }, []);
-  const engines = useEngineChoices(session, open);
+  const [connects, setConnects] = useState(0); // an engine that was connected from this menu
+  const engines = useEngineChoices(session, open, connects);
   const claude = session.claude || {};
   const working = claude.state === 'working';
   const engine = engineLabel(session.engine);
@@ -176,7 +177,7 @@ export default function ComposerPill({ session }) {
         onCloseAutoFocus={(e) => { const el = triggerRef.current; if (el) { e.preventDefault(); el.focus(); } }}
       >
         {pending?.kind === 'engine' ? (
-          <EngineSwitchStep session={session} info={engines} engine={pending.value} onClose={() => { setPending(null); setOpen(false); }} />
+          <EngineSwitchStep session={session} info={engines} engine={pending.value} onConnected={() => setConnects((n) => n + 1)} onClose={() => { setPending(null); setOpen(false); }} />
         ) : pending ? (
           <div className="p-2" role="alertdialog" aria-label={t('rail.stopAndSwitch')}>
             <p className="text-sm text-foreground">

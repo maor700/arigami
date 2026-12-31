@@ -114,6 +114,8 @@ function SetupCardView({ props: { sessionId, event } }) {
   const title = capTitle(t, capability);
   // The engines are equal choices: the card for any one offers them all.
   const isEngine = ENGINE_CAP_IDS.includes(capFamily(capability));
+  const signIn = event.signIn || null; // the session's own engine lost its sign-in, so no agent waits on this card
+  const expired = !!signIn?.accountId;
   // A2: a card raised by a session born from an agent connects the AGENT (its
   // identity / Composio account) — say so, by the agent's name.
   const { agents } = useStore();
@@ -159,13 +161,13 @@ function SetupCardView({ props: { sessionId, event } }) {
   const termLabel = {
     done: t('setup.card.done', { name: engineDone ? capTitle(t, engineDone) : title }),
     failed: t('setup.card.failed', { name: title }),
-    skipped: t('setup.card.skipped', { name: title }),
+    skipped: t(signIn ? 'setup.signIn.skipped' : 'setup.card.skipped', { name: title }),
     timeout: t('setup.card.timeout', { name: title }),
   }[phase];
 
   // F6: one live status line the owner can trust instead of typing "connected" in chat.
   const waiting = phase === 'pending' || phase === 'failed';
-  const statusLine = waiting ? t('setup.card.waiting') : phase === 'auto' ? t('setup.card.connecting') : phase === 'done' ? t('setup.card.completed') : null;
+  const statusLine = waiting ? t(signIn ? 'setup.signIn.continues' : 'setup.card.waiting') : phase === 'auto' ? t('setup.card.connecting') : phase === 'done' ? t('setup.card.completed') : null;
 
   return (
     <CardFrame
@@ -173,7 +175,7 @@ function SetupCardView({ props: { sessionId, event } }) {
       live={!terminal}
       data-setup-phase={phase}
       className={waiting ? 'setup-waiting' : ''}
-      label={<>{isEngine ? t('setup.engine.cardTitle') : t('setup.card.needs', { name: title })}{event.why && event.why !== event.title ? <span className="font-normal"> — {event.why}</span> : null}</>}
+      label={<>{signIn ? t(expired ? 'setup.signIn.expired' : 'setup.signIn.missing', { name: title }) : isEngine ? t('setup.engine.cardTitle') : t('setup.card.needs', { name: title })}{event.why && event.why !== event.title ? <span className="font-normal"> — {event.why}</span> : null}</>}
       meta={ownerSlug && (
         <span data-setup-owner={event.owner} dir="auto" className="rounded-sm border border-[var(--term-accent-border)] px-1.5 text-xs text-[var(--term-accent-fg)]">
           {ownerAgent?.emoji ? `${ownerAgent.emoji} ` : ''}{t('setup.card.owner', { name: ownerAgent?.name || ownerSlug })}
@@ -247,7 +249,7 @@ function SetupCardView({ props: { sessionId, event } }) {
       )}
       {(phase === 'pending' || phase === 'failed') && capFamily(capability) !== 'mcp' && (
         <div className="mt-2.5 flex flex-col gap-2.5">
-          {autoCapable && (!isEngine || autoAllowed) && (
+          {autoCapable && !signIn && (!isEngine || autoAllowed) && (
             <ModeSwitch mode={mode} onChange={changeMode} autoAllowed={autoAllowed} identity={identity} />
           )}
           {mode === 'auto' && autoAllowed ? (
@@ -265,9 +267,15 @@ function SetupCardView({ props: { sessionId, event } }) {
               {/* the manual step components use the panel palette — give them a solid panel inside the dark card */}
               <div className="rounded-md border border-border bg-panel px-3 py-2.5 text-fg">
                 {isEngine
-                  ? <EngineConnect sessionId={sessionId} owner={event.owner} onDone={(engine, r) => manualDone({ ...r, engine })} />
+                  ? <EngineConnect sessionId={sessionId} owner={event.owner} only={expired ? capability : undefined} needs={signIn ? capability : undefined} renew={expired ? signIn : undefined} onDone={(engine, r) => manualDone({ ...r, engine })} />
                   : <Step {...stepProps} />}
               </div>
+              {expired && event.detail && (
+                <details className="text-xs text-[var(--term-accent-dim)]">
+                  <summary className="cursor-pointer coarse:min-h-11">{t('setup.signIn.reason')}</summary>
+                  <p dir="ltr" className="mt-1 break-words font-mono">{event.detail}</p>
+                </details>
+              )}
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <Btn variant="secondary" disabled={busy} onClick={notNow}>{t('setup.notNow')}</Btn>
               </div>
@@ -285,7 +293,7 @@ export const SetupCardDef = defineHostComponent({
   description: 'Host: request_setup — the agent needs a capability; the human connects it (auto / manual)',
   props: loose({
     sessionId: z.string(),
-    event: loose({ requestId: str, capability: str, why: str, title: str, state: str, mode: str, autoCapable: bool, identity: any, owner: str, manual: any, lines: any, detail: any, evidence: any, enabled: bool, have: any }),
+    event: loose({ requestId: str, capability: str, why: str, title: str, state: str, mode: str, autoCapable: bool, identity: any, owner: str, manual: any, lines: any, detail: any, evidence: any, enabled: bool, have: any, signIn: any }),
   }),
   component: SetupCardView,
 });

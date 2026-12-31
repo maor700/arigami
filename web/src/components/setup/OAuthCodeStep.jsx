@@ -27,8 +27,9 @@ import { faCheck, faArrowUpRightFromSquare } from '@fortawesome/free-solid-svg-i
 const POLL_MS = 2500;
 
 // `signInLabel` overrides the primary button's text (the engine cards say "Connect Claude" / "Connect Codex");
+// `accountId` = the account that this sign-in renews in place.
 // `onPhase('idle'|'waiting'|'error')` lets a wrapper highlight which numbered step the person is on.
-export default function OAuthCodeStep({ capability, manual = {}, onDone, onCancel, sessionId, owner, signInLabel, onPhase, neutral = false }) {
+export default function OAuthCodeStep({ capability, manual = {}, onDone, onCancel, sessionId, owner, accountId, signInLabel, onPhase, neutral = false }) {
   const own = owner ? { owner } : {}; // A2: an agent's OAuth account is keyed by its owner
   const t = useT();
   const flow = manual.flow || 'pkce';
@@ -92,7 +93,7 @@ export default function OAuthCodeStep({ capability, manual = {}, onDone, onCance
 
   const start = () =>
     run(async () => {
-      const r = await setupApi.connect(capability, { action: flow === 'device' ? 'device' : 'start', ...(sessionId ? { sessionId } : {}), ...own });
+      const r = await setupApi.connect(capability, { action: flow === 'device' ? 'device' : 'start', ...(sessionId ? { sessionId } : {}), ...(accountId ? { accountId } : {}), ...own });
       if (r?.state === 'error' || r?.device?.state === 'error') throw new Error(r.error || r.device?.error || 'could not start sign-in');
       const l = flow === 'device'
         ? { url: r?.device?.url || r?.url, code: r?.device?.code || r?.code, id: r?.id }

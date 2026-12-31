@@ -9,6 +9,10 @@ human is still required, and the security model. The server/UI half
 (capability registry, `request_setup`, the Setup card) is in the JIT-setup
 spec and `server/capabilities.ts`.
 
+**The session's own engine.** When Claude, Codex or Gemini has no working sign-in, no agent can ask, so the host opens
+the card itself (`server/engine-signin.ts`). An expired sign-in is renewed on the same account. After the sign-in, from the
+card or from any other screen, the session sends its last unanswered message again. This card does not time out.
+
 **Engine.** `mcp:<service>` grants are per engine: a codex session needs its own `codex mcp login`
 grant (the host runs it under `$ARIGAMI_DIR/codex-mcp`); `composio:*` works on both; claude.ai
 connectors are claude-only. See docs/ENGINES.md §4.

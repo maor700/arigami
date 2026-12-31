@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { supervise, killTree } from './lib/children.js';
 import { isWin } from './lib/platform.js';
 import { broadcast } from './bus.js';
-import { adoptLocalLogins, getActiveId } from './accounts.js';
+import { adoptLocalLogins, getActiveId, noteSignedIn } from './accounts.js';
 import { geminiTokenFile } from './lib/gemini-home.js';
 import { findAgy, agyAcpArgs, AGY_MISSING } from './lib/gemini-cli.js';
 
@@ -94,6 +94,7 @@ function finish(f: Flow): void {
     adoptLocalLogins();
     const id = getActiveId('gemini');
     f.account = id ? { id, provider: 'gemini' } : null;
+    if (id) noteSignedIn(id);
     if (id) import('./usage.js').then((m: any) => m.refreshAccount(id)).catch(() => {});
   } catch {}
   emit(f);

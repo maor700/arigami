@@ -3,6 +3,7 @@ import { test, expect, beforeAll, afterAll } from 'bun:test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { until } from './_engine-host.js';
 import { tmpDir } from './_tmp.js';
 import { startHost, stopHost } from './_host-port.ts';
 
@@ -29,7 +30,7 @@ beforeAll(async () => {
   const up = await startHost((port) => spawn('bun', ['--no-env-file', 'server/index.ts'], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, HOME: path.join(dir, 'home'), TMPDIR: process.env.TMPDIR || '/tmp', ARIGAMI_DIR: dir, ARIGAMI_PORT: String(port), ARIGAMI_AUTH: 'off', ARIGAMI_SCREEN_ENABLED: '0',
-      ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_CODEX_BIN: path.join(dir, 'no-codex'), ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') },
+      ARIGAMI_CLAUDE_BIN: stub, ARIGAMI_CODEX_BIN: path.join(dir, 'no-codex'), ARIGAMI_AGY_BIN: path.join(dir, 'no-agy'), ARIGAMI_SUPERVISOR: '0', ARIGAMI_BRIEF: '0', ARIGAMI_TELEMETRY: '0', ARIGAMI_WA_DATA_DIR: path.join(dir, 'wa') },
   }));
   host = up.host; base = `http://127.0.0.1:${up.port}`;
 }, 60_000);
@@ -64,9 +65,15 @@ test('a folder that is not a repo gives the reason and makes no session', async 
 });
 
 test('an engine that does not start keeps the first message in the chat, in front of the error', async () => {
-  const s = (await api('POST', '/sessions', { title: 'x', engine: 'codex', prompt: 'write the report', cwd: path.join(dir, 'plain') })).json;
+  const s = (await api('POST', '/sessions', { title: 'x', engine: 'gemini', prompt: 'write the report', cwd: path.join(dir, 'plain') })).json;
   const said = (await chat(s.id)).filter((e) => e.kind === 'user' || e.kind === 'error');
   expect(said.map((e) => [e.kind, e.kind === 'user' ? e.text : /failed to start/.test(e.text)])).toEqual([['user', 'write the report'], ['error', true]]);
+});
+
+test('an engine without a sign-in keeps the first message in the chat, in front of the sign-in card', async () => {
+  const s = (await api('POST', '/sessions', { title: 'x', engine: 'codex', prompt: 'write the report', cwd: path.join(dir, 'plain') })).json;
+  const said = await until('the card', async () => { const evs = await chat(s.id); return evs.some((e) => e.kind === 'setup') && evs; });
+  expect(said.map((e) => [e.kind, e.text || e.capability])).toEqual([['user', 'write the report'], ['setup', 'codex']]);
 });
 
 test("a card's answer shows the button's words, and the agent gets the value", async () => {

@@ -1,10 +1,11 @@
-// Says before the start that the picked engine is not connected, and where to connect it.
+// Says before the start that the picked engine is not connected, and connects it in place.
 import { useEffect, useState } from 'react';
 import { useT } from '../lib/i18n.js';
 import { engineLabel, resolveEngine } from '../lib/engines.js';
 import * as setupApi from '../lib/setup-api.js';
-import { enginesFrom } from './setup/EngineConnect.jsx';
+import EngineConnect, { enginesFrom } from './setup/EngineConnect.jsx';
 import { Button } from './ui/button.jsx';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from './ui/dialog.jsx';
 
 /** The setup state of each engine, or null while it is not known. A sign-in that ends in another window shows up by itself. */
 export function useEngines() {
@@ -26,6 +27,23 @@ export function engineProblem(engines, engine) {
   return cap.data?.cli === false ? 'missing' : 'signed-out';
 }
 
+/** A button that opens the engine's sign-in over the current screen. */
+export function ConnectEngine({ engine, onDone, ...button }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const id = resolveEngine(engine);
+  const title = t('rail.engine.connect', { engine: engineLabel(id) });
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild><Button size="sm" data-engine-connect={id} {...button}>{title}</Button></DialogTrigger>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
+        <EngineConnect only={id} intro={false} onDone={() => { setOpen(false); onDone?.(); }} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function EngineNotice({ engine, problem }) {
   const t = useT();
   if (!problem) return null;
@@ -36,7 +54,7 @@ export function EngineNotice({ engine, problem }) {
         <div className="text-sm font-medium text-fg">{t(`launcher.engine.${problem}`, { engine: name })}</div>
         <div className="text-xs leading-snug text-fgdim">{t('launcher.engine.keeps')}</div>
       </div>
-      <Button asChild variant="outline" size="sm"><a href="#/settings/connections/claude">{t('rail.engine.connect', { engine: name })}</a></Button>
+      <ConnectEngine engine={engine} variant="outline" />
     </div>
   );
 }

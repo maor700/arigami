@@ -13,6 +13,8 @@ const log = (o: Record<string, unknown>) => fs.appendFileSync(process.env.REPLAY
 const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + '\n');
 const after = (flag: string): string | null => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : null);
 const rename = (o: unknown, from: string, to: string) => JSON.parse(JSON.stringify(o).replaceAll(from, to));
+/** With `<log>.signed-out` the engine refuses every turn, as after an expired sign-in. */
+const signedOut = () => fs.existsSync(`${process.env.REPLAY_LOG}.signed-out`);
 interface Turn { text: string; points: string[] }
 const turnsFile = (id: string) => `${process.env.REPLAY_LOG}.${engine}-${id}`;
 const turnsOf = (id: string): Turn[] | null => { try { return JSON.parse(fs.readFileSync(turnsFile(id), 'utf8')); } catch { return null; } };
@@ -63,6 +65,11 @@ if (engine === 'claude') {
     onLine((j) => {
       if (j.type === 'control_request') return out({ type: 'control_response', response: { subtype: 'success', request_id: j.request_id, response: {} } });
       if (j.type !== 'user') return;
+      if (signedOut()) {
+        const result = 'Failed to authenticate: OAuth token revoked.';
+        out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: result }] } });
+        return out({ type: 'result', is_error: true, result, session_id: id });
+      }
       const turn = turnOf();
       const events = turn.map((e) => ({ ...rename(e, turn[0].session_id, id), ...(e.uuid ? { uuid: crypto.randomUUID() } : {}) }));
       const content: any[] = j.message.content;
@@ -97,6 +104,15 @@ if (engine === 'claude') {
       if (j.method === 'turn/start') {
         const turnId = crypto.randomUUID();
         const asTurn = (e: unknown) => rename(rename(e, recorded, id), reply(3).turn.id, turnId);
+        if (signedOut()) {
+          const error = { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized' };
+          answer(asTurn(reply(3)));
+          setTimeout(() => {
+            out({ method: 'error', params: { threadId: id, turnId, willRetry: false, error } });
+            out({ method: 'turn/completed', params: { threadId: id, turn: { id: turnId, items: [], status: 'failed', error } } });
+          }, 15);
+          return;
+        }
         hear(id, j.params.input.map((i: any) => i.text || '').join(''), [turnId], { images: j.params.input.filter((i: any) => i.type === 'localImage').length });
         answer(asTurn(reply(3)));
         setTimeout(() => { for (const e of rec.slice(at)) out(asTurn(e)); }, 15); // codex answers the request before the turn runs
@@ -123,6 +139,7 @@ if (engine === 'claude') {
         return answer({ ...opened.result, sessionId: id });
       }
       if (j.method === 'session/prompt') {
+        if (signedOut()) return out({ jsonrpc: '2.0', id: j.id, error: { code: -32000, message: 'request had invalid authentication credentials (UNAUTHENTICATED)' } });
         hear(id, j.params.prompt.map((b: any) => b.text || '').join(''), [], { images: j.params.prompt.filter((b: any) => b.type === 'image').length });
         for (const e of rec) {
           if (e.method === 'session/update') out(rename(e, recorded, id));
