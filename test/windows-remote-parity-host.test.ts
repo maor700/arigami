@@ -154,6 +154,19 @@ test('request_screen opens its card there too: the owner answers it on the live 
   void ask;
 }, 20000);
 
+test('nothing asks the owner to turn a desktop on: the browser needs no switch, and there is no other desktop here', async () => {
+  const sid = await newSession();
+  const cap = (await httpJson(`${base}/__api/setup/capabilities/desktop`)).json;
+  expect(cap.ok).toBe(true);
+  expect(cap.needs_setup).toBeUndefined();
+  expect((await httpJson(`${base}/__api/config`)).json.screen).toMatchObject({ enabled: false, view: true });
+  for (const op of ['desktop/screenshot', 'shared-desktop/acquire']) {
+    const r = (await httpJson(`${base}/__api/sessions/${sid}/${op}`, { method: 'POST', body: {} })).json;
+    expect(r.needs_setup).toBeUndefined();
+    expect(r.error).toContain('native-window'); // says what this host is, instead of a card that changes nothing
+  }
+}, 20000);
+
 test('screen/status without a session: still names the driver, and offers no control it cannot deliver', async () => {
   const st = (await httpJson(`${base}/__api/screen/status`)).json;
   expect(st.driver).toBe('native-window');

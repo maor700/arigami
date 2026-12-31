@@ -412,6 +412,9 @@ export const composioOwnerOf = (c: any): Owner => {
 };
 
 const desktopProbe = (): { enabled: boolean; display: string | null; up: boolean } => {
+  // No virtual desktop here (macOS, Windows): the browser is all there is to see, and that needs no switch.
+  const { pickDriver, screenViewOn } = require('./lib/screen-driver.js') as typeof import('./lib/screen-driver.js');
+  if (pickDriver().id === 'native-window') return { enabled: screenViewOn(), display: null, up: screenViewOn() };
   const enabled = !!cfg.screen?.enabled;
   const display = enabled ? cfg.screen?.display || ':99' : null;
   return { enabled, display, up: display ? ob.desktopUp(display) : false };
@@ -619,7 +622,7 @@ function staticCapabilities(p: CapabilityProbes, owner: Owner = GLOBAL_OWNER): C
         const d = p.desktop();
         if (!d.enabled) return { ok: false, detail: 'screen share is disabled (server profile) — enable it to let the agent drive a browser', data: { enabled: false } };
         return d.up
-          ? { ok: true, detail: `display ${d.display} up`, data: { enabled: true, display: d.display } }
+          ? { ok: true, detail: d.display ? `display ${d.display} up` : 'the browser of the agent is shown in the cockpit', data: { enabled: true, display: d.display } }
           : { ok: false, detail: `display ${d.display} not reachable — install Xvfb/x11vnc or enable the desktop`, data: { enabled: true, display: d.display } };
       },
       manual: { kind: 'toggle', help: 'Turns on the shared desktop (Xvfb + VNC) the agent uses for browser work.' },
