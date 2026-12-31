@@ -22,6 +22,7 @@ jar="$(mktemp)" answer='the installed app ran this session'
 logs() { cp "$HOME/Library/Logs/io.arigami.desktop/"* "$out/" 2>/dev/null || true; }
 fail() { echo "::error::$*"; shot failed; logs; exit 1; }
 shot() { screencapture -x "$out/$1.png" 2>/dev/null || echo "no screenshot of $1"; }
+limit() { perl -e 'alarm shift; exec @ARGV' "$@"; } # <seconds> <command…>: macOS has no `timeout`
 
 install_from() { # <dmg> <as a download?>
   local img="$1" mnt mark
@@ -54,7 +55,7 @@ wait_up() { # <seconds>
 }
 
 quit_app() {
-  osascript -e 'tell application "Arigami" to quit' >/dev/null 2>&1 || true
+  limit 15 osascript -e 'tell application "Arigami" to quit' >/dev/null 2>&1 || true
   for _ in $(seq 1 20); do pgrep -f 'Arigami.app/Contents' >/dev/null || return 0; sleep 1; done
   pkill -f 'Arigami.app/Contents' || true
 }
@@ -82,7 +83,7 @@ session() { # <title>, prints the session id
 }
 
 files() { (cd "$data" && find . -type f ! -path './run/*' ! -name '*.log' ! -name '*.lock' | sort); }
-requirement() { codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p'; }
+requirement() { codesign -d -r- "$app" 2>&1 | sed -n 's/^.*designated => //p'; }
 
 rm -rf "$data"
 work="$HOME/arigami-try"; mkdir -p "$work" "$HOME/.local/bin"
@@ -119,11 +120,12 @@ fi
 echo "== the downloaded app"
 install_from "$dmg" download
 requirement > "$out/requirement.txt"
-open "$app" || echo "open: refused"
-sleep 6; shot first-open
+# `open` does not return while macOS has its question on the screen.
+open "$app" &
+sleep 8; shot first-open
 # The question macOS asks about every app from the internet. A blocked app gets
 # a window without an Open button, so this finds nothing to press.
-osascript > "$out/first-open.txt" 2>&1 <<'AS' || true
+limit 30 osascript > "$out/first-open.txt" 2>&1 <<'AS' || true
 tell application "System Events"
   tell process "CoreServicesUIAgent"
     set said to value of every static text of window 1
@@ -140,8 +142,10 @@ if [ -n "${TEST_CERT:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   ! wait_up 15 || fail "a download without notarization was opened: this test proves nothing"
   echo "blocked, as a build without notarization must be"
   pkill CoreServicesUIAgent || true
+  pkill -x open || true
+  pkill -f 'Arigami.app/Contents' || true
   install_from "$dmg" ''
-  open "$app"
+  open "$app" &
 fi
 wait_up 60 || fail "the downloaded app did not start"
 ps -axo command | grep '[A]rigami.app/Contents' > "$out/processes.txt" || true
