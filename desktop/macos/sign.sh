@@ -22,7 +22,7 @@ tmp="${RUNNER_TEMP:-$(mktemp -d)}"
 fail() { echo "::error::$*"; exit 1; }
 
 keychain() {
-  local kc="$tmp/signing.keychain-db" p12="$tmp/cert.p12" kcpass found identity team
+  local kc="$tmp/signing.keychain-db" p12="$tmp/cert.p12" kcpass found identity team ca
   kcpass="$(/usr/bin/openssl rand -hex 16)"
   trap 'rm -f "$tmp/cert.p12" "$tmp/test-key.pem"' EXIT
   if [ -n "${TEST_CERT:-}" ]; then
@@ -61,7 +61,15 @@ CNF
   # shellcheck disable=SC2046
   security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
 
-  found="$(security find-identity -v -p codesigning "$kc" | sed -n 's/^.*[0-9A-F]\{40\} "\(.*\)".*$/\1/p')"
+  usable() { security find-identity -v -p codesigning "$kc" | sed -n 's/^.*[0-9A-F]\{40\} "\(.*\)".*$/\1/p'; }
+  found="$(usable)"
+  if [ -z "$found" ] && [ -z "${TEST_CERT:-}" ]; then
+    # A .p12 can hold the certificate without Apple's intermediate one, and the machine may not have it.
+    for ca in DeveloperIDG2CA DeveloperIDCA; do
+      curl -fsSL -m 30 "https://www.apple.com/certificateauthority/$ca.cer" -o "$tmp/$ca.cer" && security import "$tmp/$ca.cer" -k "$kc" >/dev/null 2>&1 || true
+    done
+    found="$(usable)"
+  fi
   [ -n "$found" ] || fail "no usable signing identity in the .p12: it must hold the private key too, and the certificate must not be expired"
   [ -n "${TEST_CERT:-}" ] || found="$(printf '%s\n' "$found" | grep '^Developer ID Application: ' || true)"
   [ -n "$found" ] || fail "the certificate is not a 'Developer ID Application' one, and Apple notarizes nothing else"

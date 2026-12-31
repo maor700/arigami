@@ -121,16 +121,20 @@ echo "== the downloaded app"
 install_from "$dmg" download
 requirement > "$out/requirement.txt"
 # `open` does not return while macOS has its question on the screen.
-open "$app" &
+open "$app" > "$out/open.txt" 2>&1 &
 sleep 8; shot first-open
 # The question macOS asks about every app from the internet. A blocked app gets
-# a window without an Open button, so this finds nothing to press.
+# a window without an Open button, and then the only thing to press is Done.
 limit 30 osascript > "$out/first-open.txt" 2>&1 <<'AS' || true
 tell application "System Events"
   tell process "CoreServicesUIAgent"
     set said to value of every static text of window 1
     set names to name of every button of window 1
-    if names contains "Open" then click button "Open" of window 1
+    if names contains "Open" then
+      click button "Open" of window 1
+    else if names contains "Done" then
+      click button "Done" of window 1
+    end if
     return {said, names}
   end tell
 end tell
@@ -141,11 +145,9 @@ if [ -n "${TEST_CERT:-}" ] || [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
   # shows the check above can tell. Then start it as a program built here.
   ! wait_up 15 || fail "a download without notarization was opened: this test proves nothing"
   echo "blocked, as a build without notarization must be"
-  pkill CoreServicesUIAgent || true
-  pkill -x open || true
   pkill -f 'Arigami.app/Contents' || true
   install_from "$dmg" ''
-  open "$app" &
+  open "$app"
 fi
 wait_up 60 || fail "the downloaded app did not start"
 ps -axo command | grep '[A]rigami.app/Contents' > "$out/processes.txt" || true
