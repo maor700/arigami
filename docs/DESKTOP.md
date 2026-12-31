@@ -485,17 +485,34 @@ one jar, so a switch is a navigation, not a re-login (verified — see below).
   and doing that while holding the `windows` lock deadlocks the main thread
   (`machine_of()` takes the same non-reentrant `Mutex`). The app came up with
   no window and no sidecar at all. Snapshot the labels first.
-- **A machine has to BE an Arigami.** `add_machine()` used to store any
-  address at all, so a typo became a "machine" the window would navigate to.
-  It now fetches `<origin>/__api/config` first and requires the `version` and
-  `authMode` fields — that route is public, so no cookie is needed. http goes
-  over the raw `TcpStream` already in this file; https shells out to `curl`
-  (macOS and Windows 10+ both ship it) because there is no TLS client here,
-  and a missing `curl` refuses the add rather than waving it through. The
-  command is `async` so the up-to-6s check runs off the main thread — a sync
-  command would freeze every window while the dialog waited. Covered by
-  `cargo test` in `main.rs` (accept / not-Arigami / 404 / nothing listening);
-  the https-via-curl path is not covered there.
+- **A machine has to BE an Arigami.** `add_machine()` asks `<origin>/__api/config`
+  first (`verify_arigami()` → `judge()`): http over the raw `TcpStream`, https
+  through `curl` (no TLS client here; a missing `curl` refuses the add). The
+  command is `async`, so the up-to-6s check stays off the main thread.
+
+  | Answer | Result |
+  |---|---|
+  | 200 with `version` and `authMode` | added |
+  | redirect to `/auth/login?rd=<this origin>…` (the control plane's gate, Caddy or nginx) | added, the window signs in there |
+  | any other redirect, 401, 403 | a dialog asks: it cannot be checked, add it anyway? |
+  | redirect to the same `/__api/config` at another address (http → https) | refused, the message names the address to add |
+  | anything else | refused |
+
+  Covered by `cargo test` in `main.rs`, the `curl` reading included (against a
+  plain http server; a real TLS host is not in the tests).
+- **Sign-in in front of a machine happens in the window.** `probe()` only
+  needs the port to answer, then the window goes to `<origin>/__host/`, follows
+  the gate to the sign-in page and comes back through the control plane's
+  handoff. The session cookies stay in the app's jar. The badge script, which
+  carries every machine's name and address, runs only on pages of the machine's
+  own origin (`on_machine()`), never on the sign-in pages.
+
+  Not proven: a real sign-in inside the web view. Google's OAuth policy forbids
+  sign-in in an embedded web view and names `WKWebView` (error
+  `disallowed_useragent`); the app does not change its user agent to get around
+  it. If a provider refuses, the answer is a sign-in in the system browser that
+  hands the app a one-time code (RFC 8252), which needs a new control-plane
+  route and is not built.
 - **Keyboard**: `Cmd/Ctrl+Alt+1..9` jumps straight to a machine,
   `Cmd/Ctrl+Shift+M` opens the machines window. Both are ordinary menu
   accelerators, so they ship to macOS as-is.

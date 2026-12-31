@@ -833,9 +833,18 @@ fn resolve_addr(host: &str, port: u16) -> Option<SocketAddr> {
     (host, port).to_socket_addrs().ok()?.next()
 }
 
+/// What a machine said when it was asked for a page.
+#[derive(Debug)]
+struct Answer {
+    code: u16,
+    /// Where a redirect points, as a full address.
+    location: Option<url::Url>,
+    body: String,
+}
+
 /// Hand-rolled HTTP/1.1 GET — this shell makes a handful of requests ever, so
-/// an HTTP client crate isn't worth the surface. Returns the status code.
-fn http_get(mut stream: TcpStream, host: &str, port: u16, path: &str) -> Option<(u16, String)> {
+/// an HTTP client crate isn't worth the surface.
+fn http_answer(mut stream: TcpStream, host: &str, port: u16, path: &str) -> Option<Answer> {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
     let req =
         format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
@@ -845,36 +854,119 @@ fn http_get(mut stream: TcpStream, host: &str, port: u16, path: &str) -> Option<
     let text = String::from_utf8_lossy(&buf).to_string();
     let code = text.lines().next()?.split_whitespace().nth(1)?.parse::<u16>().ok()?;
     // Headers end at the first blank line; everything after is the body.
-    let body = text
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_string())
-        .unwrap_or_default();
-    Some((code, body))
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let location = head
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("location"))
+        // A redirect may name only a path, so it is read against the address that was asked.
+        .and_then(|(_, to)| url::Url::parse(&format!("http://{host}:{port}{path}")).ok()?.join(to.trim()).ok());
+    Some(Answer { code, location, body: body.to_string() })
+}
+
+fn http_get(stream: TcpStream, host: &str, port: u16, path: &str) -> Option<(u16, String)> {
+    http_answer(stream, host, port, path).map(|a| (a.code, a.body))
 }
 
 fn http_status(stream: TcpStream, host: &str, port: u16, path: &str) -> Option<u16> {
     http_get(stream, host, port, path).map(|(code, _)| code)
 }
 
-/// Is this machine actually there?
+/// The same question over https. There is no TLS client in this shell, so it asks `curl`,
+/// which ships with macOS and with Windows 10+.
+fn curl_answer(url: &str, host: &str) -> Result<Answer, String> {
+    let mut c = Command::new("curl");
+    // --no-location: a redirect is an answer to read, also when the person's own curl settings follow redirects.
+    c.args(["-sS", "--no-location", "--max-time", "6", "-w", "\\n%{http_code} %{redirect_url}", url]);
+    clean_env(&mut c);
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    let out = c
+        .output()
+        .map_err(|_| "Could not check an https address — curl is not available on this machine".to_string())?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why = why.lines().next().unwrap_or("").trim_start_matches("curl: ").trim();
+        return Err(if why.is_empty() { format!("No answer from {host}") } else { format!("No answer from {host} — {why}") });
+    }
+    // The body, then one last line that curl adds: the status code and the address of a redirect.
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, last) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
+    let (code, to) = last.split_once(' ').unwrap_or((last, ""));
+    let code = code.parse::<u16>().map_err(|_| format!("{host} answered, but not as an HTTP server"))?;
+    Ok(Answer { code, location: url::Url::parse(to.trim()).ok(), body: body.to_string() })
+}
+
+const CONFIG_PATH: &str = "/__api/config";
+
+/// What the check of a new machine found.
+#[derive(Debug, PartialEq)]
+enum Checked {
+    /// It answered with its own config.
+    Arigami,
+    /// The sign-in of an Arigami control plane stands in front of it. The window signs in there.
+    Gated,
+    /// Another sign-in stands in front of it, so nothing says what is behind. The text is for the person, who decides.
+    Unknown(String),
+}
+
+/// The redirect of the control plane's gate (control-plane/src/gate.ts): its /auth/login,
+/// with `rd` set to the address that was asked on this same machine.
+fn is_our_gate(origin: &url::Url, to: &url::Url) -> bool {
+    to.path() == "/auth/login"
+        && to
+            .query_pairs()
+            .any(|(k, v)| k == "rd" && url::Url::parse(&v).is_ok_and(|rd| rd.origin() == origin.origin()))
+}
+
+/// Is this origin an Arigami host? `/__api/config` is public on a host and its body names two fields
+/// that no other site returns. A host behind a sign-in answers with a redirect or 401/403 instead.
+fn judge(origin: &url::Url, a: &Answer) -> Result<Checked, String> {
+    let host = origin.host_str().unwrap_or_default();
+    let not_arigami = || Err(format!("{host} answers, but it is not an Arigami host"));
+    match a.code {
+        200 if a.body.contains("\"authMode\"") && a.body.contains("\"version\"") => Ok(Checked::Arigami),
+        200 => not_arigami(),
+        301 | 302 | 303 | 307 | 308 => {
+            let Some(to) = a.location.as_ref().filter(|u| matches!(u.scheme(), "http" | "https")) else {
+                return not_arigami();
+            };
+            if is_our_gate(origin, to) {
+                return Ok(Checked::Gated);
+            }
+            let same_place = to.origin() == origin.origin();
+            if to.path() == CONFIG_PATH && !same_place {
+                // The same page at another address: the machine moved, nobody asks to sign in.
+                let there = to.origin().ascii_serialization();
+                return Err(if to.host_str() == origin.host_str() && origin.scheme() == "http" && to.scheme() == "https" {
+                    format!("{host} answers on https, not on http. Add it as {there}")
+                } else {
+                    format!("{host} has moved to {there}. Add that address instead")
+                });
+            }
+            if to.path() == CONFIG_PATH {
+                return not_arigami();
+            }
+            let there = if same_place { format!("{host}{}", to.path()) } else { to.host_str().unwrap_or_default().to_string() };
+            Ok(Checked::Unknown(format!(
+                "{host} sends you to {there} before it answers, as a sign-in page does, so it cannot be checked."
+            )))
+        }
+        401 | 403 => Ok(Checked::Unknown(format!(
+            "{host} asks you to sign in first (it answered {}), so it cannot be checked.",
+            a.code
+        ))),
+        code => Err(format!("The server answered {code} instead of 200")),
+    }
+}
+
+/// Ask the origin for its config and judge the answer. `add_machine()` used to take any address
+/// at all, so a typo — or any website — became a "machine" that the window would then navigate to.
 ///
-/// http origins get a real GET of /__api/config. https origins get a TCP
-/// connect only — there is no TLS client in this shell (see docs/DESKTOP.md
-/// for why), so "the port accepts connections" is as far as the check goes;
-/// a reachable host running something else would still get navigated to.
-/// Is this origin actually an Arigami host? `add_machine()` used to take any
-/// address at all, so a typo — or any website — became a "machine" that the
-/// window would then navigate to. `/__api/config` is the cheapest positive
-/// proof: it is public (no cookie needed, verified against a live host) and
-/// its body names the two fields below, which no unrelated site returns.
-///
-/// http goes over the raw TcpStream this file already uses. https cannot —
-/// there is no TLS client here, and decision #4's "no HTTP crate for one
-/// request" stops being true the moment we need a real body — so it shells
-/// out to `curl`, which ships with macOS and with Windows 10+. If curl is
-/// missing the add is refused rather than silently allowed: an unverified
-/// machine is the thing being fixed.
-fn verify_arigami(origin: &str) -> Result<(), String> {
+/// http goes over the raw TcpStream this file already uses, https goes through curl. If curl is
+/// missing the add is refused rather than silently allowed.
+fn verify_arigami(origin: &str) -> Result<Checked, String> {
     let u = url::Url::parse(origin).map_err(|e| format!("Invalid address: {e}"))?;
     let https = u.scheme() == "https";
     let host = u
@@ -883,46 +975,21 @@ fn verify_arigami(origin: &str) -> Result<(), String> {
         .to_string();
     let port = u.port().unwrap_or(if https { 443 } else { 80 });
 
-    let body = if https {
-        let mut c = Command::new("curl");
-        c.args([
-            "-fsS",
-            "--max-time",
-            "6",
-            &format!("{origin}/__api/config"),
-        ]);
-        clean_env(&mut c);
-        #[cfg(windows)]
-        c.creation_flags(CREATE_NO_WINDOW);
-        let out = c
-            .output()
-            .map_err(|_| {
-                "Could not check an https address — curl is not available on this machine".to_string()
-            })?;
-        if !out.status.success() {
-            return Err(format!("No answer from {host}, or it answered with an error"));
-        }
-        String::from_utf8_lossy(&out.stdout).to_string()
+    let answer = if https {
+        curl_answer(&format!("{origin}{CONFIG_PATH}"), &host)?
     } else {
         let addr = resolve_addr(&host, port)
             .ok_or_else(|| format!("Couldn't resolve {host} to an address — is Tailscale connected?"))?;
         let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(3000))
             .map_err(|_| format!("No answer from {host}:{port}"))?;
-        let (code, body) = http_get(stream, &host, port, "/__api/config")
-            .ok_or_else(|| format!("{host}:{port} answered, but not as an HTTP server"))?;
-        if code != 200 {
-            return Err(format!("The server answered {code} instead of 200"));
-        }
-        body
+        http_answer(stream, &host, port, CONFIG_PATH)
+            .ok_or_else(|| format!("{host}:{port} answered, but not as an HTTP server"))?
     };
-
-    if body.contains("\"authMode\"") && body.contains("\"version\"") {
-        Ok(())
-    } else {
-        Err(format!("{host} answers, but it is not an Arigami host"))
-    }
+    judge(&u, &answer)
 }
 
+/// Is this machine there at all? A TCP connect for https, any HTTP answer for http.
+/// A sign-in in front of the machine is not an error here: the window goes there and the person signs in.
 fn probe(origin: &str, require_ok: bool) -> Result<(), String> {
     let u = url::Url::parse(origin).map_err(|e| format!("Invalid address: {e}"))?;
     let https = u.scheme() == "https";
@@ -1213,6 +1280,12 @@ const BADGE_JS: &str = r#"
 })();
 "#;
 
+/// Is this page one of the machine's own? The window also shows the pages of a sign-in on the way
+/// to a machine, and those get nothing from us: the badge carries the names and addresses of every machine.
+fn on_machine(page: &url::Url, machine: &Machine) -> bool {
+    url::Url::parse(&machine.origin).is_ok_and(|o| o.origin() == page.origin())
+}
+
 fn badge_js(shell: &Arc<Shell>, current: &Machine) -> String {
     // Everything the cockpit needs to draw (or hide) the switcher: the list,
     // which one this window is on, this machine's colour for the strip, and
@@ -1474,7 +1547,7 @@ fn create_machine_window(
             if !matches!(payload.event(), PageLoadEvent::Finished) || is_app_url(payload.url()) {
                 return;
             }
-            if let Some(m) = shell_pl.machine_of(&label_pl) {
+            if let Some(m) = shell_pl.machine_of(&label_pl).filter(|m| on_machine(payload.url(), m)) {
                 let _ = webview.eval(&badge_js(&shell_pl, &m));
             }
         })
@@ -1686,7 +1759,9 @@ fn refresh_chrome(app: &AppHandle, shell: &Arc<Shell>) {
             .collect();
         for (label, m) in targets {
             if let Some(w) = app2.get_webview_window(&label) {
-                let _ = w.eval(&badge_js(&shell2, &m));
+                if w.url().is_ok_and(|u| on_machine(&u, &m)) {
+                    let _ = w.eval(&badge_js(&shell2, &m));
+                }
             }
         }
     });
@@ -1880,8 +1955,8 @@ fn switch_machine(
 #[tauri::command]
 // `async` on purpose: a sync command runs on the main thread, and
 // verify_arigami() blocks on the network for up to ~6s — that would freeze
-// every window, cockpit included, while the dialog waits. The blocking part
-// goes to spawn_blocking and this only awaits it.
+// every window, cockpit included, while the dialog waits. The blocking parts
+// (the check, and the question it can end in) go to spawn_blocking.
 async fn add_machine(
     app: AppHandle,
     state: State<'_, Arc<Shell>>,
@@ -1896,11 +1971,35 @@ async fn add_machine(
     // A machine is an Arigami host, not any URL. Checked before it is stored,
     // so a bad address is a message in the dialog rather than an entry that
     // navigates the window somewhere else entirely.
-    {
+    let checked = {
         let o = origin.clone();
         tauri::async_runtime::spawn_blocking(move || verify_arigami(&o))
             .await
-            .map_err(|_| "The address check failed".to_string())??;
+            .map_err(|_| "The address check failed".to_string())??
+    };
+    // A sign-in that is not ours hides what is behind it. Refusing would lock out a real machine and
+    // accepting would take any site, so the person decides.
+    if let Checked::Unknown(why) = checked {
+        let app2 = app.clone();
+        let add = tauri::async_runtime::spawn_blocking(move || {
+            let mut ask = app2
+                .dialog()
+                .message(format!("{why}\n\nAdd it only if you know it is your Arigami. Add it anyway?"))
+                .title("Add machine")
+                .buttons(MessageDialogButtons::OkCancelCustom("Add anyway".into(), "Cancel".into()));
+            if let Some(picker) = app2.get_webview_window(PICKER_WINDOW) {
+                ask = ask.parent(&picker);
+            }
+            ask.blocking_show()
+        })
+        .await
+        .unwrap_or(false);
+        if !add {
+            return Err("Not added".into());
+        }
+        if shell.all_machines().iter().any(|m| m.origin == origin) {
+            return Err("That machine is already on the list".into());
+        }
     }
     let name = {
         let n = name.trim();
@@ -2252,10 +2351,144 @@ mod tests {
         format!("http://127.0.0.1:{port}")
     }
 
+    /// One-shot server that answers with a redirect. `to` gets the server's own origin and returns the Location.
+    fn serve_redirect(status: &'static str, to: impl FnOnce(&str) -> String) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let origin = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let location = to(&origin);
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let res = format!("HTTP/1.1 {status}\r\nLocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = s.write_all(res.as_bytes());
+            }
+        });
+        origin
+    }
+
+    /// The verdict on an answer that a machine at `origin` gave, with no network.
+    fn judged(origin: &str, code: u16, location: Option<&str>, body: &str) -> Result<Checked, String> {
+        let answer = Answer { code, location: location.map(|l| url::Url::parse(l).unwrap()), body: body.into() };
+        judge(&url::Url::parse(origin).unwrap(), &answer)
+    }
+
+    fn unknown(r: Result<Checked, String>) -> String {
+        match r {
+            Ok(Checked::Unknown(why)) => why,
+            other => panic!("expected a question for the person, got {other:?}"),
+        }
+    }
+
+    const TENANT: &str = "https://u-1a2b.lab.example";
+
     #[test]
     fn accepts_a_real_arigami_config() {
         let origin = serve_once("200 OK", r#"{"version":"0.1.0","authMode":"pairing","hasAdmin":true}"#);
-        assert!(verify_arigami(&origin).is_ok());
+        assert_eq!(verify_arigami(&origin), Ok(Checked::Arigami));
+    }
+
+    #[test]
+    fn accepts_a_machine_behind_the_control_plane_gate() {
+        // Caddy forward_auth passes the gate's own redirect on: the whole `rd` is escaped.
+        let caddy = "https://cp.lab.example/auth/login?rd=https%3A%2F%2Fu-1a2b.lab.example%2F__api%2Fconfig";
+        assert_eq!(judged(TENANT, 302, Some(caddy), ""), Ok(Checked::Gated));
+        // ingress-nginx builds it itself (auth-signin) and escapes only the path.
+        let nginx = "https://cp.lab.example/auth/login?rd=https://u-1a2b.lab.example%2F__api%2Fconfig";
+        assert_eq!(judged(TENANT, 302, Some(nginx), ""), Ok(Checked::Gated));
+        assert_eq!(judged(TENANT, 307, Some(caddy), ""), Ok(Checked::Gated));
+    }
+
+    #[test]
+    fn the_gate_redirect_is_read_off_the_wire_over_http() {
+        let origin = serve_redirect("302 Found", |me| format!("http://cp.lab.example/auth/login?rd={me}%2F__api%2Fconfig"));
+        assert_eq!(verify_arigami(&origin), Ok(Checked::Gated));
+        // A Location with only a path is read against the address that was asked.
+        let origin = serve_redirect("302 Found", |_| "/login?next=%2F__api%2Fconfig".into());
+        let why = unknown(verify_arigami(&origin));
+        assert!(why.contains("127.0.0.1/login"), "{why}");
+    }
+
+    #[test]
+    fn curl_reports_the_status_the_redirect_and_the_body() {
+        if Command::new("curl").arg("--version").output().is_err() {
+            eprintln!("curl is not installed, the https path is not tested");
+            return;
+        }
+        // curl is the https path; a plain http server is enough to test what is read from it.
+        let origin = serve_redirect("302 Found", |me| format!("http://cp.lab.example/auth/login?rd={me}%2F__api%2Fconfig"));
+        let a = curl_answer(&format!("{origin}{CONFIG_PATH}"), "127.0.0.1").expect("curl");
+        assert_eq!(a.code, 302);
+        assert_eq!(judge(&url::Url::parse(&origin).unwrap(), &a), Ok(Checked::Gated));
+
+        let origin = serve_redirect("302 Found", |_| "/login".into());
+        let a = curl_answer(&format!("{origin}{CONFIG_PATH}"), "127.0.0.1").expect("curl");
+        assert_eq!(a.location.map(|u| u.to_string()), Some(format!("{origin}/login")));
+
+        let origin = serve_once("200 OK", r#"{"version":"0.1.0","authMode":"pairing"}"#);
+        let a = curl_answer(&format!("{origin}{CONFIG_PATH}"), "127.0.0.1").expect("curl");
+        assert_eq!((a.code, a.location.is_none()), (200, true));
+        assert_eq!(judge(&url::Url::parse(&origin).unwrap(), &a), Ok(Checked::Arigami));
+
+        let origin = serve_once("403 Forbidden", "this workspace is not open to you");
+        let a = curl_answer(&format!("{origin}{CONFIG_PATH}"), "127.0.0.1").expect("a 403 is an answer, not a failure");
+        assert_eq!(a.code, 403);
+
+        assert!(curl_answer("http://127.0.0.1:1/__api/config", "127.0.0.1").unwrap_err().starts_with("No answer from 127.0.0.1"));
+    }
+
+    #[test]
+    fn asks_the_person_about_any_other_sign_in() {
+        let sso = "https://sso.example.net/oauth2/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fu-1a2b.lab.example%2Fcallback";
+        assert!(unknown(judged(TENANT, 302, Some(sso), "")).contains("sends you to sso.example.net"));
+        let own_page = "https://u-1a2b.lab.example/login?next=%2F__api%2Fconfig";
+        assert!(unknown(judged(TENANT, 302, Some(own_page), "")).contains("u-1a2b.lab.example/login"));
+        assert!(unknown(judged(TENANT, 401, None, "sign in first")).contains("answered 401"));
+        assert!(unknown(judged(TENANT, 403, None, "")).contains("answered 403"));
+
+        // /auth/login that does not lead back to this machine is not our gate.
+        let elsewhere = "https://cp.lab.example/auth/login?rd=https%3A%2F%2Fu-9f9f.lab.example%2F__api%2Fconfig";
+        unknown(judged(TENANT, 302, Some(elsewhere), ""));
+        unknown(judged(TENANT, 302, Some("https://cp.lab.example/auth/login"), ""));
+        unknown(judged(TENANT, 302, Some("https://cp.lab.example/auth/login?rd=%2Fworkspace"), ""));
+        // The same host on another port is another origin.
+        let other_port = "https://cp.lab.example/auth/login?rd=https%3A%2F%2Fu-1a2b.lab.example%3A8443%2F__api%2Fconfig";
+        unknown(judged(TENANT, 302, Some(other_port), ""));
+    }
+
+    #[test]
+    fn says_where_a_moved_machine_is() {
+        let http = "http://box.lab.example";
+        let err = judged(http, 301, Some("https://box.lab.example/__api/config"), "").unwrap_err();
+        assert_eq!(err, "box.lab.example answers on https, not on http. Add it as https://box.lab.example");
+        let err = judged(http, 308, Some("https://www.lab.example/__api/config"), "").unwrap_err();
+        assert_eq!(err, "box.lab.example has moved to https://www.lab.example. Add that address instead");
+    }
+
+    #[test]
+    fn still_refuses_what_is_not_a_sign_in() {
+        let not_arigami = "u-1a2b.lab.example answers, but it is not an Arigami host";
+        assert_eq!(judged(TENANT, 200, None, "<!doctype html><title>Sign in</title>").unwrap_err(), not_arigami);
+        // A redirect with no address, to itself, or out of the web.
+        assert_eq!(judged(TENANT, 302, None, "").unwrap_err(), not_arigami);
+        assert_eq!(judged(TENANT, 302, Some("https://u-1a2b.lab.example/__api/config"), "").unwrap_err(), not_arigami);
+        assert_eq!(judged(TENANT, 302, Some("ftp://files.lab.example/x"), "").unwrap_err(), not_arigami);
+        for code in [204, 300, 304, 400, 404, 407, 500, 503] {
+            assert!(judged(TENANT, code, None, "").is_err(), "{code}");
+        }
+    }
+
+    #[test]
+    fn only_the_machines_own_pages_get_the_badge() {
+        let m = Machine { id: "m1".into(), name: "Lab".into(), origin: TENANT.into(), local: false };
+        let page = |u: &str| on_machine(&url::Url::parse(u).unwrap(), &m);
+        assert!(page("https://u-1a2b.lab.example/__host/"));
+        assert!(page("https://u-1a2b.lab.example:443/__host/?session=1"));
+        assert!(!page("https://cp.lab.example/auth/login?rd=https%3A%2F%2Fu-1a2b.lab.example%2F__host%2F"));
+        assert!(!page("https://accounts.sso.example.net/signin"));
+        assert!(!page("http://u-1a2b.lab.example/__host/"), "another scheme is another origin");
+        assert!(!page("https://u-1a2b.lab.example.evil.example/__host/"));
+        assert!(!page("about:blank"));
     }
 
     #[test]
