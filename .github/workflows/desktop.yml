@@ -168,7 +168,8 @@ jobs:
     env:
       CROSS_TARGET: ${{ matrix.cross }}
       TEST_CERT: ${{ inputs.mac_test_cert && '1' || '' }}
-    timeout-minutes: 60
+    # A Mac build waits for Apple twice (the app, then the disk image); Apple says most answers come within an hour.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 120 || 60 }}
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2

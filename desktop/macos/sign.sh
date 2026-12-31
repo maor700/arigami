@@ -84,12 +84,14 @@ sidecar() {
 }
 
 notarize_dmg() {
-  local out id
-  out="$(xcrun notarytool submit "$1" --wait --output-format json --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")" || true
+  local out id status
+  # Apple keeps working on a submission after the wait ends, so its id is in the message.
+  out="$(xcrun notarytool submit "$1" --wait --timeout 45m --output-format json --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")" || true
   id="$(printf '%s' "$out" | jq -r '.id // empty' 2>/dev/null || true)"
-  if [ "$(printf '%s' "$out" | jq -r '.status // empty' 2>/dev/null || true)" != Accepted ]; then
+  status="$(printf '%s' "$out" | jq -r '.status // empty' 2>/dev/null || true)"
+  if [ "$status" != Accepted ]; then
     [ -z "$id" ] || xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
-    fail "Apple did not notarize $(basename "$1")"
+    fail "Apple did not notarize $(basename "$1"): ${status:-no answer}${id:+ (submission $id)}"
   fi
   xcrun stapler staple "$1"
 }
@@ -114,15 +116,20 @@ check() {
     info="$(codesign -dvv "$f" 2>&1)"
     printf '%s\n' "$info" | grep -Fxq "Authority=$APPLE_SIGNING_IDENTITY" || fail "${f#"$mnt/"}: not signed with our certificate"
     printf '%s\n' "$info" | grep -q '^CodeDirectory.*flags=.*runtime' || fail "${f#"$mnt/"}: no hardened runtime"
-    printf '%s\n' "$info" | grep -q '^Timestamp=' || fail "${f#"$mnt/"}: no secure timestamp"
+    # The bundler asks for no timestamp, and codesign adds one by itself only for a Developer ID certificate.
+    [ -n "${TEST_CERT:-}" ] || printf '%s\n' "$info" | grep -q '^Timestamp=' || fail "${f#"$mnt/"}: no secure timestamp"
+    # Bun cannot start under the hardened runtime without its entitlements.
+    case "$f" in */arigami-server)
+      codesign -d --entitlements - "$f" 2>&1 | grep -q 'com.apple.security.cs.allow-jit' || fail "${f#"$mnt/"}: signed without its entitlements" ;;
+    esac
     echo "ok: ${f#"$mnt/"}"
   done < <(find "$app" -type f -print0)
   [ "$n" -ge 2 ] || fail "found $n programs in the app, expected the window and the server"
+  # What macOS remembers a permission by.
+  codesign -d -r- "$app" 2>&1 | grep '^designated' || true
 
-  if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] || [ -n "${TEST_CERT:-}" ]; then
-    echo "::notice::$(basename "$dmg"): not notarized (${TEST_CERT:+test certificate}${APPLE_SIGNING_IDENTITY:-no certificate})"
-    return 0
-  fi
+  if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then echo "::notice::$(basename "$dmg"): ad-hoc signature, not notarized"; return 0; fi
+  if [ -n "${TEST_CERT:-}" ]; then echo "::notice::$(basename "$dmg"): test certificate, not notarized"; return 0; fi
   xcrun stapler validate "$app"
   xcrun stapler validate "$dmg"
   spctl --status || true
