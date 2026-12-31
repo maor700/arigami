@@ -37,7 +37,7 @@ import { webhooks, isInboundWebhookPath, CUSTOM_ID_RE } from './webhooks.js';
 // ScreenDriver interface — see server/lib/screen-driver.ts. Every per-session
 // desktop operation below goes through pickDriver() instead.
 import * as desktops from './lib/desktops.js';
-import { pickDriver, screenViewOn } from './lib/screen-driver.js';
+import { pickDriver, screenViewOn, virtualDesktopOff } from './lib/screen-driver.js';
 import * as chrome from './lib/chrome.js';
 import * as reap from './reap.js';
 import * as ticketProvision from './ticket-provision.js';
@@ -5582,7 +5582,7 @@ export async function handle(
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, // cron expressions run by this clock
         auth: { ...authCfg, oidc: authCfg?.oidc ? oidcPub : undefined },
         ...auth.publicInfo(),
-        screen: { ...screenPub, hasVncPassword: !!vncPassword },
+        screen: { ...screenPub, view: screenViewOn(), hasVncPassword: !!vncPassword },
         voiceEnabled: !!(groqApiKey || process.env.GROQ_API_KEY),
         voiceProviders: vp.voiceProviders(),
         telephony: { ownerNumber: cfg.telephony?.ownerNumber || '', pinSet: !!cfg.telephony?.pinHash }, // never the hash
@@ -8931,7 +8931,7 @@ export async function handle(
     // further down — a catch-all here answered them "unknown desktop op" and broke paste into the session screen.
     // The shared desktop's lease (lib/shared-desktop.ts): one session at a time, the rest queued and woken.
     if ((sub === 'shared-desktop/acquire' || sub === 'shared-desktop/release') && m === 'POST') {
-      if (!cfg.screen?.enabled) return json(res, { ok: false, error: 'screen share disabled', ...caps.needsSetup('desktop', 'use the shared desktop') });
+      if (virtualDesktopOff()) return json(res, { ok: false, error: 'screen share disabled', ...caps.needsSetup('desktop', 'use the shared desktop') });
       try {
         (await import('./lib/desktop-control.js')).sharedDisplay();
       } catch (e) {
@@ -8957,7 +8957,7 @@ export async function handle(
       return json(res, { ok: true, ...r }, 'granted' in r ? 200 : 202);
     }
     if (/^desktop\/(screenshot|act|launch|quit)$/.test(sub) && m === 'POST') {
-      if (!cfg.screen?.enabled) return json(res, { ok: false, error: 'screen share disabled', ...caps.needsSetup('desktop', 'control the desktop') });
+      if (virtualDesktopOff()) return json(res, { ok: false, error: 'screen share disabled', ...caps.needsSetup('desktop', 'control the desktop') });
       const op = sub.slice('desktop/'.length);
       const body = ((await readBody(req).catch(() => ({}))) || {}) as any;
       const dc = await import('./lib/desktop-control.js');

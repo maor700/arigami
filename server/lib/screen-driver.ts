@@ -134,6 +134,14 @@ export function screenViewOn(env: NodeJS.ProcessEnv = process.env, driverId: Scr
   return !!cfg.screen?.enabled || (driverId === 'native-window' && env.ARIGAMI_SCREEN_ENABLED !== '0');
 }
 
+/**
+ * Would turning `cfg.screen.enabled` on give the agent something? Only where there is a virtual desktop to turn on.
+ * Elsewhere a setup card asks the owner to approve a switch that changes nothing.
+ */
+export function virtualDesktopOff(driverId: ScreenDriver['id'] = pickDriver().id): boolean {
+  return !cfg.screen?.enabled && driverId !== 'native-window';
+}
+
 // Lazy import + singleton: screen-driver-x11.ts pulls in desktops.ts/vnc.ts,
 // which have their own module-level state (the `alive`/`pending` maps) —
 // keeping construction behind a function (rather than constructing at

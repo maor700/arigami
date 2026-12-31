@@ -111,7 +111,7 @@ test('explicit observations save fresh frames while passive captures still dedup
     const {encodePng}=await import('./server/lib/png.ts');
     const rgba=Buffer.alloc(100*100*4, 64);
     let png=encodePng(rgba,100,100);
-    mock.module('./server/lib/screen-driver.js',()=>({screenViewOn:()=>true,pickDriver:()=>({
+    mock.module('./server/lib/screen-driver.js',()=>({screenViewOn:()=>true,virtualDesktopOff:()=>false,pickDriver:()=>({
       ensure:async()=>({}), capture:async()=>({png,frame:{rgba:Buffer.from(rgba),width:100,height:100},width:100,height:100,via:'rfb'})
     })}));
     const state=await import('./server/state.ts');

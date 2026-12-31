@@ -114,7 +114,7 @@ export default function HeaderMenu({ session, mode, meta, onEdit, onArchive, onR
             <Sparkles /> {t('head.autoName')}
           </DropdownMenuItem>
         )}
-        {config?.screen?.enabled && (
+        {(config?.screen?.view ?? config?.screen?.enabled) && (
           <DropdownMenuItem data-header-menu-machine onSelect={onMachine}>
             <Monitor /> {t('screen.panelTitle')}
           </DropdownMenuItem>
