@@ -505,7 +505,9 @@ one jar, so a switch is a navigation, not a re-login (verified — see below).
   the gate to the sign-in page and comes back through the control plane's
   handoff. The session cookies stay in the app's jar. The badge script, which
   carries every machine's name and address, runs only on pages of the machine's
-  own origin (`on_machine()`), never on the sign-in pages.
+  own origin (`on_machine()`), never on the sign-in pages. **Machine › Reload
+  this machine** (`Cmd/Ctrl+Shift+R`) brings a window back from a sign-in page
+  that failed, or after the gate's session ran out.
 
   Not proven: a real sign-in inside the web view. Google's OAuth policy forbids
   sign-in in an embedded web view and names `WKWebView` (error

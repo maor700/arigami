@@ -1631,6 +1631,14 @@ fn machines_submenu(app: &AppHandle, shell: &Arc<Shell>, current: &str) -> tauri
         )?));
     }
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
+    // The way back when the window is left on a page that is not the machine: a sign-in that failed or ran out.
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "reload",
+        "Reload this machine",
+        true,
+        Some("CmdOrCtrl+Shift+R"),
+    )?));
     items.push(Box::new(MenuItem::with_id(
         app,
         "picker",
@@ -2099,6 +2107,13 @@ fn handle_menu(app: &AppHandle, id: &str) {
     }
     match id {
         "picker" => open_picker(app),
+        "reload" => {
+            let target = shell.target_label();
+            if let Some(m) = shell.machine_of(&target) {
+                let app2 = app.clone();
+                std::thread::spawn(move || go_to_machine(&app2, &shell, &target, m, true));
+            }
+        }
         "show" => {
             if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = w.show();
